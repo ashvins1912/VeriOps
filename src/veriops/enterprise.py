@@ -269,6 +269,8 @@ class Store:
                     AND (r.status='queued' OR (r.status='running' AND r.lease_until<=now() AND r.attempts<3))),t.id
                 LIMIT 1 FOR UPDATE OF t SKIP LOCKED""",(cap,)).fetchone()
             if not tenant:return None
+            active=conn.execute("SELECT count(*) AS n FROM runs WHERE tenant_id=%s AND status='running' AND lease_until>now()",(tenant["id"],)).fetchone()["n"]
+            if active>=cap:return None
             job=conn.execute("""WITH picked AS (
                     SELECT id FROM runs WHERE tenant_id=%s AND (status='queued' OR (status='running' AND lease_until<=now() AND attempts<3))
                     ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
