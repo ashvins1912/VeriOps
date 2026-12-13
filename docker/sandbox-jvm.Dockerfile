@@ -3,7 +3,7 @@ FROM gradle:8.14.3-jdk17 AS gradle
 FROM maven:3.9.9-eclipse-temurin-17
 COPY --from=gradle /opt/gradle /opt/gradle
 ENV PATH="/opt/gradle/bin:${PATH}"
-RUN apt-get update && apt-get install -y --no-install-recommends python3 && ln -s /usr/bin/python3 /usr/local/bin/python && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends python3 && ln -sf /usr/bin/python3 /usr/local/bin/python && rm -rf /var/lib/apt/lists/*
 COPY docker/sandbox-jvm-fixture /fixture
 WORKDIR /fixture
 RUN mkdir -p /opt/veriops/m2 /opt/veriops/gradle-cache \

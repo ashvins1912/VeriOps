@@ -17,7 +17,9 @@ local app readiness run inside the same isolated network namespace. JVM builds
 use explicit offline mode. All use non-root, no capabilities, no-new-privileges,
 read-only image and source mounts, bounded writable tmpfs, process/memory/time
 limits and a bounded evidence file. Larger JVM/browser workloads have 1 GiB
-tmpfs and 1.5 GiB memory limits. Missing dependencies or reports fail closed.
+tmpfs and 1.5 GiB memory limits. JVM file writes are capped at 256 MiB
+per file to accommodate compiler caches; only evidence up to 8 MiB is accepted.
+Missing dependencies or reports fail closed.
 Browser offline mode exports ordinary JUnit evidence, not native-mode detailed
 browser diagnostics. No automatic native fallback or target mutation occurs.
 
