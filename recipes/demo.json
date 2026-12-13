@@ -1,5 +1,5 @@
 {
-  "baseline_ref": "9fa91ffe3824bc6069ab9dd81a5ffa0adfbebad1",
+  "baseline_ref": "a268ba6dc05758bc0ce15a9d36ed67f8c6f68af3",
   "patch": "demo.patch",
   "expected_failures": [
     "tests.veriops_audit.test_inventory::test_duplicate_delivery",
