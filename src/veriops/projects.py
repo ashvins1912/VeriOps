@@ -18,7 +18,7 @@ EXCLUDED = {"node_modules", "vendor", "dist", "build", "target", ".venv", "venv"
 
 def git(root, *args):
     return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, timeout=30,
-                          env={**os.environ, "GIT_OPTIONAL_LOCKS":"0", "GIT_NO_LAZY_FETCH":"1"}).stdout
+                          env={**os.environ, "GIT_OPTIONAL_LOCKS":"0", "GIT_NO_LAZY_FETCH":"1", "GIT_NO_REPLACE_OBJECTS":"1"}).stdout
 
 def revision(root):
     return git(root, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()

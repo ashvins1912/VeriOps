@@ -92,7 +92,9 @@ def _index(root,ref):
                     if len(calls)<10000:calls.append({"file":path,"line":n.lineno,"caller":name,"target_file":target[0],"target_symbol":target[1],"evidence":"direct_static_candidate"})
                     else:unresolved+=1
                 else:unresolved+=1
-    return redact_data({"revision":ref,"version":VERSION,"files":sorted(trees),"symbols":symbols[:10000],"lexical_symbols":hints,"imports":[{"from":a,"to":b} for a,b in sorted(edges)],"calls":calls,"unresolved_calls":unresolved,"parse_errors":errors,"skipped":skipped,"coverage":"Python direct top-level function and import candidates only; dynamic dispatch, runtime binding, Java/TS semantic parsing and full CFG/dataflow are not resolved."})
+    from .compiler_index import compiler_index
+    compiled=compiler_index(items)
+    return redact_data({"revision":ref,"version":VERSION,"compiler_index":compiled,"files":sorted(trees),"symbols":symbols[:10000],"lexical_symbols":hints,"imports":[{"from":a,"to":b} for a,b in sorted(edges)],"calls":calls,"unresolved_calls":unresolved,"parse_errors":errors,"skipped":skipped,"coverage":"Python direct top-level function and import candidates only; dynamic dispatch, runtime binding, Java/TS semantic parsing and full CFG/dataflow are not resolved."})
 
 def affected(root,base,ref=None,indexer=None):
     if not isinstance(base,str) or not re.fullmatch(r"[a-f0-9]{40}",base):raise ValueError("Full base commit SHA required.")

@@ -50,3 +50,51 @@ def test_actual_chaos_proxy():
         result=chaos_test(url,True,error_rate_pct=100)
         assert result["upstream_health_ok"] and result["faults"]["injected"]>0
         assert not result["behavior_verified"]
+
+
+def test_total_deadline_stops_trickling_response():
+    from veriops.target_guard import request
+    class Slow(BaseHTTPRequestHandler):
+        def log_message(self,*args):pass
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length","100")
+            self.end_headers()
+            try:
+                for _ in range(100):
+                    self.wfile.write(b"x")
+                    self.wfile.flush()
+                    time.sleep(.03)
+            except OSError:pass
+    with ThreadingHTTPServer(("127.0.0.1",0),Slow) as server:
+        thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+        try:
+            endpoint=authorize(f"http://127.0.0.1:{server.server_port}/health",True)
+            start=time.monotonic()
+            with pytest.raises(TimeoutError):
+                request(endpoint,read_body=True,timeout=.25)
+            assert time.monotonic()-start<1.5
+        finally:
+            server.shutdown();thread.join(timeout=5)
+
+def test_dns_deadline_is_bounded():
+    from veriops.target_guard import _resolve
+    release=threading.Event()
+    def slow(*args,**kwargs):
+        release.wait(5)
+        return []
+    try:
+        start=time.monotonic()
+        with pytest.raises(TimeoutError):
+            _resolve("localhost",80,slow,timeout=.05)
+        assert time.monotonic()-start<1
+    finally:
+        release.set()
+
+def test_load_reports_actual_concurrency():
+    with local_service() as url:
+        result=run_load(url,True,vus=3,duration_sec=1)
+        assert result["measurement_complete"]
+        assert result["issued_requests"]==result["requests"]
+        assert 1<=result["peak_active_requests"]<=3
+        assert not result["request_cap_reached"]

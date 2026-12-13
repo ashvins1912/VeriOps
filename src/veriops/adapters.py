@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import shutil
+import stat
 import subprocess
 import xml.etree.ElementTree as ET
 from .security import redact_secrets
@@ -29,12 +30,21 @@ def source_allowed(path, adapter):
     return p.suffix.lower() in EXT.get(adapter,set()) and (adapter not in {"maven","gradle"} or "main" in parts)
 
 def parse_reports(paths, exit_code):
-    cases=[]
+    cases=[];total=0
     for path in paths:
-        if path.is_symlink() or path.stat().st_size>8*1024*1024:
+        if path.is_symlink() or not stat.S_ISREG(path.stat().st_mode) or path.stat().st_size>8*1024*1024:
             raise ValueError("Unsafe or oversized test report.")
-        root=ET.parse(path).getroot()
+        with path.open("rb") as stream:
+            raw=stream.read(8*1024*1024+1)
+        total+=len(raw)
+        if total>16*1024*1024 or len(raw)>8*1024*1024:raise ValueError("Test evidence exceeds aggregate budget.")
+        # JUnit evidence has no need for DTDs or entities. Reject before parsing,
+        # including UTF-16/32 encodings, rather than expanding attacker data.
+        if b"\0" in raw or b"<!DOCTYPE" in raw.upper() or b"<!ENTITY" in raw.upper():raise ValueError("Unsupported JUnit XML declaration.")
+        root=ET.fromstring(raw)
+        if root.tag not in {"testsuite","testsuites"}:raise ValueError("Invalid JUnit root.")
         cases.extend(root.iter("testcase"))
+        if len(cases)>20000:raise ValueError("Test case count exceeds budget.")
     names=[f"{c.get('classname','')}::{c.get('name','')}" for c in cases]
     if any(redact_secrets(n)!=n for n in names):
         raise ValueError("Sensitive test identifier; evidence refused.")
@@ -46,13 +56,13 @@ def parse_reports(paths, exit_code):
 
 def native_run(root, output, name, adapter, config=None):
     if isolated_enabled():
-        if adapter!="node":raise ValueError("Selected adapter is unavailable in offline Docker execution mode; no native fallback.")
+        if adapter not in {"node","maven","gradle","playwright"}:raise ValueError("Selected adapter is unavailable in offline Docker execution mode; no native fallback.")
         root,output=Path(root).resolve(),Path(output).resolve()
         output.mkdir(parents=True,exist_ok=True)
         xml=output/f"{name}.xml"
         xml.unlink(missing_ok=True)
         try:
-            result=run_isolated(root,adapter,xml)
+            result=run_isolated(root,adapter,xml,config=config)
             evidence=parse_reports([xml],result.returncode)
         finally:
             xml.unlink(missing_ok=True)
