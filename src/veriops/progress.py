@@ -1,4 +1,5 @@
 """Persisted milestone progress. No guessed percentages or time estimates."""
+from collections import defaultdict
 from contextvars import ContextVar
 from contextlib import contextmanager
 from datetime import datetime,timezone
@@ -49,11 +50,13 @@ def stage(key):
     if listener:
         listener(key)
 
-def repository_status(projects,runs):
+def repository_status(projects,runs,counts=None):
     """Run history is newest-first; active work wins over an older selected run."""
     result=[]
+    grouped=defaultdict(list)
+    for run in runs:grouped[run.get("project_id")].append(run)
     for project in projects:
-        history=[r for r in runs if r.get("project_id")==project["id"]]
+        history=grouped[project["id"]]
         latest=next((r for r in history if r["status"]=="running"),None) or next(iter(history),None)
         scan=next((r for r in history if r["status"]=="scanned"),None)
         readiness="verification_ready" if project["can_heal"] else "recipe_required" if project["can_execute"] else "read_only"
@@ -70,5 +73,5 @@ def repository_status(projects,runs):
         else:
             next_action="Run verification or inspect existing evidence."
         keys=("id","mode","status","created_at","finished_at","baseline_ref","progress","error")
-        result.append({"id":project["id"],"readiness":readiness,"latest_run":{k:latest[k] for k in keys if k in latest} if latest else None,"last_scan_at":scan.get("finished_at") if scan else None,"last_scan_revision":scan.get("baseline_ref") if scan else None,"run_count":len(history),"next_action":next_action})
+        result.append({"id":project["id"],"readiness":readiness,"latest_run":{k:latest[k] for k in keys if k in latest} if latest else None,"last_scan_at":scan.get("finished_at") if scan else None,"last_scan_revision":scan.get("baseline_ref") if scan else None,"run_count":counts.get(project["id"],0) if counts is not None else len(history),"next_action":next_action})
     return result

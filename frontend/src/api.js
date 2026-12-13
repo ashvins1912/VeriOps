@@ -1,6 +1,6 @@
 export async function api(path, options = {}) {
   const token = sessionStorage.getItem('veriops-token');
-  const response = await fetch('/api' + path, { ...options, headers: {'Content-Type': 'application/json', ...(token ? {Authorization: 'Bearer '+token} : {}), ...options.headers}, cache: 'no-store' });
+  const response = await fetch('/api' + path, { ...options, signal:options.signal||((!options.method||options.method==='GET')?AbortSignal.timeout(30000):undefined), headers: {'Content-Type': 'application/json', ...(token ? {Authorization: 'Bearer '+token} : {}), ...options.headers}, cache: 'no-store' });
   const body = await response.json().catch(() => null);
   if (!response.ok || body === null) throw new Error(body?.error || 'API unavailable (' + response.status + '). Start the local VeriOps server.');
   return body;

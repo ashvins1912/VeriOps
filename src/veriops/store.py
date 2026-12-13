@@ -45,6 +45,7 @@ class StateStore:
             CREATE TABLE IF NOT EXISTS runs (namespace TEXT NOT NULL,id TEXT NOT NULL,project_id TEXT,status TEXT NOT NULL,created_at TEXT NOT NULL,payload TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(namespace,id));
             CREATE UNIQUE INDEX IF NOT EXISTS active_run ON runs(namespace) WHERE status='running';
             CREATE INDEX IF NOT EXISTS project_runs ON runs(namespace,project_id,created_at DESC);
+            CREATE INDEX IF NOT EXISTS project_run_status ON runs(namespace,project_id,status,created_at DESC,id DESC);
             """)
     def connect(self):
         conn=sqlite3.connect(self.path,timeout=5,isolation_level=None)
@@ -188,6 +189,24 @@ class StateStore:
                 self._save_run(conn,namespace,record)
         except sqlite3.IntegrityError:
             raise RuntimeError("An audit is already running.") from None
+    def has_running(self,namespace):
+        with closing(self.connect()) as conn:
+            return conn.execute("SELECT 1 FROM runs WHERE namespace=? AND status=\x27running\x27 LIMIT 1",(namespace,)).fetchone() is not None
+    def progress_summary(self,namespace,project_ids):
+        """Read only metadata needed by the repository status poll."""
+        result=[];counts={}
+        with closing(self.connect()) as conn:
+            conn.execute("BEGIN")
+            for project in project_ids:
+                args=(namespace,project)
+                counts[project]=conn.execute("SELECT count(*) FROM runs WHERE namespace=? AND project_id=?",args).fetchone()[0]
+                active=conn.execute("SELECT payload,digest FROM runs WHERE namespace=? AND project_id=? AND status='running' LIMIT 1",args).fetchone()
+                latest=active or conn.execute("SELECT payload,digest FROM runs WHERE namespace=? AND project_id=? ORDER BY created_at DESC,id DESC LIMIT 1",args).fetchone()
+                scan=conn.execute("SELECT payload,digest FROM runs WHERE namespace=? AND project_id=? AND status='scanned' ORDER BY created_at DESC,id DESC LIMIT 1",args).fetchone()
+                if latest:result.append(unpack(*latest))
+                if scan and scan!=latest:result.append(unpack(*scan))
+            conn.commit()
+        return result,counts
     def runs(self,namespace,project_id=None):
         with closing(self.connect()) as conn:
             query="SELECT payload,digest FROM runs WHERE namespace=?"
