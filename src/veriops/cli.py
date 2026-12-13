@@ -88,6 +88,7 @@ def main():
     bench=commands.add_parser("benchmark",help="Run labeled synthetic accuracy smoke benchmark")
     bench.add_argument("--output")
     bench.add_argument("--dataset",help="Locally labeled JSON benchmark cases")
+    bench.add_argument("--acceptance",help="Explicit holdout acceptance policy JSON; requires --dataset")
     scale=commands.add_parser("scale-profile",help="Measure bounded synthetic repository scans")
     scale.add_argument("--files",type=int,default=1000)
     scale.add_argument("--output")
@@ -142,6 +143,12 @@ def main():
             emit(compare_workspace(registry,registry.workspace(args.workspace)["projects"]),args.output);return 0
         if args.command=="benchmark":
             from .accuracy_benchmark import benchmark,external_benchmark
+            if args.acceptance:
+                if not args.dataset:raise ValueError("Holdout acceptance requires --dataset.")
+                from .holdout_acceptance import evaluate_holdout
+                result=evaluate_holdout(args.dataset,args.acceptance)
+                emit(result,args.output)
+                return 0 if result["passed"] else 1
             emit(external_benchmark(args.dataset) if args.dataset else benchmark(),args.output)
             return 0
         if args.command=="scale-profile":
