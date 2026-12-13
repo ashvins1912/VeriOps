@@ -82,3 +82,16 @@ sample minima and both lower-bound thresholds. No raw candidates are
 exported. The command validates ranking behavior on supplied evidence;
 it does not independently execute hidden tests or calibrate per-patch
 probabilities. External corpus and labels remain required.
+
+P1 optional source-only semantic checks: VERIOPS_COMPILER_SEMANTICS=1
+with the existing reviewed compiler configuration checks up to 128 selected
+files and 2 MiB per language. JavacTask.analyze disables annotation processing
+and external class/source paths; the TypeScript compiler uses a restricted
+host with selected sources and trusted standard library declarations only.
+Compiler errors prevent publication of resolved-call evidence. No project
+build/config, external dependencies, emitted code or raw diagnostics are
+executed/exported. This is deliberately not a complete project type checker
+or inter-language dataflow analysis; missing dependencies produce partial
+coverage. Whole-program checks are recomputed even when per-file syntax
+records are cached. CI also caches Maven fixture dependencies and cancels
+superseded non-main workflows; real verification gates remain mandatory.

@@ -118,7 +118,7 @@ def _dependencies(result,items):
         base=posixpath.normpath(posixpath.join(posixpath.dirname(path),row["name"]))
         matches=set()
         if not base.startswith("../") and not base.startswith("/"):
-            matches={p for p in (base,*(base+ext for ext in (".ts",".tsx",".js",".jsx",".mjs",".cjs")),*(base+"/index"+ext for ext in (".ts",".tsx",".js",".jsx"))) if p in all_paths}
+            matches={p for p in (base,*(base+ext for ext in (".ts",".tsx",".js",".jsx",".mjs",".cjs")),*(base+"/index"+ext for ext in (".ts",".tsx",".js",".jsx"))) if p in all_paths and Path(p).suffix in {".ts",".tsx",".js",".jsx",".mjs",".cjs"}}
         if len(matches)==1:edges.add((path,next(iter(matches))))
         else:unresolved+=1
     return [{"from":a,"to":b} for a,b in sorted(edges) if a!=b],unresolved
@@ -138,5 +138,7 @@ def compiler_index(items,cache=None,scope=None):
                 command=[exe,str(SUPPORT/"typescript.cjs"),str(module.resolve())]
         enabled=os.environ.get("VERIOPS_JAVA_PARSER")=="1" if language=="java" else bool(os.environ.get("VERIOPS_TYPESCRIPT_MODULE"))
         result[language]=_cached(language,sources,command,cache,scope) if command else {"status":"unavailable" if enabled else "disabled","files":0,"skipped":len(sources),"parse_errors":[],"symbols":[]}
+    from .compiler_semantics import semantic_report
+    semantics=semantic_report(items)
     dependencies,unresolved=_dependencies(result,items)
-    return redact_data({**result,"dependencies":dependencies,"unresolved_imports":unresolved,"coverage":"Compiler syntax declarations and unambiguous explicit Java/relative TS imports; no whole-program type resolution, build, or runtime execution."})
+    return redact_data({**result,"semantic_checks":semantics,"dependencies":dependencies,"unresolved_imports":unresolved,"coverage":"Compiler syntax declarations and unambiguous explicit Java/relative TS imports; no whole-program type resolution, build, or runtime execution."})
