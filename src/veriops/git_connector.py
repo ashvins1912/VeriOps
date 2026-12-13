@@ -66,6 +66,8 @@ def validate_branch(value):
 
 def public_ip(value):
     ip=ipaddress.ip_address(value)
+    if ip.version==6 and (ip in ipaddress.ip_network("64:ff9b::/96") or ip in ipaddress.ip_network("64:ff9b:1::/48") or ip.is_site_local):
+        return False
     return ip.is_global and not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified or getattr(ip,"ipv4_mapped",None) or getattr(ip,"sixtofour",None) or getattr(ip,"teredo",None))
 
 def detect_provider(host):
@@ -268,7 +270,7 @@ def credentials(remote,token,username):
 def network_git(remote,args,token=None,username=None,cwd=None):
     header=credentials(remote,token,username)
     with proxy_for(remote) as proxy:
-        config=[*HARDEN,("http.proxy",proxy)]
+        config=[*HARDEN,("http.proxy",proxy),("http."+remote.url+".proxy",proxy)]
         if header:
             config.append(("http."+remote.url+".extraHeader",header))
         env=settings(clean_env(),config)
@@ -276,6 +278,16 @@ def network_git(remote,args,token=None,username=None,cwd=None):
             return git_call(args,env,cwd)
         finally:
             env.clear()
+
+def validate_managed_config(target,branch):
+    directory=target/".git"
+    path=directory/"config"
+    if path.is_symlink() or not path.is_file() or path.stat().st_size>65536 or (directory/"config.worktree").exists() or (directory/"config.worktree").is_symlink() or (directory/"objects/info/alternates").exists() or (directory/"objects/info/http-alternates").exists():
+        raise GitConflict("Managed Git configuration or object storage is unsafe.")
+    allowed={"core.repositoryformatversion","core.filemode","core.bare","core.logallrefupdates","core.symlinks","core.hookspath","core.ignorecase","core.precomposeunicode","remote.origin.url","remote.origin.fetch","branch."+branch.lower()+".remote","branch."+branch.lower()+".merge"}
+    keys=git_call(["config","--file",str(path),"--no-includes","--name-only","--list"]).splitlines()
+    if not keys or any(k.lower() not in allowed for k in keys) or len(set(k.lower() for k in keys))!=len(keys):
+        raise GitConflict("Unexpected managed Git configuration; sync refused.")
 
 def timestamp():
     return datetime.now(timezone.utc).isoformat()
@@ -347,6 +359,9 @@ class GitConnector:
                 raise ValueError("Managed checkout is missing or unsafe.")
             remote=validate_remote(item["remote_url"],item["provider"])
             branch=validate_branch(item["default_branch"])
+            if not branch:
+                raise ValueError("Missing registered branch.")
+            validate_managed_config(target,branch)
             credentials(remote,auth_token,username)
             if git_call(["status","--porcelain","--untracked-files=all"],cwd=target) or git_call(["symbolic-ref","--short","HEAD"],cwd=target)!=branch:
                 raise GitConflict("Managed checkout is dirty or on a different branch; sync refused.")

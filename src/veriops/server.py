@@ -139,6 +139,8 @@ class AuditStore:
             if self.active:
                 raise GitConflict("Wait until the active audit completes.")
             if operation=="connect":
+                if any(str(r.get("project_id","")).casefold()==str(body["project_id"]).casefold() for r in self.list()):
+                    raise GitConflict("Choose a new project ID; existing audit history is retained.")
                 result=self.connector.connect(**body)
                 if body.get("auto_scan",True):
                     result={"project":result,"run":self.start(result["id"],"scan")}

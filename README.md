@@ -237,7 +237,7 @@ The branch field accepts branch names (including slash-separated names); detache
 or arbitrary commit SHAs are not supported by this onboarding flow. Remove Project
 unregisters the project and optionally deletes only the managed checkout. If you keep
 the checkout, the directory is retained and can be registered through the CLI; reconnect
-with the same ID requires resolving that existing directory. CLI-registered paths
+with the same ID requires resolving that existing directory. IDs with retained audit history cannot be reused through web onboarding. CLI-registered paths
 cannot be deleted by the web API. Existing audit evidence is retained.
 
 The API endpoints are GET /api/git/providers, POST /api/projects/connect,
@@ -252,3 +252,5 @@ test/build commands run during onboarding. A Git worktree is not a malicious-cod
 QA uses a disposable bare repository served by a real authenticated HTTPS Git backend,
 with a test-only DNS/CA override; production has no private-IP bypass. Provider-specific
 live account authentication is not covered by those tests.
+
+Managed sync refuses unexpected local Git configuration, alternate object stores and non-fast-forward history. Git subprocess timeout cleanup terminates the process group on POSIX; Windows process-tree behavior has not been independently tested.
