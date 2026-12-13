@@ -612,3 +612,23 @@ Repository scans use bounded Git blob batches (up to 64 blobs / 4 MiB per invoca
 Scoped auto-heal compares two alternatives for one supported Python defect at a time. A unique sentinel preserves explicit None failure behavior, and the same sandbox harness checks positional and keyword arguments, repeated calls, identity, and state isolation. Missing or failed RED, GREEN, characterization, policy, coverage or integrity evidence excludes a candidate. Equal-evidence candidates are ordered by new duplicate leads, changed lines and stable patch digest. A winning scoped candidate is not a full application regression proof. The QA Lab shows ranking reasons and rejected gates. Full weighted ranking awaits independent compatibility, mutation-test and performance measurements.
 
 See [intelligence roadmap](docs/INTELLIGENCE_ROADMAP.md) for implemented scope and acceptance criteria for subsequent phases.
+
+## P1/P2 intelligence increment
+
+From the native installation, use Workspace & QA Lab or these commands:
+
+```bash
+veriops semantic-index --root /path/to/repo --output semantic.json
+veriops impact-analysis --root /path/to/repo --base "$(git -C /path/to/repo rev-parse HEAD^)"
+veriops contract-diff --root /path/to/repo --base "$(git -C /path/to/repo rev-parse HEAD^)"
+veriops declared-contracts --workspace commerce
+veriops performance-profile --root /path/to/repo --iterations 3
+```
+
+The semantic index resolves bounded Python top-level import/direct-call candidates. Java/JS/TS names are lexical only. Dependency impact follows old and new import graphs and suggests tests; it does not skip full regression. Direct OpenAPI comparisons report changed routes, authentication, fields and response types. References and advanced constraints are not automatically resolved.
+
+For declared workspace contracts, commit a root veriops-contracts.json containing a list of objects with protocol, name, role (producer or consumer), fields (flat name/type map) and required (field-name list). Supported protocol labels are kafka, rabbitmq, grpc, graphql and http. These declarations are not native protocol schema verification.
+
+Provider overrides require separately approved server configuration when the driver differs from the default. Use VERIOPS_AI_<DRIVER>_BASE_URL and the corresponding VERIOPS_AI_<DRIVER>_API_KEY, or explicit Bedrock enablement and approved AWS credential chain. No global key fallback for a different driver. The recommendation function ranks comparable approved evaluation summaries; no automatic model dispatch.
+
+Set VERIOPS_VERIFY_WORKERS=2 for two local candidate workers on the host; default is one. Each candidate retains its existing independently bounded Docker sandbox. The fixed negative controls must fail as expected before a scoped candidate is eligible. No general mutation testing claim. Profiling records observed cold/warm wall time and process CPU time; cache bytes are not total memory. See docs/INTELLIGENCE_ROADMAP.md for remaining scope.
