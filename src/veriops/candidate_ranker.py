@@ -18,7 +18,10 @@ def rank_candidates(records):
         public={k:row[k] for k in ("revision","defect_id","candidate_id","patch_sha256","lines_changed","duplicate_leads") if k in row}
         mutation=row.get("mutation")
         if mutation is not None:
-            if not isinstance(mutation,dict) or mutation.get("complete") is not True or mutation.get("score")!=1:
+            if (not isinstance(mutation,dict) or mutation.get("complete") is not True
+                or type(mutation.get("score")) not in {int,float} or mutation["score"]!=1
+                or type(mutation.get("killed")) is not int or type(mutation.get("total")) is not int
+                or not 0<mutation["killed"]==mutation["total"]):
                 reasons.append("negative_controls")
             else:public["negative_controls"]={"killed":mutation.get("killed"),"total":mutation.get("total")}
         if reasons:

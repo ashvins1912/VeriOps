@@ -51,3 +51,28 @@ def test_identical_committed_blobs_read_once_per_batch(tmp_path):
         assert ctx.payload_bytes==len(b"x=1\n")
         assert tracked(root,ref,lambda p:p.endswith(".py"))==baseline
         assert ctx.stats["blobs_read"]==1
+
+
+def test_shared_tree_index_nested_scope_and_semantic_ast_reuse(tmp_path):
+    from veriops.projects import inventory
+    from veriops.semantic_index import index
+    from veriops.analysis_context import current
+    root=fixture(tmp_path/"repo",{"src/a.py":"def f():\n    return 1\n","src/b.py":"def g():\n    return 2\n"})
+    ref=revision(root)
+    expected=index(root,ref)
+    with analysis_scope(root,ref) as ctx:
+        inventory(root,ref)
+        assert ctx.stats["ast_parses"]==2
+        with analysis_scope(root,ref) as nested:
+            assert nested is ctx
+            assert index(root,ref)==expected
+        manifest(root,ref)
+        assert ctx.stats["tree_reads"]==1
+        assert ctx.stats["tree_index_builds"]==1
+        assert ctx.stats["tree_index_reuses"]>=2
+        assert ctx.stats["ast_parses"]==2
+        assert ctx.stats["ast_reuses"]>=2
+        with analysis_scope(root,"a"*40) as other:
+            assert other is not ctx and other.tree_index is None
+        assert current(root,ref) is ctx
+    assert ctx.tree_index is None and ctx.asts=={} and current(root,ref) is None

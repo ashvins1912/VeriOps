@@ -5,7 +5,8 @@ import hashlib
 import re
 from pathlib import PurePosixPath
 from .tracked import tracked
-from .projects import git
+from .projects import git,revision
+from .analysis_context import analysis_scope,parse_source
 from .security import redact_data
 
 VERSION="semantic-v1"
@@ -16,11 +17,18 @@ def module_name(path):
     return ".".join(parts)
 
 def index(root,ref=None):
+    ref=ref or revision(root)
+    if re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}",ref):
+        with analysis_scope(root,ref):
+            return _index(root,ref)
+    return _index(root,ref)
+
+def _index(root,ref):
     ref,items,skipped=tracked(root,ref,lambda p:p.endswith((".py",".java",".js",".jsx",".ts",".tsx")))
     modules=defaultdict(list);trees={};symbols=[];edges=set();calls=[];errors=[];hints=[];unresolved=0
     for path,source in items:
         if path.endswith(".py"):
-            try:tree=ast.parse(source)
+            try:tree=parse_source(source)
             except (SyntaxError,ValueError,RecursionError):errors.append(path);continue
             if sum(1 for _ in ast.walk(tree))>20000:errors.append(path);continue
             trees[path]=tree;modules[module_name(path)].append(path)

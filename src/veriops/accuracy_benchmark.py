@@ -67,7 +67,7 @@ def external_benchmark(path):
         case={"case_id":key,"language":language,"rule_id":rule,"expected":expected}
         try:
             if language=="py":ast.parse(source)
-            if rule.startswith("DEF-") and language=="sql":raise ValueError()
+            if rule.startswith("DEF-") and language!="py" and (language=="sql" or rule not in {"DEF-001","DEF-002"}):raise ValueError("Unsupported defect rule for language.")
             hits=analyze_sources([("src/fixture."+language,source)]) if rule.startswith("DEF-") else evaluate([("src/fixture."+language,source)],rules)
             outcomes.append({**case,"detected":any(x["rule_id"]==rule for x in hits),"status":"evaluated"})
         except (SyntaxError,ValueError,RecursionError):

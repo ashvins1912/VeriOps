@@ -87,3 +87,23 @@ def test_registry_incremental_matches_full_scan(tmp_path):
     fresh=inventory(root)
     assert current["policy_violations"]==fresh["policy_violations"]
     assert current["revision"]==fresh["revision"]
+
+
+def test_rank_rejects_inconsistent_mutation_evidence():
+    for mutation in ({"complete":True,"score":True,"killed":3,"total":3},{"complete":True,"score":1,"killed":0,"total":0},{"complete":True,"score":1,"killed":1,"total":3},{"complete":True,"score":1}):
+        row=record("invalid","a",3)
+        row["mutation"]=mutation
+        result=rank_candidates([row])
+        assert result["winner"] is None
+        assert "negative_controls" in result["rejected"][0]["reasons"]
+    row=record("valid","b",3)
+    row["mutation"]={"complete":True,"score":1.0,"killed":3,"total":3}
+    assert rank_candidates([row])["winner"]["candidate_id"]=="valid"
+
+def test_external_benchmark_abstains_for_unsupported_language_rule(tmp_path):
+    from veriops.accuracy_benchmark import external_benchmark
+    p=tmp_path/"cases.json"
+    p.write_text(json.dumps([{"language":"java","source":"class A {}","rule_id":"DEF-005","expected":False}]))
+    report=external_benchmark(p)
+    assert report["evaluated"]==0 and report["abstained"]==1
+    assert report["metrics"]["tn"]==0

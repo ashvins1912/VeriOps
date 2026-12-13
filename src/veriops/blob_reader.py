@@ -37,6 +37,30 @@ def tree_bytes(root,ref):
     read=lambda:git(root,"ls-tree","-r","-l","-z",ref)
     return ctx.read_tree(read) if ctx else read()
 
+def _parse_tree(raw):
+    for row in raw.split(b"\0"):
+        if not row:
+            continue
+        meta,path=row.split(b"\t",1)
+        mode,kind,sha,size=meta.split()
+        yield mode,kind,sha,size,path
+
+def tree_entries(root,ref):
+    """Share immutable metadata; larger trees remain uncached, not truncated."""
+    from .analysis_context import current
+    ctx=current(root,ref)
+    raw=tree_bytes(root,ref)
+    if ctx is None:
+        return _parse_tree(raw)
+    if ctx.tree_index is not None:
+        ctx.stats["tree_index_reuses"]+=1
+        return iter(ctx.tree_index)
+    ctx.stats["tree_index_builds"]+=1
+    if len(raw)<=4*1024*1024 and raw.count(b"\0")<=4096:
+        ctx.tree_index=tuple(_parse_tree(raw))
+        return iter(ctx.tree_index)
+    return _parse_tree(raw)
+
 def scoped_batch(root,ref,entries):
     from .analysis_context import current
     ctx=current(root,ref)
@@ -55,12 +79,9 @@ def read_sources(root,ref,select,excluded):
                 skipped+=1;continue
             items.append((path,data.decode("utf-8",errors="replace")));total+=len(data)
         batch.clear();pending=0
-    for row in tree_bytes(root,ref).split(b"\0"):
-        if not row:continue
-        meta,raw=row.split(b"\t",1)
-        mode,kind,sha,size=meta.decode().split()
+    for mode,kind,sha,size,raw in tree_entries(root,ref):
         path=raw.decode("utf-8",errors="replace")
-        if mode not in {"100644","100755"} or kind!="blob" or set(PurePosixPath(path).parts)&excluded or not select(path):
+        if mode not in {b"100644",b"100755"} or kind!=b"blob" or set(PurePosixPath(path).parts)&excluded or not select(path):
             continue
         length=int(size)
         if length>MAX_FILE:
@@ -69,6 +90,6 @@ def read_sources(root,ref,select,excluded):
             flush()
         if len(items)>=MAX_FILES or total+length>MAX_BYTES:
             skipped+=1;continue
-        batch.append((path,sha,length));pending+=length
+        batch.append((path,sha.decode('ascii'),length));pending+=length
     flush()
     return items,skipped
