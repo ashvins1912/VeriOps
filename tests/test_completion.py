@@ -11,7 +11,6 @@ from urllib.request import Request, urlopen
 import pytest
 
 from veriops.pipeline import heal, GateError
-from veriops.proposals import create_proposal
 from veriops.projects import ProjectRegistry
 from veriops.server import AuditStore, make_server
 from veriops.access import AccessPolicy
@@ -86,6 +85,7 @@ def test_patch_hash_and_github_dry_run(tmp_path,target):
     assert git(root,"status","--porcelain")==""
 
 def test_real_http_provider_red_and_green(tmp_path,target,monkeypatch):
+    from veriops.proposals import create_proposal
     root,recipe,patch=target
     seen=[]
     class Provider(BaseHTTPRequestHandler):
