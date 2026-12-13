@@ -8,6 +8,7 @@ import re
 import sqlite3
 from datetime import datetime,timezone
 from .security import redact_data,evidence_path
+from .owner_identity import inspect_owner,owner_gone
 
 def canonical(value):
     return json.dumps(value,sort_keys=True,separators=(",",":"),ensure_ascii=True)
@@ -47,6 +48,9 @@ class StateStore:
             CREATE INDEX IF NOT EXISTS project_runs ON runs(namespace,project_id,created_at DESC);
             CREATE INDEX IF NOT EXISTS project_run_status ON runs(namespace,project_id,status,created_at DESC,id DESC);
             """)
+        with self.transaction() as conn:
+            if "owner_identity" not in {row[1] for row in conn.execute("PRAGMA table_info(operations)")}:
+                conn.execute("ALTER TABLE operations ADD COLUMN owner_identity TEXT")
     def connect(self):
         conn=sqlite3.connect(self.path,timeout=5,isolation_level=None)
         conn.execute("PRAGMA busy_timeout=5000")
@@ -163,17 +167,12 @@ class StateStore:
         self._event(conn,namespace,"run."+record["status"],record["id"],digest)
     def begin_operation(self,namespace,owner):
         with self.transaction() as conn:
-            current=conn.execute("SELECT pid FROM operations WHERE namespace=?",(namespace,)).fetchone()
-            if current and os.name=='posix' and current[0]>0:
-                try:
-                    os.kill(current[0],0)
-                except ProcessLookupError:
-                    conn.execute("DELETE FROM operations WHERE namespace=?",(namespace,))
-                except PermissionError:
-                    pass
+            current=conn.execute("SELECT pid,owner_identity FROM operations WHERE namespace=?",(namespace,)).fetchone()
+            if current and owner_gone(*current):
+                conn.execute("DELETE FROM operations WHERE namespace=?",(namespace,))
             if conn.execute("SELECT 1 FROM operations WHERE namespace=?",(namespace,)).fetchone() or conn.execute("SELECT 1 FROM runs WHERE namespace=? AND status='running'",(namespace,)).fetchone():
                 raise RuntimeError("An audit or repository operation is already running.")
-            conn.execute("INSERT INTO operations VALUES(?,?,?)",(namespace,owner,os.getpid()))
+            conn.execute("INSERT INTO operations(namespace,owner,pid,owner_identity) VALUES(?,?,?,?)",(namespace,owner,os.getpid(),inspect_owner(os.getpid())[1]))
 
     def end_operation(self,namespace,owner):
         with self.transaction() as conn:
@@ -189,6 +188,19 @@ class StateStore:
                 self._save_run(conn,namespace,record)
         except sqlite3.IntegrityError:
             raise RuntimeError("An audit is already running.") from None
+    def recover_interrupted(self,namespace):
+        from .progress import finish
+        recovered=[]
+        with self.transaction() as conn:
+            rows=conn.execute("SELECT payload,digest FROM runs WHERE namespace=? AND status='running'",(namespace,)).fetchall()
+            for payload,digest in rows:
+                record=unpack(payload,digest)
+                if not owner_gone(record.get("owner_pid"),record.get("owner_identity")):continue
+                record.update(status="blocked",finished_at=datetime.now(timezone.utc).isoformat(),error="Previous audit owner exited; review evidence before retrying.")
+                if record.get("progress"):record["progress"]=finish(record["progress"],"blocked")
+                self._save_run(conn,namespace,record)
+                recovered.append(record["id"])
+        return recovered
     def has_running(self,namespace):
         with closing(self.connect()) as conn:
             return conn.execute("SELECT 1 FROM runs WHERE namespace=? AND status=\x27running\x27 LIMIT 1",(namespace,)).fetchone() is not None

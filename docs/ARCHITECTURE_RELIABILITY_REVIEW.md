@@ -63,3 +63,30 @@ not general detection accuracy, comprehensive security or production readiness.
 This review is source inspection and focused engineering changes, not an
 independent penetration test or whole-application benchmark. No merge without
 successful exact-head CI.
+
+## Reliability continuation — consolidated with PR 16
+
+The branch incorporates the already merged PR 16 bounded progress projection,
+metadata dispatch, and evidence read protections. Additional improvements:
+
+- Unified report analysis uses one pinned commit and a request-local Git
+  tree/blob cache (maximum 1500 blobs / 20 MiB of payload, 4 MiB cached tree).
+  Selection budgets remain per analyzer. No source is persisted or shared
+  across requests. Provenance uses batch reads without changing leaf ordering.
+  Work counters distinguish actual tree reads and blob reuse; AST parsing
+  remains independent and no wall-clock speedup is claimed.
+- Managed reviewed recipes are bound to exact recipe and patch SHA-256 values at
+  registration. Existing managed recipes without a binding must be registered
+  again. Native CLI-trusted recipes retain their existing behavior. Proposal
+  execution checks the selected revision before reading or disclosing source.
+  This is not a sandbox or an externally signed approval.
+- Local recovery is transactional and uses cross-platform process-owner checks.
+  Linux/Windows creation identity and macOS start-time evidence help distinguish
+  PID reuse; uncertain probes retain the reservation. Interrupted runs are
+  marked blocked, never replayed. Worker-start failure is persisted. No lease
+  expiry takeover or distributed heartbeat is implemented: a live but wedged
+  owner is deliberately not reclaimed. External child cleanup after a process
+  crash still requires inspection.
+- Existing independent CI jobs are mandatory on the reconciled exact head.
+  Full isolation, durable distributed scheduling, RLS and independent benchmarks
+  remain outstanding.

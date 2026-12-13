@@ -26,6 +26,7 @@ from .guardrails import audit_diff, MAX_DIFF
 from .adapters import ADAPTERS
 from .git_connector import GitConnector,GitFailure,GitConflict,providers,test_remote_connection
 from .store import StateStore
+from .owner_identity import inspect_owner
 from .security import evidence_path,redact_data,redact_secrets,RateLimiter
 from .doctor import diagnose
 from .metrics import scorecard
@@ -66,15 +67,8 @@ class AuditStore:
         self.state=StateStore(self.directory.parent/"veriops.db")
         self.namespace=str(self.directory)
         self.state.migrate_runs(self.directory)
-        # Only recover a dead owner; a second store must not invalidate a live run.
-        for run in self.list():
-            if os.name=='posix' and run['status']=='running' and type(run.get('owner_pid')) is int and run['owner_pid']>0:
-                try:
-                    os.kill(run['owner_pid'],0)
-                except ProcessLookupError:
-                    self._save({**run,'status':'blocked','finished_at':now(),'error':'Previous audit process exited.',**({'progress':finish(run['progress'],'blocked')} if run.get('progress') else {})})
-                except PermissionError:
-                    pass
+        # Atomic recovery only for a conclusively absent or replaced owner.
+        self.state.recover_interrupted(self.namespace)
 
     def _save(self, record, operation=None):
         self.state.save_run(self.namespace,record,operation)
@@ -151,6 +145,14 @@ class AuditStore:
             result['remediation_steps'] = proposal.get('remediation_steps', []) if isinstance(proposal,dict) else []
             return redact_data(result)
 
+    def _launch(self,record,target,args):
+        self.active=record['id']
+        try:
+            threading.Thread(target=target,args=args,daemon=True).start()
+        except Exception:
+            self._finish_run(record,{**record,'status':'blocked','error':'Audit worker could not start.'})
+            raise OSError('Audit worker unavailable.') from None
+
     def start(self, project_id, mode='heal', operation=None):
         with self.lock:
             if self.is_busy():
@@ -167,7 +169,7 @@ class AuditStore:
             run_id = uuid4().hex
             folder = self.directory / run_id
             folder.mkdir()
-            record = {'id': run_id, 'recipe': project_id, 'project_id': project_id, 'mode': mode, 'status': 'running', 'created_at': now(), 'owner_pid':os.getpid()}
+            record = {'id': run_id, 'recipe': project_id, 'project_id': project_id, 'mode': mode, 'status': 'running', 'created_at': now(), 'owner_pid':os.getpid(),'owner_identity':inspect_owner(os.getpid())[1]}
             if mode=='heal' and project.get('connected_via')=='web':
                 record['execution_binding']=project['recipe_binding']
             record['progress']=initial(record['mode'])
@@ -176,8 +178,7 @@ class AuditStore:
             except Exception:
                 folder.rmdir()
                 raise
-            self.active = run_id
-            threading.Thread(target=self._run, args=(record, folder, project), daemon=True).start()
+            self._launch(record,self._run,(record,folder,project))
             return record
 
     def start_proposal(self, body):
@@ -214,15 +215,14 @@ class AuditStore:
             run_id = uuid4().hex
             folder = self.directory / run_id
             folder.mkdir()
-            record = {'id':run_id,'project_id':project_id,'mode':'propose_'+kind,'status':'running','created_at':now(),'owner_pid':os.getpid(),'adapter':body['adapter'],'baseline_ref':selected_ref}
+            record = {'id':run_id,'project_id':project_id,'mode':'propose_'+kind,'status':'running','created_at':now(),'owner_pid':os.getpid(),'owner_identity':inspect_owner(os.getpid())[1],'adapter':body['adapter'],'baseline_ref':selected_ref}
             record['progress']=initial(record['mode'])
             try:
                 self._save(record)
             except Exception:
                 folder.rmdir()
                 raise
-            self.active = run_id
-            threading.Thread(target=self._run_proposal,args=(record,folder,project,body),daemon=True).start()
+            self._launch(record,self._run_proposal,(record,folder,project,body))
             return record
 
     def git_operation(self,operation,project_id=None,body=None):
