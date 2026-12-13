@@ -7,6 +7,7 @@ import re
 import subprocess
 from .projects import git,revision
 from .policy_engine import load_packs,gate_packs
+from .blob_reader import tree_bytes,scoped_batch,BATCH_FILES,BATCH_BYTES
 
 def digest(data):return hashlib.sha256(data).hexdigest()
 def canonical(data):return json.dumps(data,sort_keys=True,separators=(",",":"),ensure_ascii=True).encode()
@@ -19,14 +20,21 @@ def merkle(leaves):
 def manifest(root,ref=None,packs=None,patch=None):
     ref=ref or revision(root)
     if not re.fullmatch(r"[0-9a-f]{40}",ref):raise ValueError("Full commit SHA required.")
-    leaves=[];total=0;omitted=0
-    for row in git(root,"ls-tree","-r","-l","-z",ref).split(b"\0"):
+    leaves=[];total=0;omitted=0;batch=[];pending=0
+    def flush():
+        nonlocal pending
+        for (mode,path),data in scoped_batch(root,ref,batch):
+            leaves.append(digest(b"\x00"+mode+b"\0"+path+b"\0"+hashlib.sha256(data).digest()))
+        batch.clear();pending=0
+    for row in tree_bytes(root,ref).split(b"\0"):
         if not row:continue
         meta,path=row.split(b"\t",1);mode,kind,sha,size=meta.split()
-        if kind!=b"blob" or int(size)>262144 or len(leaves)>=1500 or total+int(size)>20*1024*1024:
+        if kind!=b"blob" or int(size)>262144 or len(leaves)+len(batch)>=1500 or total+int(size)>20*1024*1024:
             omitted+=1;continue
-        data=git(root,"cat-file","blob",sha.decode());total+=len(data)
-        leaves.append(digest(b"\x00"+mode+b"\0"+path+b"\0"+hashlib.sha256(data).digest()))
+        length=int(size)
+        if batch and (len(batch)>=BATCH_FILES or pending+length>BATCH_BYTES):flush()
+        batch.append(((mode,path),sha.decode(),length));pending+=length;total+=length
+    flush()
     rules=load_packs(gate_packs(packs))
     result={"version":1,"revision":ref,"tree_merkle_sha256":merkle(leaves),"blobs_hashed":len(leaves),"omitted":omitted,"complete":omitted==0,"policy_packs":list(dict.fromkeys(r["pack"] for r in rules)),"policy_sha256":digest(canonical(rules)),"patch_sha256":digest(patch) if patch is not None else None}
     result["manifest_sha256"]=digest(canonical(result))

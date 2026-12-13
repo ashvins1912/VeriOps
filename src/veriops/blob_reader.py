@@ -30,20 +30,32 @@ def read_batch(root,entries):
     if offset!=len(raw):raise ValueError("Unexpected committed blob data.")
     return result
 
+def tree_bytes(root,ref):
+    from .projects import git
+    from .analysis_context import current
+    ctx=current(root,ref)
+    read=lambda:git(root,"ls-tree","-r","-l","-z",ref)
+    return ctx.read_tree(read) if ctx else read()
+
+def scoped_batch(root,ref,entries):
+    from .analysis_context import current
+    ctx=current(root,ref)
+    return ctx.read_blobs(root,entries,read_batch) if ctx else read_batch(root,entries)
+
 def read_sources(root,ref,select,excluded):
     from .projects import git
     items=[];skipped=total=0
     batch=[];pending=0
     def flush():
         nonlocal skipped,total,pending
-        for path,data in read_batch(root,batch):
+        for path,data in scoped_batch(root,ref,batch):
             if b"\0" in data:
                 skipped+=1;continue
             if len(items)>=MAX_FILES or total+len(data)>MAX_BYTES:
                 skipped+=1;continue
             items.append((path,data.decode("utf-8",errors="replace")));total+=len(data)
         batch.clear();pending=0
-    for row in git(root,"ls-tree","-r","-l","-z",ref).split(b"\0"):
+    for row in tree_bytes(root,ref).split(b"\0"):
         if not row:continue
         meta,raw=row.split(b"\t",1)
         mode,kind,sha,size=meta.decode().split()

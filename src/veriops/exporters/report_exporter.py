@@ -2,7 +2,8 @@
 import json
 from io import BytesIO
 from collections import Counter
-from ..projects import inventory
+from ..projects import inventory,revision
+from ..analysis_context import analysis_scope
 from ..policy_engine import gate_packs,load_packs
 from ..defect_analyzer import defect_audit
 from ..migration_guard import migration_audit
@@ -13,13 +14,20 @@ from ..integration_audit import analyze
 from ..supply_chain_guard import supply_chain
 
 def build_report(root,packs=None,history_metrics=None):
+    ref=revision(root)
+    with analysis_scope(root,ref) as context:
+        report=_build_report(root,packs,history_metrics,ref)
+        report["analysis_work"]=dict(context.stats)
+        return report
+
+def _build_report(root,packs,history_metrics,ref):
     packs=gate_packs(packs)
-    snap=inventory(root,policy_rules=load_packs(packs))
+    snap=inventory(root,ref,policy_rules=load_packs(packs))
     ref=snap["revision"];defects=defect_audit(root,ref);migrations=migration_audit(root,ref)
     class SingleRoot:
         def get(self,ident):return {"root":root}
     contracts=analyze(SingleRoot(),["selected"],{"selected":snap})
-    supply=supply_chain(root)
+    supply=supply_chain(root,ref=ref)
     if supply["revision"]!=ref:raise ValueError("Revision changed during report.")
     duplicates=[{"rule_id":"SUP_DUPLICATE","severity":"MEDIUM","file":group[0]["file"],"line":group[0]["line"],"remediation_principle":"Review duplicate function bodies before introducing another implementation."} for group in supply["duplicates"] if group]
     rows=[]
@@ -27,7 +35,7 @@ def build_report(root,packs=None,history_metrics=None):
         for item in group:
             rows.append({"rule_id":item.get("rule_id",item.get("rule","REVIEW")),"severity":item.get("severity","MEDIUM"),"file":item.get("file",""),"line":item.get("line",1),"remediation":item.get("remediation_principle", "Review the indicated static lead and reproduce before changing source."),"taint_locations":[{"file":step["file"],"line":step["line"]} for step in item.get("taint_chain",[])]})
     # AIBOM inventory is independent; refuse mixed revisions.
-    bom=aibom(root)
+    bom=aibom(root,ref=ref)
     if next((p["value"] for p in bom["metadata"]["properties"] if p["name"]=="veriops:revision"),None)!=ref:raise ValueError("Revision changed during report.")
     return redact_data({"revision":ref,"coverage":{"source_files":snap["scanned_files"],"source_skipped":snap.get("skipped_files",0),"policy_skipped":snap.get("policy_skipped_files",0),"defect_skipped":defects["skipped"],"migration_skipped":migrations["skipped"],"parse_error_count":len(snap.get("parse_errors",[])),"integration_skipped":contracts["coverage"]["selected"]["skipped"],"supply_skipped":supply["skipped"]},"metrics":history_metrics or {"verified_fixes":None,"gate_blocked_candidates":None,"mttvf_seconds":None,"regression_prevention_rate":None},"dependency_review":{"declared":len(supply["dependencies"]),"registry_verified":False,"duplicate_groups":len(supply["duplicates"])},"severity_counts":dict(Counter(x["severity"] for x in rows)),"findings":rows,"aibom":[{"name":x["name"],"type":x["type"]} for x in bom["components"]],"provenance":manifest(root,ref,packs),"limitations":"Static review leads only. No raw source or candidate diff is included; use existing verified patch evidence separately."})
 
