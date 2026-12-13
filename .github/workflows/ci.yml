@@ -124,3 +124,17 @@ jobs:
       - run: python -m pytest -q integration/test_enterprise_qa.py
         env:
           VERIOPS_QA_BROWSER: '1'
+
+  docker-local:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build default local image
+        run: docker build -t veriops:local .
+      - name: Verify local Docker lifecycle
+        run: python3 scripts/smoke_docker.py veriops:local
+      - name: Build preserved enterprise target
+        run: docker build --target enterprise -t veriops:enterprise .
+      - name: Verify enterprise image entrypoint
+        run: docker run --rm veriops:enterprise --help

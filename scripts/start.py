@@ -31,7 +31,7 @@ def prepare(root):
     python = env / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     if not python.is_file():
         venv.EnvBuilder(with_pip=True).create(env)
-    run(python, "-m", "pip", "install", "-e", ".[test]", cwd=root)
+    run(python, "-m", "pip", "install", "-e", ".[test,mcp]", cwd=root)
     frontend = root / "frontend"
     run(npm, "ci" if (frontend / "package-lock.json").exists() else "install", "--no-audit", "--no-fund", cwd=frontend)
     run(npm, "run", "build", cwd=frontend)
