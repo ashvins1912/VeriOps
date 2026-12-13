@@ -13,6 +13,6 @@ veriops = "veriops.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 [tool.pytest.ini_options]
-pythonpath = ["src"]
+pythonpath = ["src", "tests/fixtures/legacy/src"]
 testpaths = ["tests"]
 addopts = "-ra"

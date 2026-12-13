@@ -89,9 +89,8 @@ def inventory(root, ref=None):
     return out
 
 class ProjectRegistry:
-    def __init__(self,path,demo_root):
+    def __init__(self,path):
         self.path = Path(path).resolve()
-        self.demo_root = Path(demo_root).resolve()
         self.lock = threading.RLock()
         self.cache = {}
     def _records(self):
@@ -99,8 +98,8 @@ class ProjectRegistry:
             return {}
         return json.loads(self.path.read_text(encoding="utf-8"))
     def add(self,project_id,root,recipe=None,trusted=False):
-        if not ID.fullmatch(project_id) or project_id=="demo":
-            raise ValueError("Use a unique lowercase project ID other than demo.")
+        if not ID.fullmatch(project_id):
+            raise ValueError("Use a unique lowercase project ID.")
         root = Path(root).resolve(strict=True)
         if Path(git(root,"rev-parse","--show-toplevel").decode().strip()).resolve()!=root:
             raise ValueError("Register the Git repository root.")
@@ -125,8 +124,6 @@ class ProjectRegistry:
             temp.replace(self.path)
         return self.public(project_id)
     def get(self,project_id):
-        if project_id=="demo":
-            return {"root":self.demo_root,"recipe":self.demo_root/"recipes/demo.json","trusted":True}
         if not isinstance(project_id,str) or not ID.fullmatch(project_id):
             raise ValueError("Unknown project.")
         record=self._records().get(project_id)
@@ -135,14 +132,12 @@ class ProjectRegistry:
         return {"root":Path(record["root"]),"recipe":Path(record["recipe"]) if record["recipe"] else None,"trusted":record.get("trusted",bool(record["recipe"]))}
     def public(self,project_id):
         item=self.get(project_id)
-        return {"id":project_id,"name":"Built-in demo" if project_id=="demo" else project_id,
-                "can_heal":item["recipe"] is not None and item["trusted"],"can_execute":item["trusted"],"kind":"demo" if project_id=="demo" else "repository"}
+        return {"id":project_id,"name":project_id,
+                "can_heal":item["recipe"] is not None and item["trusted"],"can_execute":item["trusted"],"kind":"repository"}
     def list(self):
-        return [self.public(p) for p in sorted(self._records())]+[self.public("demo")]
+        return [self.public(p) for p in sorted(self._records())]
     def inventory(self,project_id):
         item=self.get(project_id)
-        if project_id=="demo":
-            return scan(item["root"])
         ref=revision(item["root"])
         key=(project_id,str(item["root"]),ref)
         with self.lock:
@@ -163,7 +158,7 @@ def main():
     add.add_argument("--trust-execution",action="store_true")
     commands.add_parser("list")
     args=parser.parse_args()
-    registry=ProjectRegistry(args.registry,Path.cwd())
+    registry=ProjectRegistry(args.registry)
     try:
         result=registry.add(args.id,args.root,args.recipe,args.trust_execution) if args.command=="add" else registry.list()
         print(json.dumps(result,indent=2))

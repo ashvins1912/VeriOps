@@ -1,6 +1,5 @@
 """Build and start the local VeriOps dashboard with one command."""
 import argparse
-import json
 import os
 from pathlib import Path
 import shutil
@@ -16,13 +15,8 @@ def run(*args, cwd=ROOT):
 
 
 def check_history(root):
-    recipe = json.loads((root / "recipes/demo.json").read_text(encoding="utf-8"))
     if not shutil.which("git"):
         raise RuntimeError("Git is required. Install Git and retry.")
-    result = subprocess.run(["git", "-C", str(root), "cat-file", "-e", recipe["baseline_ref"] + "^{commit}"], capture_output=True)
-    if result.returncode:
-        raise RuntimeError("Replay commit is missing. Use a full Git clone (or git fetch --unshallow for shallow clones).")
-
 
 def prepare(root):
     npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
