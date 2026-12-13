@@ -20,7 +20,7 @@ from .policy_engine import load_packs,gate_packs
 from .projects import git,revision
 from .tracked import tracked
 from .security import redact_secrets
-from .candidate_ranker import rank_candidates,GATES
+from .candidate_ranker import rank_candidates
 
 def candidates(items):
     results=[]

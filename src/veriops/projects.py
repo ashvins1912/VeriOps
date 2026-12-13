@@ -24,7 +24,7 @@ def git(root, *args):
 def revision(root):
     return git(root, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
 
-def inventory(root, ref=None, policy_rules=None, snapshot=None):
+def inventory(root, ref=None, policy_rules=None, snapshot=None, policy_cache=None, cache_scope=None):
     ref = ref or revision(root)
     if snapshot is not None:
         sources,skipped=snapshot
@@ -74,7 +74,10 @@ def inventory(root, ref=None, policy_rules=None, snapshot=None):
             out["database_models"].append({"file":path,"line":source.count("\n",0,m.start())+1,"table":m[1]})
     from .policy_engine import evaluate,load_packs
     rules=policy_rules if policy_rules is not None else load_packs()
-    out["policy_violations"]=evaluate(sources,rules)
+    if policy_cache is not None:
+        out["policy_violations"],out["analysis_work"]=policy_cache.evaluate(cache_scope,sources,rules)
+    else:
+        out["policy_violations"]=evaluate(sources,rules)
     out["policy_packs"]=sorted({r["pack"] for r in rules})
     out["policy_skipped_files"]=skipped
     out.update(revision=ref,languages=languages,scanned_files=len(sources),skipped_files=skipped,
@@ -86,6 +89,8 @@ class ProjectRegistry:
         self.path = Path(path).resolve()
         self.lock = threading.RLock()
         self.cache = {}
+        from .policy_cache import PolicyCache
+        self.policy_cache=PolicyCache()
         self.state=StateStore(self.path.parent/"veriops.db")
         self.namespace=str(self.path)
         self.state.migrate_projects(self.path)
@@ -261,7 +266,7 @@ class ProjectRegistry:
         key=(project_id,str(item["root"]),ref,tuple(packs),policy_digest,"inventory-v2")
         with self.lock:
             if key not in self.cache:
-                result=inventory(item["root"],ref,policy_rules=rules)
+                result=inventory(item["root"],ref,policy_rules=rules,policy_cache=self.policy_cache,cache_scope=(project_id,str(item["root"])))
                 self.cache={k:v for k,v in self.cache.items() if k[0]!=project_id}
                 self.cache[key]=result
             return copy.deepcopy(self.cache[key])
