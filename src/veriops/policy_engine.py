@@ -12,7 +12,7 @@ from contextlib import contextmanager
 import yaml
 
 DEFAULT_PACKS=("hipaa_phi","tenant_isolation","change_guardrails","ai_security")
-KINDS={"phi_sink","tenant_query","tenant_route","frontend_import","hardcoded_secret","internal_url","ai_prompt","ai_output","ai_tool","ai_secret","ai_rag"}
+KINDS={"phi_sink","tenant_query","tenant_route","frontend_import","hardcoded_secret","internal_url","ai_prompt","ai_output","ai_tool","ai_secret","ai_rag","crypto_review"}
 SEVERITIES={"BLOCKER","HIGH","MEDIUM"}
 EXT={".py",".js",".jsx",".mjs",".cjs",".ts",".tsx",".java",".sql"}
 EXCLUDE={".git",".veriops",".venv","venv","node_modules","vendor","target","build","dist","__pycache__","tests","test","e2e","integration","fixtures"}
@@ -66,7 +66,7 @@ def load_packs(selection=None, directory=None):
             result.append({**rule,"pack":name})
     return result
 
-OPTIONAL_PACKS=("dpdp_india","gdpr_privacy","pci_dss","fintech_integrity","owasp_llm_2026")
+OPTIONAL_PACKS=("dpdp_india","gdpr_privacy","pci_dss","fintech_integrity","owasp_llm_2026","pqc_and_zero_trust")
 
 def pack_catalog():
     return [{"name":name,"rule_count":len(load_packs(name))} for name in (*DEFAULT_PACKS,*OPTIONAL_PACKS)]
@@ -213,6 +213,10 @@ def evaluate(sources,rules):
                 hits.append({"rule_id":rule["id"],"severity":rule["severity"],"file":path,"line":line,"evidence_snippet":description,"remediation_principle":rule["principle"],"fingerprint":fingerprint,**({"taint_chain":chain} if chain else {})})
             kind=rule["kind"]
             ident=token_pattern(rule.get("identifiers",[]))
+            if kind=="crypto_review":
+                from .crypto_policy import evaluate_crypto
+                evaluate_crypto(source,tree,emit)
+                continue
             if kind.startswith("ai_"):
                 from .ai_policy import evaluate_ai
                 evaluate_ai(source,tree,rule,emit,phi_python,phi_nonpython,masked_code)

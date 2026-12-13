@@ -1,0 +1,51 @@
+"""Conservative static defect leads. Only a narrow deterministic fix is automatic."""
+import ast
+import re
+from .tracked import tracked
+from .security import redact_data
+
+def list_default(node):
+    # Deliberately limited to one ordinary positional parameter, empty list
+    # default, literal append, and return of the same list.
+    if not isinstance(node,ast.FunctionDef) or node.decorator_list or node.args.posonlyargs or node.args.kwonlyargs or node.args.vararg or node.args.kwarg or len(node.args.args)!=1 or len(node.args.defaults)!=1:
+        return None
+    default=node.args.defaults[0];name=node.args.args[0].arg
+    if not isinstance(default,ast.List) or default.elts or len(node.body)!=2:return None
+    first,last=node.body
+    if not isinstance(first,ast.Expr) or not isinstance(first.value,ast.Call) or not isinstance(last,ast.Return) or not isinstance(last.value,ast.Name) or last.value.id!=name:return None
+    call=first.value
+    if not isinstance(call.func,ast.Attribute) or call.func.attr!="append" or not isinstance(call.func.value,ast.Name) or call.func.value.id!=name or len(call.args)!=1 or call.keywords or not isinstance(call.args[0],ast.Constant) or type(call.args[0].value) not in {int,bool,type(None)}:return None
+    if default.lineno!=node.lineno or first.lineno<=node.lineno or node.col_offset!=0:return None
+    return name,default,first,call.args[0].value
+
+def analyze_sources(items):
+    hits=[]
+    def add(path,line,rule,description,auto=False):
+        hits.append({"file":path,"line":line,"rule_id":rule,"severity":"MEDIUM","remediation_principle":description,"automatic_candidate":auto})
+    for path,source in items:
+        if path.endswith(".py"):
+            try:tree=ast.parse(source)
+            except (SyntaxError,ValueError,RecursionError):continue
+            for node in ast.walk(tree):
+                if isinstance(node,ast.ExceptHandler) and len(node.body)==1 and isinstance(node.body[0],ast.Pass):
+                    add(path,node.lineno,"DEF-001","Review swallowed exception and expected failure handling.")
+                if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef)):
+                    for default in (*node.args.defaults,*node.args.kw_defaults):
+                        if isinstance(default,(ast.List,ast.Dict,ast.Set)):
+                            add(path,default.lineno,"DEF-005","Mutable default persists across calls; establish intended isolation.",list_default(node) is not None)
+                if isinstance(node,(ast.For,ast.AsyncFor,ast.While)):
+                    for call in ast.walk(node):
+                        if isinstance(call,ast.Call) and isinstance(call.func,ast.Attribute) and call.func.attr in {"execute","executemany","query","fetchone","fetchall"}:
+                            add(path,call.lineno,"DEF-004","Review per-iteration database I/O and batching.")
+                if isinstance(node,ast.Expr) and isinstance(node.value,ast.Call) and isinstance(node.value.func,ast.Name) and node.value.func.id=="open":
+                    add(path,node.lineno,"DEF-003","Discarded file handle; use a context manager.")
+                if isinstance(node,ast.Attribute) and isinstance(node.value,ast.Constant) and node.value.value is None:
+                    add(path,node.lineno,"DEF-002","Attribute access on a literal None.")
+        elif path.endswith((".js",".ts",".jsx",".tsx",".java")):
+            for pattern,rule,message in [(r"\bcatch\s*\([^)]*\)\s*\{\s*\}","DEF-001","Review empty catch block."),(r"\bnull\s*\.\s*[A-Za-z_]","DEF-002","Review literal null dereference.")]:
+                for match in re.finditer(pattern,source):add(path,source.count("\n",0,match.start())+1,rule,message)
+    return redact_data(hits)
+
+def defect_audit(root,ref=None):
+    ref,items,skipped=tracked(root,ref,lambda p:p.endswith((".py",".js",".ts",".jsx",".tsx",".java",".sql")))
+    return {"revision":ref,"findings":analyze_sources(items),"skipped":skipped,"coverage":"Bounded AST and lexical review leads; no whole-program control-flow proof. Automatic repair limited to a specific Python mutable-list-default pattern."}

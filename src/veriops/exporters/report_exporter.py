@@ -1,0 +1,57 @@
+"""Structural findings report; no raw source, token values, response bodies or diffs."""
+import json
+from io import BytesIO
+from collections import Counter
+from .projects import inventory
+from .policy_engine import gate_packs,load_packs
+from .defect_analyzer import defect_audit
+from .migration_guard import migration_audit
+from .aibom import aibom
+from .provenance import manifest
+from .security import redact_data
+
+def build_report(root,packs=None):
+    packs=gate_packs(packs)
+    snap=inventory(root,policy_rules=load_packs(packs))
+    ref=snap["revision"];defects=defect_audit(root,ref);migrations=migration_audit(root,ref)
+    rows=[]
+    for group in (snap["policy_violations"],snap.get("findings",[]),defects["findings"],migrations["findings"]):
+        for item in group:
+            rows.append({"rule_id":item.get("rule_id",item.get("rule","REVIEW")),"severity":item.get("severity","MEDIUM"),"file":item.get("file",""),"line":item.get("line",1),"remediation":item.get("remediation_principle", "Review the indicated static lead and reproduce before changing source.")})
+    # AIBOM inventory is independent; refuse mixed revisions.
+    bom=aibom(root)
+    if next((p["value"] for p in bom["metadata"]["properties"] if p["name"]=="veriops:revision"),None)!=ref:raise ValueError("Revision changed during report.")
+    return redact_data({"revision":ref,"severity_counts":dict(Counter(x["severity"] for x in rows)),"findings":rows,"aibom":[{"name":x["name"],"type":x["type"]} for x in bom["components"]],"provenance":manifest(root,ref,packs),"limitations":"Static review leads only. No raw source or candidate diff is included; use existing verified patch evidence separately."})
+
+def render(report,format):
+    report=redact_data(report)
+    if format=="json":return json.dumps(report,indent=2).encode(),"application/json"
+    if format=="md":
+        def cell(value):return str(value).replace("|","\\|").replace("\n"," ").replace("\r"," ")
+        lines=["# VeriOps engineering findings","",f"Revision: {report['revision']}","","## Executive summary","",report["limitations"],"",*[f"- {k}: {v}" for k,v in report["severity_counts"].items()],"","## Findings and remediation","","| Rule | Severity | Location | Fix step |","|---|---|---|---|"]
+        for f in report["findings"]:lines.append("| "+" | ".join(cell(v) for v in (f["rule_id"],f["severity"],f"{f['file']}:{f['line']}",f["remediation"]))+" |")
+        lines+=["","## Provenance","",report["provenance"]["manifest_sha256"]]
+        return ("\n".join(lines)+"\n").encode(),"text/markdown; charset=utf-8"
+    if format!="xlsx":raise ValueError("Unsupported format.")
+    from openpyxl import Workbook
+    from openpyxl.styles import Font,PatternFill
+    from openpyxl.utils import get_column_letter
+    wb=Workbook();wb.remove(wb.active)
+    def sheet(name,headers,rows,widths):
+        ws=wb.create_sheet(name);ws.append(headers)
+        for row in rows:
+            # Force literal strings: prevent formula injection from filenames or identifiers.
+            ws.append([("'" + x) if isinstance(x,str) and x.lstrip().startswith(("=","+","-","@")) else x for x in row])
+        for cell in ws[1]:cell.fill=PatternFill("solid",fgColor="17365D");cell.font=Font(color="FFFFFF",bold=True)
+        ws.freeze_panes="A2";ws.auto_filter.ref=ws.dimensions
+        for i,width in enumerate(widths,1):ws.column_dimensions[get_column_letter(i)].width=width
+        return ws
+    sheet("Executive Summary",["Metric","Value"],[["Revision",report["revision"]],*report["severity_counts"].items(),["Manifest SHA-256",report["provenance"]["manifest_sha256"]],["Scope",report["limitations"]]],[30,95])
+    fs=report["findings"]
+    ws=sheet("Defects & Findings",["Rule","Severity","File","Line","Remediation"],[[f[k] for k in ("rule_id","severity","file","line","remediation")] for f in fs],[24,16,55,12,90])
+    for row in ws.iter_rows(min_row=2):
+        color={"BLOCKER":"F4CCCC","HIGH":"FCE5CD","MEDIUM":"FFF2CC"}.get(row[1].value)
+        if color:row[1].fill=PatternFill("solid",fgColor=color)
+    sheet("Remediation & Fix Steps",["Step","Rule","Action"],[[i,f["rule_id"],f["remediation"]] for i,f in enumerate(fs,1)],[12,24,100])
+    sheet("Compliance & AIBOM",["Asset","Type"],[[a["name"],a["type"]] for a in report["aibom"]],[55,35])
+    out=BytesIO();wb.save(out);return out.getvalue(),"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
