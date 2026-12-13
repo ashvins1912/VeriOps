@@ -38,6 +38,7 @@ class LocalScanQueue:
 
     def enqueue(self,project_id,ref=None,key=None):
         if not isinstance(key,str) or not KEY.fullmatch(key):raise ValueError("Idempotency key required.")
+        key=hashlib.sha256(key.encode()).hexdigest()
         project=self.registry.get(project_id);root=Path(project["root"]).resolve()
         ref=ref or revision(root)
         if not isinstance(ref,str) or not SHA.fullmatch(ref) or git(root,"cat-file","-t",ref).strip()!=b"commit":raise ValueError("Committed revision required.")

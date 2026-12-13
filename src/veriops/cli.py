@@ -95,6 +95,10 @@ def main():
     drill=commands.add_parser("state-recovery-drill",help="Verify a backup and restore only into a temporary isolated database")
     drill.add_argument("--backup",required=True)
     drill.add_argument("--sha256",required=True)
+    candidate_bench=commands.add_parser("candidate-benchmark",help="Evaluate ranking against independently labeled candidate tournaments")
+    candidate_bench.add_argument("--dataset",required=True)
+    candidate_bench.add_argument("--acceptance",required=True)
+    candidate_bench.add_argument("--output")
     local_queue=commands.add_parser("local-scan-queue",help="Durable read-only local scan queue; worker executes at most one job")
     local_queue.add_argument("action",choices=["enqueue","work-once","status","cancel"])
     local_queue.add_argument("--project")
@@ -131,6 +135,10 @@ def main():
                 text=stream.read(100001)
             if len(text)>100000:raise ValueError("Spec exceeds limit.")
             return text
+        if args.command=="candidate-benchmark":
+            from .candidate_acceptance import evaluate_candidates
+            result=evaluate_candidates(args.dataset,args.acceptance)
+            emit(result,args.output);return 0 if result["passed"] else 1
         if args.command=="local-scan-queue":
             from .local_scan_queue import LocalScanQueue
             queue=LocalScanQueue(ProjectRegistry(args.registry))

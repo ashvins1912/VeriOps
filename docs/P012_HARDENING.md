@@ -70,3 +70,15 @@ and only for committed-source scans. Running cancellation fences publication,
 not preemptive process termination. The queue is opt-in CLI only, does not
 replace existing dashboard job execution, and never queues healing mutations.
 Backup verification includes its stored payloads. No production data changed.
+
+P1 candidate ranking acceptance: `veriops candidate-benchmark --dataset
+/private/tournaments.json --acceptance /private/policy.json`. Each tournament
+contains candidate records and acceptable_patch_sha256 labels, independently
+determined using hidden behavior tests. Empty labels indicate no valid
+candidate. The report measures top-1 correctness (abstentions count as
+misses), safe rejection of negative tournaments, and 95% Wilson lower
+bounds. Policy requires a frozen dataset SHA-256, positive and negative
+sample minima and both lower-bound thresholds. No raw candidates are
+exported. The command validates ranking behavior on supplied evidence;
+it does not independently execute hidden tests or calibrate per-patch
+probabilities. External corpus and labels remain required.
