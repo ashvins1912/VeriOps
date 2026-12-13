@@ -77,6 +77,13 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 ALTER TABLE runs ADD COLUMN IF NOT EXISTS cancel_requested BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE runs ADD COLUMN IF NOT EXISTS traceparent TEXT;
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'scan' CHECK(kind IN ('scan','candidate'));
+CREATE TABLE IF NOT EXISTS candidate_approvals (
+ tenant_id TEXT NOT NULL, project_id TEXT NOT NULL, revision TEXT NOT NULL, image TEXT NOT NULL,
+ approved_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+ PRIMARY KEY(tenant_id,project_id,revision),
+ FOREIGN KEY(tenant_id,project_id) REFERENCES projects(tenant_id,id)
+);
 CREATE INDEX IF NOT EXISTS runs_queue_idx ON runs(status,created_at);
 CREATE INDEX IF NOT EXISTS runs_active_tenant_idx ON runs(tenant_id,status,created_at) WHERE status IN ('queued','running');
 CREATE INDEX IF NOT EXISTS runs_tenant_idx ON runs(tenant_id,created_at DESC);
@@ -105,6 +112,10 @@ def require_sha(value):
         raise ValueError("A full lowercase commit SHA is required.")
     return value
 
+def candidate_image():
+    image=os.environ.get("VERIOPS_HEAL_SANDBOX_IMAGE","")
+    return image if os.environ.get("VERIOPS_ENABLE_DISTRIBUTED_CANDIDATES")=="1" and re.fullmatch(r"sha256:[0-9a-f]{64}",image) else None
+
 def public_run(row):
     return {k:v for k,v in row.items() if k not in {"tenant_id","request_key","fingerprint","lease","lease_until","traceparent"}}
 
@@ -130,7 +141,7 @@ class Store:
             return
         with psycopg.connect(self.tenant_dsn,row_factory=dict_row,connect_timeout=5) as conn:
             conn.execute("SELECT set_config('veriops.tenant_id',%s,true)",(tenant,))
-            for table in ("projects","runs","audit_events"):
+            for table in ("projects","runs","audit_events","candidate_approvals"):
                 if not conn.execute("SELECT row_security_active(%s::regclass) AS active",(table,)).fetchone()["active"]:
                     raise RuntimeError("Tenant role must be subject to row-level security.")
             yield conn
@@ -141,7 +152,7 @@ class Store:
         with self.connect() as conn:
             info=conn.execute("SELECT rolsuper,rolbypassrls,rolcreaterole FROM pg_roles WHERE rolname=%s",(role,)).fetchone()
             if not info or any(info.values()):raise ValueError("Dedicated non-privileged role required.")
-            for table in ("projects","runs","audit_events"):
+            for table in ("projects","runs","audit_events","candidate_approvals"):
                 owner=conn.execute("SELECT pg_has_role(%s,relowner,'MEMBER') AS owner FROM pg_class WHERE oid=%s::regclass",(role,table)).fetchone()
                 if owner["owner"]:raise ValueError("Tenant role must not own protected tables.")
                 ident=sql.Identifier(table)
@@ -150,7 +161,7 @@ class Store:
                     conn.execute(sql.SQL("DROP POLICY IF EXISTS {} ON {}").format(sql.Identifier(policy),ident))
                     mode=sql.SQL("RESTRICTIVE") if policy.endswith("guard") else sql.SQL("PERMISSIVE")
                     conn.execute(sql.SQL("CREATE POLICY {} ON {} AS {} TO {} USING (tenant_id = current_setting('veriops.tenant_id',true)) WITH CHECK (tenant_id = current_setting('veriops.tenant_id',true))").format(sql.Identifier(policy),ident,mode,sql.Identifier(role)))
-            conn.execute(sql.SQL("GRANT SELECT ON projects,runs,audit_events TO {}").format(sql.Identifier(role)))
+            conn.execute(sql.SQL("GRANT SELECT ON projects,runs,audit_events,candidate_approvals TO {}").format(sql.Identifier(role)))
             conn.execute(sql.SQL("GRANT INSERT ON runs,audit_events TO {}").format(sql.Identifier(role)))
             conn.execute(sql.SQL("GRANT UPDATE(status,error,finished_at,cancel_requested) ON runs TO {}").format(sql.Identifier(role)))
             conn.execute(sql.SQL("GRANT USAGE ON SEQUENCE audit_events_id_seq TO {}").format(sql.Identifier(role)))
@@ -222,11 +233,36 @@ class Store:
         with self.tenant_connection(tenant) as conn:
             return conn.execute("SELECT id,name,revision,repo_name FROM projects WHERE tenant_id=%s ORDER BY name,id",(tenant,)).fetchall()
 
-    def enqueue(self,tenant,project,ref,key,actor,trigger="manual",pr_number=None):
+    def candidate_approval(self,tenant,project,ref,approve=True):
+        """Local administrator only; never an API or model-granted authorization."""
+        ref=require_sha(ref)
+        with self.connect() as conn:
+            row=conn.execute("SELECT root FROM projects WHERE tenant_id=%s AND id=%s",(tenant,project)).fetchone()
+            if not row:raise NotFound("Project not found.")
+            if approve:
+                image=candidate_image()
+                if image is None:raise ValueError("Enable reviewed candidate workers and configure a local image ID.")
+                root=self.checked_root(row["root"])
+                if git(root,"cat-file","-t",ref).strip()!=b"commit":raise ValueError("Missing approved commit.")
+                conn.execute("""INSERT INTO candidate_approvals(tenant_id,project_id,revision,image)
+                    VALUES (%s,%s,%s,%s) ON CONFLICT(tenant_id,project_id,revision)
+                    DO UPDATE SET image=excluded.image,approved_at=now()""",(tenant,project,ref,image))
+            else:
+                conn.execute("DELETE FROM candidate_approvals WHERE tenant_id=%s AND project_id=%s AND revision=%s",(tenant,project,ref))
+            self.event(conn,tenant,"administrator","candidate.approved" if approve else "candidate.revoked",project)
+
+    def approved_image(self,job,conn=None,lock=False):
+        if conn is None:
+            with self.connect() as db:return self.approved_image(job,db,lock)
+        row=conn.execute("SELECT image FROM candidate_approvals WHERE tenant_id=%s AND project_id=%s AND revision=%s"+(" FOR SHARE" if lock else ""),(job["tenant_id"],job["project_id"],job["revision"])).fetchone()
+        return row["image"] if row else None
+
+    def enqueue(self,tenant,project,ref,key,actor,trigger="manual",pr_number=None,kind="scan"):
         if not KEY.fullmatch(key):
             raise ValueError("Invalid idempotency key.")
         ref=require_sha(ref)
-        fingerprint=digest(json.dumps([project,ref,trigger,pr_number],separators=(",",":")))
+        if kind not in {"scan","candidate"}:raise ValueError("Unsupported run kind.")
+        fingerprint=digest(json.dumps([project,ref,trigger,pr_number]+([kind] if kind!="scan" else []),separators=(",",":")))
         with self.tenant_connection(tenant) as conn:
             # Tenant advisory lock avoids granting tenant roles access to the tenants table.
             conn.execute("SELECT pg_advisory_xact_lock(1283261002,hashtext(%s))",(tenant,))
@@ -236,15 +272,19 @@ class Store:
             if existing:
                 if existing["fingerprint"]!=fingerprint:raise Conflict("Idempotency key is bound to a different request.")
                 return public_run(existing)
+            if kind=="candidate":
+                image=candidate_image()
+                row=conn.execute("SELECT image FROM candidate_approvals WHERE tenant_id=%s AND project_id=%s AND revision=%s",(tenant,project,ref)).fetchone()
+                if not image or not row or row["image"]!=image:raise Conflict("Candidate execution requires administrator approval for this revision and image.")
             cap=int(os.environ.get("VERIOPS_TENANT_PENDING_SCANS","200"))
             if not 1<=cap<=10000:raise ValueError("Tenant pending scan cap must be 1–10000.")
             if conn.execute("SELECT count(*) AS n FROM runs WHERE tenant_id=%s AND status IN ('queued','running')",(tenant,)).fetchone()["n"]>=cap:
                 raise Conflict("Tenant scan queue capacity reached.")
             inserted=conn.execute(
-                """INSERT INTO runs(id,tenant_id,project_id,revision,trigger,pr_number,request_key,fingerprint,status,traceparent)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'queued',%s)
+                """INSERT INTO runs(id,tenant_id,project_id,revision,trigger,pr_number,request_key,fingerprint,status,traceparent,kind)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'queued',%s,%s)
                    ON CONFLICT(tenant_id,request_key) DO NOTHING RETURNING *""",
-                (uuid4().hex,tenant,project,ref,trigger,pr_number,key,fingerprint,self.tracing.capture())).fetchone()
+                (uuid4().hex,tenant,project,ref,trigger,pr_number,key,fingerprint,self.tracing.capture(),kind)).fetchone()
             if inserted:
                 self.event(conn,tenant,actor,"run.queued",inserted["id"])
                 return public_run(inserted)
@@ -264,7 +304,7 @@ class Store:
 
     def runs(self,tenant):
         with self.tenant_connection(tenant) as conn:
-            return [public_run(r) for r in conn.execute("SELECT id,tenant_id,project_id,revision,trigger,pr_number,status,error,attempts,created_at,finished_at,cancel_requested FROM runs WHERE tenant_id=%s ORDER BY created_at DESC,id LIMIT 200",(tenant,)).fetchall()]
+            return [public_run(r) for r in conn.execute("SELECT id,tenant_id,project_id,revision,trigger,pr_number,status,error,attempts,created_at,finished_at,cancel_requested,kind FROM runs WHERE tenant_id=%s ORDER BY created_at DESC,id LIMIT 200",(tenant,)).fetchall()]
 
     def run(self,tenant,run_id):
         with self.tenant_connection(tenant) as conn:
@@ -304,23 +344,27 @@ class Store:
                 self.event(conn,r["tenant_id"],"worker","run.blocked",r["id"])
             cluster_active=conn.execute("SELECT count(*) AS n FROM runs WHERE status='running' AND lease_until>now()").fetchone()["n"]
             if cluster_active>=cluster:return None
+            candidate_cap=int(os.environ.get("VERIOPS_CLUSTER_ACTIVE_CANDIDATES","2"))
+            if not 1<=candidate_cap<=16:raise ValueError("Candidate cap must be 1–16.")
+            candidate_active=conn.execute("SELECT count(*) AS n FROM runs WHERE kind='candidate' AND status='running' AND lease_until>now()").fetchone()["n"]
+            allow_candidate=bool(candidate_image()) and candidate_active<candidate_cap
             # Lock the tenant row while selecting its job. Concurrent workers
             # cannot simultaneously exceed the tenant's active lease budget.
             tenant=conn.execute("""SELECT t.id FROM tenants t
                 WHERE EXISTS (SELECT 1 FROM runs r WHERE r.tenant_id=t.id
-                    AND (r.status='queued' OR (r.status='running' AND r.lease_until<=now() AND r.attempts<3 AND NOT r.cancel_requested)))
+                    AND (r.kind='scan' OR %s) AND (r.status='queued' OR (r.status='running' AND r.lease_until<=now() AND r.attempts<3 AND NOT r.cancel_requested)))
                 AND (SELECT count(*) FROM runs r WHERE r.tenant_id=t.id AND r.status='running' AND r.lease_until>now())<%s
                 ORDER BY (SELECT min(r.created_at) FROM runs r WHERE r.tenant_id=t.id
-                    AND (r.status='queued' OR (r.status='running' AND r.lease_until<=now() AND r.attempts<3 AND NOT r.cancel_requested))),t.id
-                LIMIT 1 FOR UPDATE OF t SKIP LOCKED""",(cap,)).fetchone()
+                    AND (r.kind='scan' OR %s) AND (r.status='queued' OR (r.status='running' AND r.lease_until<=now() AND r.attempts<3 AND NOT r.cancel_requested))),t.id
+                LIMIT 1 FOR UPDATE OF t SKIP LOCKED""",(allow_candidate,cap,allow_candidate)).fetchone()
             if not tenant:return None
             active=conn.execute("SELECT count(*) AS n FROM runs WHERE tenant_id=%s AND status='running' AND lease_until>now()",(tenant["id"],)).fetchone()["n"]
             if active>=cap:return None
             job=conn.execute("""WITH picked AS (
-                    SELECT id FROM runs WHERE tenant_id=%s AND (status='queued' OR (status='running' AND lease_until<=now() AND attempts<3 AND NOT cancel_requested))
+                    SELECT id FROM runs WHERE tenant_id=%s AND (kind='scan' OR %s) AND (status='queued' OR (status='running' AND lease_until<=now() AND attempts<3 AND NOT cancel_requested))
                     ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
                 ) UPDATE runs r SET status='running',attempts=r.attempts+1,lease=%s,lease_until=now()+(%s * interval '1 second')
-                  FROM picked WHERE r.id=picked.id RETURNING r.*""",(tenant["id"],token,lease_seconds)).fetchone()
+                  FROM picked WHERE r.id=picked.id RETURNING r.*""",(tenant["id"],allow_candidate,token,lease_seconds)).fetchone()
             if not job:
                 return None
             row=conn.execute("SELECT root FROM projects WHERE tenant_id=%s AND id=%s",(job["tenant_id"],job["project_id"])).fetchone()
@@ -363,6 +407,8 @@ class Store:
     def finish(self,job,result=None,error=None):
         state="scanned" if result is not None and error is None else "blocked"
         with self.connect() as conn:
+            if job.get("kind")=="candidate" and (not candidate_image() or self.approved_image(job,conn,lock=True)!=candidate_image()):
+                state="blocked";result=None;error="Candidate approval or image revoked; result discarded."
             row=conn.execute("""UPDATE runs SET status=CASE WHEN cancel_requested THEN 'blocked' ELSE %s END,
                     result=CASE WHEN cancel_requested THEN NULL ELSE %s::jsonb END,
                     error=CASE WHEN cancel_requested THEN 'Cancelled during execution; result discarded.' ELSE %s END,
@@ -377,7 +423,7 @@ def work_once(store):
     lease_seconds=1800
     job=store.claim(lease_seconds)
     if not job:return False
-    with store.tracing.span('scan.execute',job.get('traceparent')):
+    with store.tracing.span('candidate.execute' if job.get('kind')=='candidate' else 'scan.execute',job.get('traceparent')):
         return _execute_claimed(store,job,lease_seconds)
 
 def _execute_claimed(store,job,lease_seconds):
@@ -395,10 +441,21 @@ def _execute_claimed(store,job,lease_seconds):
         root=store.checked_root(job["root"])
         ref=require_sha(job["revision"])
         if git(root,"cat-file","-t",ref).decode().strip()!="commit":raise ValueError("Missing commit.")
-        result=inventory(root,ref)
-        if not lost.is_set():store.finish(job,result=result)
+        if job.get("kind")=="candidate":
+            image=candidate_image()
+            if not image or store.approved_image(job)!=image:raise ValueError("Candidate approval unavailable.")
+            from .autonomous_healer import auto_heal
+            proof=auto_heal(root,True,ref=ref)
+            # No patch, source, raw harness or host path is published.
+            result={k:proof[k] for k in ("status","revision","patch_sha256","coverage") if k in proof}
+            result["winner_verified"]=proof.get("status")=="verified_scoped"
+            if not lost.is_set():
+                store.finish(job,result=result,error=None if result["winner_verified"] else "No scoped candidate verified.")
+        else:
+            result=inventory(root,ref)
+            if not lost.is_set():store.finish(job,result=result)
     except Exception:
-        if not lost.is_set():store.finish(job,error="Source scan unavailable; ensure the registered checkout contains this commit.")
+        if not lost.is_set():store.finish(job,error="Verification unavailable; check approved revision, toolchain and worker configuration.")
     finally:
         stop.set();thread.join(timeout=6)
     return True
@@ -494,6 +551,11 @@ def create_app(store,webhook_secret=None,dist=None):
         except ValueError as exc:
             raise error(exc) from None
 
+    @app.post("/v1/candidate-runs",status_code=202)
+    def enqueue_candidate(body:ScanRequest,idempotency_key:Annotated[str,Header(min_length=1,max_length=110)],p=Depends(operator)):
+        try:return store.enqueue(p["tenant_id"],body.project_id,body.revision,"candidate:"+idempotency_key,p["role"],kind="candidate")
+        except ValueError as exc:raise error(exc) from None
+
     @app.post("/v1/runs/{run_id}/cancel")
     def cancel(run_id:str,p=Depends(operator)):
         try:return store.cancel(p["tenant_id"],run_id,p["role"])
@@ -562,6 +624,9 @@ def main():
     reg.add_argument("root")
     reg.add_argument("--github-repo")
     reg.add_argument("--installation-id",type=int)
+    for action in ("candidate-approve","candidate-revoke"):
+        command=sub.add_parser(action)
+        command.add_argument("tenant");command.add_argument("project");command.add_argument("revision")
     api=sub.add_parser("serve")
     api.add_argument("--host",default="127.0.0.1")
     api.add_argument("--port",type=int,default=8080)
@@ -580,6 +645,8 @@ def main():
         print(token)
     elif args.command=="project-add":
         print(store.register(args.tenant,args.name,args.root,args.github_repo,args.installation_id))
+    elif args.command in {"candidate-approve","candidate-revoke"}:
+        store.candidate_approval(args.tenant,args.project,args.revision,approve=args.command=="candidate-approve")
     elif args.command=="serve":
         import uvicorn
         uvicorn.run(create_app(store,os.environ.get("VERIOPS_GITHUB_WEBHOOK_SECRET"),args.dist),host=args.host,port=args.port,access_log=False)
