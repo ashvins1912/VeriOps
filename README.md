@@ -63,3 +63,130 @@ Open http://127.0.0.1:8080/enterprise, enter the generated key, select a registe
 ## Verification
 
 Run python -m pytest -q; run the full native adapters, frontend/Chromium and enterprise PostgreSQL checks in GitHub Actions. See the QA runbook. Test fixtures are not installed into the application. System maps, reports and findings are generated per actual run; historical sample reports are archived under docs/history.
+
+## VeriOps 2.0 — policy, web QA and coding guardrails
+
+The local console remains loopback-only. Register real repositories; no sample data is loaded.
+Use Python 3.11+, Git, Node 22 and the target project's reviewed build dependencies.
+
+~~~bash
+python -m pip install -e '.[test,mcp]'
+veriops discover --root /path/to/repo --policy-pack hipaa_phi,tenant_isolation --output /tmp/system-map.json
+~~~
+
+Policy packs are shipped in policies/ and packaged in the Python distribution. The YAML
+schema defines rule ID, severity, kind, identifier tokens, sinks, safeguards and
+remediation principle. Explicitly selected custom YAML directories may be used with
+discover --policy-directory. The mandatory three built-in packs remain active for
+patch verification. Static findings are review leads, not HIPAA certification or
+proof of exploitability. Python uses AST and bounded local alias propagation;
+JavaScript/TypeScript/Java/SQL use conservative token and pattern checks. Dynamic
+dispatch, cross-service data flow, encryption-at-rest configuration and database RLS
+require additional verification. The scanner reports skipped files; verification
+fails closed on incomplete tracked-source coverage or parse errors. Evidence snippets
+are structural summaries rather than raw sensitive values.
+
+### Web QA recipe
+
+Commit a failing Playwright reproduction before creating a fix. Store a reviewed recipe
+and candidate.patch outside the target repo. Example schema (replace the baseline,
+expected test ID, port and commands with your actual project values):
+
+~~~json
+{
+  "baseline_ref": "FULL_40_CHARACTER_RED_COMMIT",
+  "adapter": "playwright",
+  "patch": "candidate.patch",
+  "expected_failures": ["title.spec.js::title matches"],
+  "base_url": "http://127.0.0.1:8123",
+  "prepare_cmd": ["npm", "ci", "--ignore-scripts"],
+  "app_start_cmd": ["npm", "run", "dev", "--", "--host", "127.0.0.1", "--port", "8123"],
+  "playwright_cmd": ["npx", "--no-install", "playwright", "test"],
+  "health_timeout": 30,
+  "test_timeout": 120
+}
+~~~
+
+Install browsers beforehand using the project's reviewed Playwright version.
+Commands are argv arrays, not shell strings, and must be supplied by a trusted local
+operator. The adapter runs on POSIX (Linux/macOS) and polls the loopback URL when
+app_start_cmd is provided. Without it, the reviewed Playwright configuration must
+manage its own local webServer. Never use production endpoints or credentials.
+Process groups are terminated in finally blocks. Worktrees are not security sandboxes;
+do not execute untrusted code. Use a disposable OS-level environment when necessary.
+
+Use the actual failing JUnit IDs from red.json, rather than assuming the example ID.
+The complete suite must pass on GREEN, with no new HIGH/BLOCKER policy violation.
+The adapter retains counts, not raw browser logs, screenshots or network payloads.
+
+For actual console/page/network event counts, extend your committed Playwright fixture:
+
+~~~js
+const { test: base, expect } = require('@playwright/test');
+const test = process.env.VERIOPS_PLAYWRIGHT_DIAGNOSTICS
+  ? require(process.env.VERIOPS_PLAYWRIGHT_DIAGNOSTICS).withVeriOpsDiagnostics(base)
+  : base;
+module.exports = { test, expect };
+~~~
+
+Tests import the extended fixture. Without it, evidence explicitly reports only
+JUnit failure categories. Diagnostic event counts alone do not fail a test: write
+assertions for the browser behavior you need to enforce.
+
+~~~bash
+veriops heal --root /path/to/repo --recipe /path/to/recipe.json --output /tmp/verified-run
+python -m veriops.proposals qa-plan --root /path/to/repo --file src/service.py \
+  --finding "Describe the committed reproduction" --adapter pytest \
+  --expected-failure 'tests.veriops_audit.test_service::test_service' \
+  --output /tmp/qa-plan --send-source --trust-execution
+~~~
+
+For Playwright plans pass --adapter playwright --qa-config /path/to/reviewed-recipe.json.
+Configure VERIOPS_AI_BASE_URL, VERIOPS_AI_MODEL, and optional VERIOPS_AI_API_KEY
+before requesting an AI plan. Review selected code for secrets. A real RED run
+precedes the provider request; only scope-checked, policy-clean, complete GREEN
+verification produces VERIFIED and a SHA-256-bound patch. No automatic application.
+
+### Local MCP server for coding agents
+
+~~~bash
+python -m veriops.mcp_server --root /path/to/repo --policy-pack hipaa_phi,tenant_isolation
+veriops init-guardrails --root /path/to/repo
+~~~
+
+The default MCP mode is static and read-only. Add --trust-execution only for a
+trusted checkout. For actual verified fix recommendations also specify a locally
+reviewed --recipe and --send-source; configure the AI provider first. Without
+these prerequisites the tool returns grounded steps, not a fabricated verified patch.
+A regression-only pass never exports a verified fix. Full test execution cannot be
+narrowed by a test selector. The original enterprise MCP bridge is preserved when
+--root is omitted.
+
+Codex CLI (using the Python interpreter from the installed VeriOps environment):
+
+~~~bash
+codex mcp add veriops -- /absolute/path/to/.venv/bin/python -m veriops.mcp_server --root /absolute/path/to/repo
+~~~
+
+Cursor configuration (mcpServers) or VS Code MCP configuration (servers):
+
+~~~json
+{
+  "mcpServers": {
+    "veriops": {
+      "command": "/absolute/path/to/.venv/bin/python",
+      "args": ["-m", "veriops.mcp_server", "--root", "/absolute/path/to/repo"]
+    }
+  }
+}
+~~~
+
+For VS Code use the top-level key "servers" and set the entry's "type" to "stdio".
+These are configuration examples, not claims of tested installation in those clients.
+Use init-guardrails --write to explicitly create missing AGENTS.md and .cursorrules;
+existing instructions are never overwritten. The default prints the snippet.
+
+The local dashboard adds Compliance, Diff Guardrail Sandbox and structured QA plan
+viewing. GET /api/policies and POST /api/guardrail/audit-diff use the existing
+Host/Origin checks and optional role tokens. The diff endpoint accepts a registered
+project ID and a bounded unified diff; it cannot execute arbitrary commands.

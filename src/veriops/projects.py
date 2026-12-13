@@ -10,7 +10,7 @@ import threading
 from .discovery import scan, SENSITIVE
 
 ID = re.compile(r"[a-z][a-z0-9_-]{0,47}")
-SOURCE = {".py":"Python", ".java":"Java", ".js":"JavaScript", ".jsx":"JavaScript", ".ts":"TypeScript", ".tsx":"TypeScript", ".sql":"SQL"}
+SOURCE = {".py":"Python", ".java":"Java", ".js":"JavaScript", ".jsx":"JavaScript", ".mjs":"JavaScript", ".cjs":"JavaScript", ".ts":"TypeScript", ".tsx":"TypeScript", ".sql":"SQL"}
 EXCLUDED = {"node_modules", "vendor", "dist", "build", "target", ".venv", "venv", ".git", "__pycache__", ".veriops"}
 
 def git(root, *args):
