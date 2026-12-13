@@ -1,0 +1,29 @@
+version: 1
+name: ai_security
+rules:
+  - id: AI-001
+    kind: ai_prompt
+    severity: BLOCKER
+    identifiers: [ssn, dob, mrn, patient_id, password, token, aadhaar]
+    sinks: [invoke, ainvoke, generate, generateContent, generateText, streamText, predict, complete]
+    safeguards: [redact, mask, anonymize, deidentify]
+    principle: Minimize and redact sensitive input before model inference; confirm approved data boundary.
+  - id: AI-002
+    kind: ai_output
+    severity: BLOCKER
+    identifiers: [completion, agent_output, llm_output, model_output, response]
+    sinks: [eval, exec, system, Popen, run, execute, query]
+    safeguards: [validate, validate_output, parse_schema]
+    principle: Treat model output as untrusted; use typed allowlisted operations rather than executable text.
+  - id: AI-003
+    kind: ai_tool
+    severity: HIGH
+    principle: Require explicit authorization, scoped permissions and human approval for mutating tools.
+  - id: AI-004
+    kind: ai_secret
+    severity: HIGH
+    principle: Remove provider credential literals and rotate exposed keys; load credentials from approved secret stores.
+  - id: AI-005
+    kind: ai_rag
+    severity: HIGH
+    principle: Enforce principal and tenant scoping on vector retrieval and validate model output.

@@ -1,5 +1,4 @@
 """Local Git connector. Network operations are constrained to validated, pinned origins."""
-import base64
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -17,6 +16,8 @@ import tempfile
 import threading
 from urllib.parse import urlsplit, urlunsplit
 from .security import assert_within_base,redact_secrets
+from .askpass import askpass_env
+from .process_tree import spawn_process,terminate_process_tree
 
 DEFAULT_HOSTS={"github.com","gitlab.com","bitbucket.org"}
 PROVIDERS={
@@ -44,14 +45,42 @@ class Remote:
     provider:str
     addresses:tuple
 
+def explicit_hosts():
+    return {v.strip().lower() for v in os.environ.get("VERIOPS_ALLOWED_GIT_HOSTS","").split(",") if v.strip()}
+
 def allowed_hosts():
-    hosts=DEFAULT_HOSTS|{v.strip().lower() for v in os.environ.get("VERIOPS_ALLOWED_GIT_HOSTS","").split(",") if v.strip()}
+    hosts=DEFAULT_HOSTS|explicit_hosts()
     if any(not HOST.fullmatch(h) for h in hosts):
         raise ValueError("Invalid configured Git host allowlist.")
     return hosts
 
+RFC1918=tuple(ipaddress.ip_network(v) for v in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
+def private_networks():
+    networks=[]
+    for value in os.environ.get("VERIOPS_PRIVATE_GIT_CIDRS","").split(","):
+        if not value.strip():
+            continue
+        net=ipaddress.ip_network(value.strip(),strict=True)
+        if net.version!=4 or not any(net.subnet_of(parent) for parent in RFC1918):
+            raise ValueError("Private Git CIDRs must be explicit RFC1918 subnets.")
+        networks.append(net)
+    return networks
+
+def approved_addresses(host,addresses):
+    networks=private_networks()
+    ips=[ipaddress.ip_address(a) for a in addresses]
+    if all(public_ip(a) for a in addresses):
+        return True
+    if host not in explicit_hosts():
+        return False
+    if all(ip.is_loopback for ip in ips):
+        return os.environ.get("VERIOPS_ALLOW_LOOPBACK_GIT")=="1"
+    # Do not permit mixed public/private answers, link-local, metadata, ULA,
+    # IPv4-mapped or other special-use addresses.
+    return bool(networks) and all(ip.version==4 and any(ip in net for net in networks) for ip in ips)
+
 def providers():
-    return {"providers":[{"id":k,"name":v[0],"auth_hint":v[2]} for k,v in PROVIDERS.items()],"allowed_hosts":sorted(allowed_hosts()),"allow_insecure_http":os.environ.get("VERIOPS_ALLOW_INSECURE_HTTP_GIT")=="1"}
+    return {"providers":[{"id":k,"name":v[0],"auth_hint":v[2]} for k,v in PROVIDERS.items()],"allowed_hosts":sorted(allowed_hosts()),"allow_insecure_http":os.environ.get("VERIOPS_ALLOW_INSECURE_HTTP_GIT")=="1","private_git_enabled":bool(private_networks()),"loopback_test_enabled":os.environ.get("VERIOPS_ALLOW_LOOPBACK_GIT")=="1","credential_hygiene":"Short-lived memory-only askpass broker; no token in Git environment or helper files. Host swap, same-user processes, OS permissions and memory copies remain host security concerns."}
 
 def validate_project_id(value):
     if not isinstance(value,str) or not PROJECT_ID.fullmatch(value):
@@ -102,7 +131,7 @@ def validate_remote(value,provider="auto",resolver=None):
         pass
     else:
         raise ValueError("IP-literal Git hosts are not permitted.")
-    if host.endswith((".localhost",".local",".internal")) or host=="localhost":
+    if (host.endswith((".localhost",".local",".internal")) or host=="localhost") and host not in explicit_hosts():
         raise ValueError("Local Git hosts are not permitted.")
     parts=p.path.rstrip("/").split("/")[1:]
     if len(parts)<2 or any(not SEGMENT.fullmatch(v) or ".." in v for v in parts):
@@ -116,7 +145,7 @@ def validate_remote(value,provider="auto",resolver=None):
     try:
         answers=(resolver or socket.getaddrinfo)(host,port,type=socket.SOCK_STREAM)
         addresses=tuple(dict.fromkeys(str(ipaddress.ip_address(a[4][0])) for a in answers))
-        if not addresses or len(addresses)>32 or any(not public_ip(a) for a in addresses):
+        if not addresses or len(addresses)>32 or not approved_addresses(host,addresses):
             raise ValueError("Git host resolves to a prohibited network address.")
     except (OSError,ValueError):
         raise ValueError("Git host DNS is unavailable or resolves to a prohibited network address.") from None
@@ -219,7 +248,7 @@ def clean_env():
     # No inherited Git settings, credential helpers, trace variables, proxy overrides or API tokens.
     allow={"PATH","SYSTEMROOT","WINDIR","TEMP","TMP","TMPDIR","LANG","LC_ALL","SSL_CERT_FILE","SSL_CERT_DIR"}
     env={k:v for k,v in os.environ.items() if k.upper() in allow}
-    env.update(GIT_CONFIG_NOSYSTEM="1",GIT_CONFIG_GLOBAL=os.devnull,GIT_TERMINAL_PROMPT="0",GIT_ASKPASS="",GIT_LFS_SKIP_SMUDGE="1",GIT_ALLOW_PROTOCOL="https:http",GIT_PROTOCOL_FROM_USER="0")
+    env.update(LC_ALL="C",GIT_CONFIG_NOSYSTEM="1",GIT_CONFIG_GLOBAL=os.devnull,GIT_TERMINAL_PROMPT="0",GIT_ASKPASS="",GIT_LFS_SKIP_SMUDGE="1",GIT_ALLOW_PROTOCOL="https:http",GIT_PROTOCOL_FROM_USER="0")
     return env
 
 def settings(env,values):
@@ -234,23 +263,18 @@ HARDEN=[("protocol.file.allow","never"),("protocol.ext.allow","never"),("core.sy
 def git_call(args,env=None,cwd=None,timeout=180):
     process=None
     try:
-        process=subprocess.Popen(["git",*args],cwd=cwd,env=env or settings(clean_env(),HARDEN),stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,start_new_session=os.name=="posix")
+        process=spawn_process(["git",*args],cwd=cwd,env=env or settings(clean_env(),HARDEN),stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
         stdout,_=process.communicate(timeout=timeout)
+        if process.returncode:
+            raise GitFailure("Git operation failed. Check repository access, branch, token scope and connectivity.")
+        if len(stdout)>8*1024*1024:
+            raise GitFailure("Git response exceeded limit.")
+        return stdout.decode("utf-8",errors="replace").strip()
     except (OSError,subprocess.SubprocessError):
-        if process is not None:
-            try:
-                if os.name=="posix":
-                    os.killpg(process.pid,signal.SIGKILL)
-                else:
-                    process.kill()
-                process.communicate(timeout=5)
-            except (OSError,subprocess.SubprocessError):
-                pass
         raise GitFailure("Git operation unavailable or timed out.") from None
-    if process.returncode:
-        # Deliberately never expose remote-controlled stderr, even after scrubbing.
-        raise GitFailure("Git operation failed. Check repository access, branch, token scope and connectivity.")
-    return stdout.decode("utf-8",errors="replace").strip()
+    finally:
+        if process is not None:
+            terminate_process_tree(process)
 
 def credentials(remote,token,username):
     if token is None or token=="":
@@ -266,26 +290,133 @@ def credentials(remote,token,username):
     user=PROVIDERS[remote.provider][1] if username in (None,"") else username
     if not isinstance(user,str) or not re.fullmatch(r"[A-Za-z0-9_.@+-]{1,200}",user):
         raise ValueError("Invalid Git username.")
-    return "Authorization: Basic "+base64.b64encode((user+":"+token).encode()).decode()
+    return user
 
-def network_git(remote,args,token=None,username=None,cwd=None):
-    header=credentials(remote,token,username)
-    with proxy_for(remote) as proxy:
-        config=[*HARDEN,("http.proxy",proxy),("http."+remote.url+".proxy",proxy)]
-        if header:
-            config.append(("http."+remote.url+".extraHeader",header))
-        env=settings(clean_env(),config)
+def network_git(remote,args,token=None,username=None,cwd=None,timeout=180,auth_used=None):
+    user=credentials(remote,token,username)
+    secret=bytearray(token.encode("ascii")) if user else None
+    try:
+        with proxy_for(remote) as proxy, askpass_env(user,secret,ttl=timeout,used=auth_used) as askpass:
+            config=[*HARDEN,("http.proxy",proxy),("http."+remote.url+".proxy",proxy)]
+            env=settings(clean_env(),config)
+            env.update(askpass)
+            try:
+                return git_call(args,env,cwd,timeout=timeout)
+            finally:
+                env.clear()
+    finally:
+        if secret is not None:
+            secret[:]=b"\0"*len(secret)
+
+def test_remote_connection(repo_url,provider="auto",auth_token=None,username=None):
+    remote=validate_remote(repo_url,provider)
+    credentials(remote,auth_token,username)
+    result={"reachable":False,"provider":remote.provider,"default_branch":None,"available_branches":[],"available_tags":[],"auth_status":"auth_failed" if auth_token else "unavailable","error_hint":None}
+    used=[]
+    try:
+        out=network_git(remote,["ls-remote","--symref","--",remote.url,"HEAD","refs/heads/*","refs/tags/*"],auth_token,username,timeout=25,auth_used=used)
+    except GitFailure:
+        result["error_hint"]="Git connection failed; check TLS, DNS, repository access and token scope. Authentication failure cannot be distinguished from every transport failure."
+        return result
+    result.update(reachable=True,auth_status="authenticated" if "password" in used else "public")
+    for row in out.splitlines():
+        if "\t" not in row:
+            continue
+        value,ref=row.split("\t",1)
+        if ref=="HEAD" and value.startswith("ref: refs/heads/"):
+            try:
+                branch=validate_branch(value[len("ref: refs/heads/"):])
+                if not auth_token or auth_token not in branch:
+                    result["default_branch"]=branch
+            except ValueError:
+                pass
+        for prefix,key in (("refs/heads/","available_branches"),("refs/tags/","available_tags")):
+            if ref.startswith(prefix) and not ref.endswith("^{}") and len(result[key])<500:
+                try:
+                    name=validate_branch(ref[len(prefix):])
+                    if name and (not auth_token or auth_token not in name):
+                        result[key].append(name)
+                except ValueError:
+                    pass
+    return result
+
+def normalize_ref(value=None,ref_type="auto"):
+    if ref_type not in ("auto","branch","tag","commit"):
+        raise ValueError("Invalid ref type.")
+    if value is None or value=="":
+        if ref_type not in ("auto","branch"):
+            raise ValueError("A tag or commit is required.")
+        return "branch",None
+    if not isinstance(value,str):
+        raise ValueError("Invalid ref.")
+    if value.startswith("refs/tags/") and ref_type in ("auto","tag"):
+        ref_type,value="tag",value[len("refs/tags/"):]
+    elif value.startswith("refs/heads/") and ref_type in ("auto","branch"):
+        ref_type,value="branch",value[len("refs/heads/"):]
+    if ref_type=="auto":
+        ref_type="commit" if re.fullmatch(r"[0-9a-fA-F]{7,40}",value) else "branch"
+    if ref_type=="commit":
+        if not re.fullmatch(r"[0-9a-fA-F]{7,40}",value):
+            raise ValueError("Commit must be a 7–40 character hexadecimal SHA.")
+        return ref_type,value.lower()
+    return ref_type,validate_branch(value)
+
+def checkout_ref(remote,target,kind,value,mode,token,username):
+    # Exact refs, not ambiguous branch/tag DWIM. HEAD discovery for default.
+    if kind=="branch" and value is None:
+        info=test_remote_connection(remote.url,remote.provider,token,username)
+        value=info["default_branch"]
+        if not info["reachable"]:
+            raise GitFailure("Git operation failed. Check repository access, branch, token scope and connectivity.")
+        if not value:
+            raise GitFailure("Remote default branch unavailable.")
+    git_call(["init","--quiet","--template=",str(target)])
+    git_call(["remote","add","origin",remote.url],cwd=target)
+    git_call(["config","--local","core.symlinks","false"],cwd=target)
+    git_call(["config","--local","core.hooksPath",os.devnull],cwd=target)
+    fetch=["fetch","--no-tags","--no-recurse-submodules"]
+    exact=("refs/heads/"+value if kind=="branch" else "refs/tags/"+value if kind=="tag" else value)
+    if kind=="commit" and len(value)<40:
+        # Abbreviations cannot be requested reliably on the wire. Fetch
+        # advertised histories, then resolve locally and reject ambiguity.
+        network_git(remote,[*fetch,"--",remote.url,"+refs/heads/*:refs/remotes/origin/*","+refs/tags/*:refs/tags/*"],token,username,cwd=target)
+        mode="full"
+        matches=git_call(["rev-parse","--disambiguate="+value],cwd=target).splitlines()
+        if len(matches)!=1:
+            raise GitFailure("Commit abbreviation is missing or ambiguous.")
+        sha=git_call(["rev-parse","--verify",matches[0]+"^{commit}"],cwd=target)
+        if sha!=matches[0]:
+            raise GitFailure("Ref is not a commit.")
+    else:
         try:
-            return git_call(args,env,cwd)
-        finally:
-            env.clear()
+            network_git(remote,[*fetch,*(["--depth","1"] if mode=="shallow" else []),"--",remote.url,exact],token,username,cwd=target)
+            sha=git_call(["rev-parse","--verify","FETCH_HEAD^{commit}"],cwd=target)
+        except GitFailure:
+            if kind!="commit":
+                raise
+            network_git(remote,[*fetch,*(["--unshallow"] if git_call(["rev-parse","--is-shallow-repository"],cwd=target)=="true" else []),"--",remote.url,"+refs/heads/*:refs/remotes/origin/*","+refs/tags/*:refs/tags/*"],token,username,cwd=target)
+            mode="full"
+            sha=git_call(["rev-parse","--verify",value+"^{commit}"],cwd=target)
+        if kind=="commit" and sha!=value:
+            raise GitFailure("Requested commit did not resolve exactly.")
+    if token and value and token in value:
+        raise ValueError("Credential-like ref rejected.")
+    if kind=="branch":
+        git_call(["checkout","-B",value,sha,"--"],cwd=target)
+        git_call(["update-ref","refs/remotes/origin/"+value,sha],cwd=target)
+    else:
+        git_call(["checkout","--detach",sha,"--"],cwd=target)
+    actual="shallow" if git_call(["rev-parse","--is-shallow-repository"],cwd=target)=="true" else "full"
+    if mode=="full" and actual!="full":
+        raise GitFailure("Remote did not provide full history.")
+    return value,sha,actual
 
 def validate_managed_config(target,branch):
     directory=target/".git"
     path=directory/"config"
     if path.is_symlink() or not path.is_file() or path.stat().st_size>65536 or (directory/"config.worktree").exists() or (directory/"config.worktree").is_symlink() or (directory/"objects/info/alternates").exists() or (directory/"objects/info/http-alternates").exists():
         raise GitConflict("Managed Git configuration or object storage is unsafe.")
-    allowed={"core.repositoryformatversion","core.filemode","core.bare","core.logallrefupdates","core.symlinks","core.hookspath","core.ignorecase","core.precomposeunicode","remote.origin.url","remote.origin.fetch","branch."+branch.lower()+".remote","branch."+branch.lower()+".merge"}
+    allowed={"core.repositoryformatversion","core.filemode","core.bare","core.logallrefupdates","core.symlinks","core.hookspath","core.ignorecase","core.precomposeunicode","remote.origin.url","remote.origin.fetch","branch."+(branch or "").lower()+".remote","branch."+(branch or "").lower()+".merge"}
     keys=git_call(["config","--file",str(path),"--no-includes","--name-only","--list"]).splitlines()
     if not keys or any(k.lower() not in allowed for k in keys) or len(set(k.lower() for k in keys))!=len(keys):
         raise GitConflict("Unexpected managed Git configuration; sync refused.")
@@ -309,13 +440,13 @@ class GitConnector:
             raise ValueError("Unsafe managed project path.")
         return target
 
-    def connect(self,project_id,repo_url,provider="auto",branch=None,clone_mode="shallow",auth_token=None,username=None,trust_execution=False,auto_scan=True):
+    def connect(self,project_id,repo_url,provider="auto",branch=None,clone_mode="shallow",auth_token=None,username=None,trust_execution=False,auto_scan=True,ref_type="auto",ref=None):
         project_id=validate_project_id(project_id)
-        branch=validate_branch(branch)
-        if clone_mode not in ("shallow","full") or type(trust_execution) is not bool or type(auto_scan) is not bool:
-            raise ValueError("Invalid clone mode or consent.")
-        if trust_execution and clone_mode!="full":
-            raise ValueError("Execution consent requires full history.")
+        if branch is not None and ref is not None:
+            raise ValueError("Specify branch or ref, not both.")
+        kind,value=normalize_ref(ref if ref is not None else branch,ref_type)
+        if clone_mode not in ("shallow","full") or trust_execution is not False or type(auto_scan) is not bool:
+            raise ValueError("Initial clone is read-only; authorize execution separately.")
         remote=validate_remote(repo_url,provider)
         credentials(remote,auth_token,username)
         with self.registry.lock:
@@ -325,31 +456,16 @@ class GitConnector:
             self.base.mkdir(mode=0o700,parents=True,exist_ok=True)
             with tempfile.TemporaryDirectory(prefix=".clone-",dir=self.base) as temp:
                 staging=Path(temp)/"checkout"
-                args=["clone","--no-local","--no-checkout","--no-recurse-submodules","--template="]
-                if branch:
-                    args+=["--branch",branch]
-                if clone_mode=="shallow":
-                    args+=["--depth","1","--single-branch"]
-                network_git(remote,[*args,"--",remote.url,str(staging)],auth_token,username)
-                actual=validate_branch(git_call(["symbolic-ref","--short","HEAD"],cwd=staging))
-                if not actual:
-                    raise GitFailure("Remote must have a valid default branch.")
-                if git_call(["config","--local","--get","remote.origin.url"],cwd=staging)!=remote.url:
-                    raise GitFailure("Unexpected cloned origin.")
-                git_call(["config","--local","core.symlinks","false"],cwd=staging)
-                git_call(["config","--local","core.hooksPath",os.devnull],cwd=staging)
-                git_call(["reset","--hard","HEAD"],cwd=staging)
-                if clone_mode=="full" and git_call(["rev-parse","--is-shallow-repository"],cwd=staging)=="true":
-                    raise GitFailure("Remote did not provide full history.")
+                value,sha,actual=checkout_ref(remote,staging,kind,value,clone_mode,auth_token,username)
                 staging.rename(target)
                 try:
-                    self.registry.add_managed(project_id,target,{"provider":remote.provider,"remote_url":remote.url,"default_branch":actual,"clone_mode":clone_mode,"connected_via":"web","last_synced_at":timestamp(),"trust_execution":trust_execution})
+                    self.registry.add_managed(project_id,target,{"provider":remote.provider,"remote_url":remote.url,"default_branch":value if kind=="branch" else None,"clone_mode":actual,"connected_via":"web","last_synced_at":timestamp(),"trust_execution":False,"ref_type":kind,"checked_out_ref":value if kind!="commit" else sha,"head_sha":sha,"pinned_immutable_ref":kind!="branch"})
                 except Exception:
                     shutil.rmtree(target)
                     raise
             return self.registry.public(project_id)
 
-    def sync_repository(self,project_id,auth_token=None,username=None,upgrade_to_full_history=False):
+    def sync_repository(self,project_id,auth_token=None,username=None,upgrade_to_full_history=False,new_ref=None,ref_type="auto"):
         if type(upgrade_to_full_history) is not bool:
             raise ValueError("Invalid history upgrade flag.")
         with self.registry.lock:
@@ -359,24 +475,56 @@ class GitConnector:
             target=self.managed_path(project_id)
             if target.resolve()!=item["root"].resolve() or not target.is_dir() or (target/".git").is_symlink() or not (target/".git").is_dir():
                 raise ValueError("Managed checkout is missing or unsafe.")
-            remote=validate_remote(item["remote_url"],item["provider"])
-            branch=validate_branch(item["default_branch"])
-            if not branch:
-                raise ValueError("Missing registered branch.")
+            kind=item.get("ref_type","branch")
+            branch=validate_branch(item.get("default_branch"))
             validate_managed_config(target,branch)
+            old=git_call(["rev-parse","HEAD"],cwd=target)
+            if git_call(["status","--porcelain","--untracked-files=all"],cwd=target):
+                raise GitConflict("Managed checkout is dirty; sync refused.")
+            if kind=="branch":
+                if not branch or git_call(["symbolic-ref","--short","HEAD"],cwd=target)!=branch:
+                    raise GitConflict("Managed checkout is on a different branch.")
+            elif old!=item.get("head_sha"):
+                raise GitConflict("Pinned checkout has changed.")
+            shallow=git_call(["rev-parse","--is-shallow-repository"],cwd=target)=="true"
+            if kind!="branch" and new_ref is None and not (shallow and upgrade_to_full_history):
+                return self.registry.public(project_id)
+            remote=validate_remote(item["remote_url"],item["provider"])
             credentials(remote,auth_token,username)
-            if git_call(["status","--porcelain","--untracked-files=all"],cwd=target) or git_call(["symbolic-ref","--short","HEAD"],cwd=target)!=branch:
-                raise GitConflict("Managed checkout is dirty or on a different branch; sync refused.")
             if git_call(["config","--local","--get","remote.origin.url"],cwd=target)!=remote.url:
                 raise GitConflict("Managed checkout origin has changed.")
-            old=git_call(["rev-parse","HEAD"],cwd=target)
-            shallow=git_call(["rev-parse","--is-shallow-repository"],cwd=target)=="true"
+            if new_ref is not None:
+                # Explicit ref switch uses a new staging checkout. Preserve the old
+                # directory on failure and refuse to discard linked worktrees.
+                if git_call(["worktree","list","--porcelain"],cwd=target).count("worktree ")!=1:
+                    raise GitConflict("Remove linked worktrees before switching refs.")
+                selected,value=normalize_ref(new_ref,ref_type)
+                mode="full" if upgrade_to_full_history or not shallow else "shallow"
+                with tempfile.TemporaryDirectory(prefix=".switch-",dir=self.base) as temp:
+                    staging=Path(temp)/"checkout";backup=Path(temp)/"previous"
+                    value,sha,actual=checkout_ref(remote,staging,selected,value,mode,auth_token,username)
+                    target.rename(backup)
+                    try:
+                        staging.rename(target)
+                        self.registry.update_managed(project_id,{"clone_mode":actual,"last_synced_at":timestamp(),"ref_type":selected,"default_branch":value if selected=="branch" else None,"checked_out_ref":value if selected!="commit" else sha,"head_sha":sha,"pinned_immutable_ref":selected!="branch","trusted":False,"trust_execution":False,"recipe":None,"starter_recipe":None})
+                    except BaseException:
+                        if target.exists():
+                            shutil.rmtree(target)
+                        backup.rename(target)
+                        raise
+                return self.registry.public(project_id)
             args=["fetch","--prune","--no-tags","--no-recurse-submodules"]
             if shallow and upgrade_to_full_history:
                 args.append("--unshallow")
-            # Preserve old ancestry during ordinary shallow sync; never force a non-FF checkout.
-            # Fetch into FETCH_HEAD first. A rewritten remote must not advance the
-            # managed checkout or its accepted remote-tracking reference.
+            if kind!="branch":
+                try:
+                    network_git(remote,[*args,"--",remote.url,old],auth_token,username,cwd=target)
+                except GitFailure:
+                    network_git(remote,[*args,"--",remote.url,"refs/heads/*"],auth_token,username,cwd=target)
+                if git_call(["rev-parse","HEAD"],cwd=target)!=old or git_call(["rev-parse","--is-shallow-repository"],cwd=target)=="true":
+                    raise GitFailure("Could not expand pinned history.")
+                self.registry.update_managed(project_id,{"clone_mode":"full","last_synced_at":timestamp()})
+                return self.registry.public(project_id)
             network_git(remote,[*args,"--",remote.url,"refs/heads/"+branch],auth_token,username,cwd=target)
             new=git_call(["rev-parse","--verify","FETCH_HEAD^{commit}"],cwd=target)
             try:
@@ -386,7 +534,10 @@ class GitConnector:
             git_call(["merge","--ff-only","--no-edit","--",new],cwd=target)
             git_call(["update-ref","refs/remotes/origin/"+branch,new],cwd=target)
             mode="shallow" if git_call(["rev-parse","--is-shallow-repository"],cwd=target)=="true" else "full"
-            self.registry.update_managed(project_id,{"clone_mode":mode,"last_synced_at":timestamp()})
+            changes={"clone_mode":mode,"last_synced_at":timestamp(),"head_sha":new,"ref_type":"branch","checked_out_ref":branch,"pinned_immutable_ref":False}
+            if old!=new:
+                changes.update(trusted=False,trust_execution=False,recipe=None,starter_recipe=None)
+            self.registry.update_managed(project_id,changes)
             return self.registry.public(project_id)
 
     def remove(self,project_id,delete_checkout=False):
@@ -394,13 +545,21 @@ class GitConnector:
             raise ValueError("Invalid deletion option.")
         with self.registry.lock:
             item=self.registry.get(project_id)
+            target=None
             if delete_checkout:
                 if item.get("connected_via")!="web":
                     raise ValueError("Local CLI checkouts cannot be deleted by VeriOps.")
                 target=self.managed_path(project_id)
                 if target.resolve()!=item["root"].resolve():
                     raise ValueError("Managed path mismatch.")
-                if target.exists():
-                    shutil.rmtree(target)
+                if target.exists() and git_call(["worktree","list","--porcelain"],cwd=target).count("worktree ")!=1:
+                    raise GitConflict("Remove linked worktrees before deleting the checkout.")
+            # Membership validation is transactional. Never delete checkout data
+            # before the registry confirms this project can be unregistered.
             self.registry.remove(project_id)
+            if target is not None and target.exists():
+                try:
+                    shutil.rmtree(target)
+                except OSError:
+                    return {"id":project_id,"removed":True,"checkout_deleted":False,"warning":"Checkout cleanup incomplete; inspect the managed path locally."}
             return {"id":project_id,"removed":True,"checkout_deleted":delete_checkout}

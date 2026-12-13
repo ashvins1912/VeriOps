@@ -1,12 +1,12 @@
 """Evidence-derived local metrics, not a compliance or security certification."""
 from collections import Counter
 from datetime import datetime
-from .policy_engine import load_packs
+from .policy_engine import load_packs,DEFAULT_PACKS,OPTIONAL_PACKS
 
 WEIGHTS={"BLOCKER":20,"HIGH":10,"MEDIUM":3}
 
 def scorecard(projects,runs,detail):
-    rules={r["id"]:r["pack"] for r in load_packs()}
+    rules={r["id"]:r["pack"] for r in load_packs([*DEFAULT_PACKS,*OPTIONAL_PACKS])}
     cards=[]
     for project in projects:
         history=[r for r in runs if r.get("project_id")==project["id"]]
@@ -18,7 +18,7 @@ def scorecard(projects,runs,detail):
         packs={}
         for pack in sorted(set(rules.values())):
             items=[v for v in (snapshot or {}).get("policy_violations",[]) if rules.get(v["rule_id"])==pack]
-            packs[pack]=dict(Counter(v["severity"] for v in items)) if snapshot is not None else None
+            packs[pack]=dict(Counter(v["severity"] for v in items)) if snapshot is not None and pack in snapshot.get("policy_packs",("hipaa_phi","tenant_isolation","change_guardrails")) else None
         cards.append({"project_id":project["id"],"revision":(snapshot or {}).get("revision"),"score":max(0,100-sum(WEIGHTS.get(k,0)*v for k,v in counts.items())) if coverage else None,"counts":dict(counts),"packs":packs,"coverage_complete":coverage,"stale":stale,"latest_scan_at":latest.get("finished_at") if latest else None})
     verified=[];blocked=0;durations=[]
     for run in runs:

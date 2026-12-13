@@ -9,6 +9,7 @@ import tempfile
 import threading
 from .discovery import scan, SENSITIVE
 from .store import StateStore
+from .security import evidence_path,redact_secrets
 
 ID = re.compile(r"(?:[a-zA-Z0-9][a-zA-Z0-9._-]{1,62}|[a-z])")
 SOURCE = {".py":"Python", ".java":"Java", ".js":"JavaScript", ".jsx":"JavaScript", ".mjs":"JavaScript", ".cjs":"JavaScript", ".ts":"TypeScript", ".tsx":"TypeScript", ".sql":"SQL"}
@@ -89,7 +90,9 @@ def inventory(root, ref=None, policy_rules=None, snapshot=None):
         for m in re.finditer(r'\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z_][\w.]*)',source,re.I):
             out["database_models"].append({"file":path,"line":source.count("\n",0,m.start())+1,"table":m[1]})
     from .policy_engine import evaluate,load_packs
-    out["policy_violations"]=evaluate(sources,policy_rules if policy_rules is not None else load_packs())
+    rules=policy_rules if policy_rules is not None else load_packs()
+    out["policy_violations"]=evaluate(sources,rules)
+    out["policy_packs"]=sorted({r["pack"] for r in rules})
     out["policy_skipped_files"]=skipped
     out.update(revision=ref,languages=languages,scanned_files=len(sources),skipped_files=skipped,
                coverage="Committed tracked sources; Python AST, bounded same-module direct-call PHI traces, and Java/JS/TS/SQL heuristics. Review leads are not confirmed vulnerabilities.")
@@ -111,7 +114,7 @@ class ProjectRegistry:
         validate_project_id(project_id)
         root=Path(root).resolve(strict=True)
         fields={"provider","remote_url","default_branch","clone_mode","connected_via","last_synced_at","trust_execution"}
-        if set(metadata)!=fields:
+        if not fields<=set(metadata) or set(metadata)-fields-{"ref_type","checked_out_ref","head_sha","pinned_immutable_ref"}:
             raise ValueError("Invalid managed metadata.")
         revision(root)
         with self.lock, self.state.edit_projects(self.namespace) as records:
@@ -121,7 +124,7 @@ class ProjectRegistry:
         return self.public(project_id)
 
     def update_managed(self,project_id,metadata):
-        if set(metadata)-{"clone_mode","last_synced_at"}:
+        if set(metadata)-{"clone_mode","last_synced_at","ref_type","checked_out_ref","head_sha","pinned_immutable_ref","default_branch","trusted","trust_execution","recipe","starter_recipe"}:
             raise ValueError("Invalid update.")
         with self.lock, self.state.edit_projects(self.namespace) as records:
             if project_id not in records or records[project_id].get("connected_via")!="web":
@@ -157,8 +160,11 @@ class ProjectRegistry:
             if any(k!=project_id and k.casefold()==project_id.casefold() for k in records):
                 raise ValueError("Project ID already exists.")
             previous=records.get(project_id,{})
-            if previous.get("connected_via")=="web" and previous.get("clone_mode")=="shallow" and trusted:
-                raise ValueError("Upgrade managed repository to full history before trusting execution.")
+            if previous.get("connected_via")=="web" and trusted:
+                if previous.get("clone_mode")!="full" or not previous.get("trusted") or previous.get("trusted_head_sha")!=revision(root):
+                    raise ValueError("Authorize current managed revision before registering a reviewed recipe.")
+                if recipe and ref!=previous["trusted_head_sha"]:
+                    raise ValueError("Recipe must target the authorized revision.")
             records[project_id]={**previous,"id":project_id,"root":str(root),"path":str(root),"recipe":str(recipe) if recipe else None,"trusted":bool(trusted),"trust_execution":bool(trusted),"connected_via":previous.get("connected_via","cli")}
         return self.public(project_id)
     def get(self,project_id):
@@ -167,22 +173,110 @@ class ProjectRegistry:
         record=self._records().get(project_id)
         if not record:
             raise ValueError("Unknown project.")
-        return {**record,"root":Path(record["root"]),"recipe":Path(record["recipe"]) if record["recipe"] else None,"trusted":record.get("trusted",bool(record["recipe"]))}
+        trusted=record.get("trusted",bool(record["recipe"]))
+        if record.get("connected_via")=="web" and trusted:
+            try:
+                trusted=record.get("trusted_head_sha")==revision(Path(record["root"]))
+            except (OSError,subprocess.SubprocessError):
+                trusted=False
+        return {**record,"root":Path(record["root"]),"recipe":Path(record["recipe"]) if record["recipe"] else None,"trusted":trusted}
     def public(self,project_id):
         item=self.get(project_id)
-        metadata={k:item[k] for k in ("provider","remote_url","default_branch","clone_mode","last_synced_at") if k in item}
+        metadata={k:item[k] for k in ("provider","remote_url","default_branch","clone_mode","last_synced_at","ref_type","checked_out_ref","head_sha","pinned_immutable_ref","trusted_at","trusted_head_sha","starter_recipe","policy_packs","ai_profile") if k in item}
         return {"id":project_id,"name":project_id,
                 "can_heal":item["recipe"] is not None and item["trusted"],"can_execute":item["trusted"],"kind":"repository","connected_via":item.get("connected_via","cli"),"trust_execution":item["trusted"],**metadata}
     def list(self):
         with self.lock:
             return [self.public(p) for p in sorted(self._records())]
+    def authorize_execution(self,project_id,confirm_trusted_code=False,operator_note=""):
+        from .git_connector import GitConnector,git_call,validate_managed_config
+        if confirm_trusted_code is not True or not isinstance(operator_note,str) or not 1<=len(operator_note.strip())<=1000 or redact_secrets(operator_note)!=operator_note:
+            raise ValueError("Explicit confirmation and a non-sensitive operator note are required.")
+        item=self.get(project_id)
+        if item.get("connected_via")!="web" or item.get("clone_mode")!="full":
+            raise ValueError("Full managed history required.")
+        target=GitConnector(self).managed_path(project_id)
+        if target.resolve()!=item["root"].resolve():
+            raise ValueError("Managed checkout mismatch.")
+        validate_managed_config(target,item.get("default_branch"))
+        if git_call(["rev-parse","--is-shallow-repository"],cwd=target)!="false" or git_call(["status","--porcelain","--untracked-files=all"],cwd=target):
+            raise ValueError("Clean full-history checkout required.")
+        head=revision(target)
+        receipt=self.state.authorize_execution(self.namespace,project_id,head,operator_note.strip(),str(target.resolve()))
+        return {"project":self.public(project_id),"receipt":receipt}
+
+    def scaffold_recipe(self,project_id):
+        item=self.get(project_id)
+        if item.get("connected_via")!="web" or not item["trusted"] or item.get("clone_mode")!="full":
+            raise ValueError("Authorize current full-history checkout first.")
+        root=item["root"];head=revision(root)
+        files=set(git(root,"ls-tree","-r","--name-only","-z",head).decode().split("\0"))
+        if "pom.xml" in files:
+            adapter="maven"
+        elif {"build.gradle","build.gradle.kts"}&files:
+            adapter="gradle"
+        elif any(f.startswith("playwright.config.") for f in files):
+            adapter="playwright"
+        elif "package.json" in files:
+            adapter="node"
+        elif any(f.endswith(".py") for f in files):
+            adapter="pytest"
+        else:
+            raise ValueError("No supported test stack detected.")
+        recipe={"baseline_ref":head,"adapter":adapter,"expected_failures":[],"patch":"candidate.patch","review_required":True}
+        if adapter=="playwright":
+            recipe.update(base_url=None,playwright_cmd=[])
+        base=self.path.parent/"recipes";base.mkdir(mode=0o700,exist_ok=True)
+        if base.is_symlink():
+            raise ValueError("Unsafe recipe directory.")
+        path=evidence_path(base,base/(project_id+".json"))
+        try:
+            with path.open("x",encoding="utf-8") as out:
+                json.dump(recipe,out,indent=2)
+        except FileExistsError:
+            raise ValueError("Starter already exists; review it manually.") from None
+        # Deliberately not registered as runnable: operator must supply RED and patch.
+        with self.lock,self.state.edit_projects(self.namespace) as records:
+            records[project_id]["starter_recipe"]=str(path)
+        return {"project":self.public(project_id),"recipe":recipe,"path":str(path),"review_required":True}
+
+    def save_workspace(self,body):
+        from .topology import validate_workspace
+        result=validate_workspace(self,body)
+        self.state.save_workspace(self.namespace,result)
+        return result
+    def save_profile(self,project_id,body):
+        from .policy_engine import gate_packs
+        from .ai_providers import validate_profile
+        if not isinstance(body,dict) or set(body)!={"policy_packs","ai_profile"}:
+            raise ValueError("Invalid project profile.")
+        packs=gate_packs(body["policy_packs"])
+        profile=validate_profile(body["ai_profile"])
+        with self.lock,self.state.edit_projects(self.namespace) as records:
+            if project_id not in records:
+                raise ValueError("Unknown project.")
+            records[project_id].update(policy_packs=packs,ai_profile=profile)
+            self.cache={k:v for k,v in self.cache.items() if k[0]!=project_id}
+        return self.public(project_id)
+
+    def delete_workspace(self,ident):
+        self.state.delete_workspace(self.namespace,ident)
+    def workspaces(self):
+        return self.state.workspaces(self.namespace)
+    def workspace(self,ident):
+        result=next((w for w in self.workspaces() if w["id"]==ident),None)
+        if result is None:
+            raise ValueError("Unknown workspace.")
+        return result
     def inventory(self,project_id):
         item=self.get(project_id)
         ref=revision(item["root"])
-        key=(project_id,str(item["root"]),ref)
+        from .policy_engine import load_packs,gate_packs
+        packs=gate_packs(item.get("policy_packs"))
+        key=(project_id,str(item["root"]),ref,tuple(packs))
         with self.lock:
             if key not in self.cache:
-                result=inventory(item["root"],ref)
+                result=inventory(item["root"],ref,policy_rules=load_packs(packs))
                 self.cache={k:v for k,v in self.cache.items() if k[0]!=project_id}
                 self.cache[key]=result
             return self.cache[key]
