@@ -1,4 +1,9 @@
 import { test, expect } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 test('start a real audit, inspect history and export verified evidence', async ({page}) => {
   const errors = [];
@@ -30,4 +35,31 @@ test('start a real audit, inspect history and export verified evidence', async (
   expect(download.suggestedFilename()).toBe('verified.patch');
   expect(await download.failure()).toBeNull();
   expect(errors).toEqual([]);
+});
+
+test('connect and scan an actual second Git repository in the browser', async ({page}) => {
+  const root = mkdtempSync(join(tmpdir(),'veriops-e2e-'));
+  const workspace = fileURLToPath(new URL('../..', import.meta.url));
+  const id = 'repo-e2e-'+Date.now();
+  const git = (...args) => execFileSync('git',['-C',root,...args]);
+  try {
+    git('init','-q');
+    writeFileSync(join(root,'server.js'),'router.get("/actual-orders", handler);\n');
+    writeFileSync(join(root,'schema.sql'),'CREATE TABLE actual_orders (id INT);\n');
+    git('add','.');git('-c','user.name=CI','-c','user.email=ci@example.invalid','commit','-qm','real source');
+    execFileSync('python',['-m','veriops.projects','add',id,root],{cwd:workspace});
+    await page.goto('/');
+    await page.getByLabel('Connected repository').selectOption(id);
+    await expect(page.getByRole('button',{name:'Verify remediation'})).toBeDisabled();
+    await page.getByRole('button',{name:'Scan repository'}).click();
+    await expect(page.locator('.hero-result .status')).toHaveText('scanned');
+    await page.getByRole('button',{name:/System map/}).click();
+    await expect(page.getByText('/actual-orders',{exact:true})).toBeVisible();
+    await expect(page.getByText('actual_orders',{exact:true})).toBeVisible();
+    await page.getByRole('button',{name:/Audit history/}).click();
+    await page.getByRole('button',{name:'Inspect'}).first().click();
+    await expect(page.getByRole('button',{name:'Download verified patch'})).toBeDisabled();
+    const [download] = await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Export Markdown report'}).click()]);
+    expect(download.suggestedFilename()).toBe('VERIOPS_REPORT.md');
+  } finally {rmSync(root,{recursive:true,force:true});}
 });

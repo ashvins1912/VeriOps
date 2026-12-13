@@ -115,6 +115,8 @@ class ProjectRegistry:
             git(root,"cat-file","-e",ref+"^{commit}")
         with self.lock:
             records=self._records()
+            if project_id in records and Path(records[project_id]['root']) != root:
+                raise ValueError('Use a new project ID for a different repository to preserve audit history.')
             records[project_id]={"root":str(root),"recipe":str(recipe) if recipe else None}
             self.path.parent.mkdir(parents=True,exist_ok=True)
             with tempfile.NamedTemporaryFile(mode="w",encoding="utf-8",dir=self.path.parent,delete=False) as f:
