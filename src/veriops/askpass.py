@@ -57,7 +57,7 @@ def askpass_env(username,token,ttl=180,used=None):
     if token is None:
         yield {}
         return
-    values={"username":bytearray(username.encode("ascii")),"password":bytearray(token)}
+    values={"username":bytearray(username.encode("ascii")),"password":token}
     try:
         with tempfile.TemporaryDirectory(prefix="veriops-askpass-") as directory:
             path=Path(directory);os.chmod(path,0o700)

@@ -324,11 +324,18 @@ def test_remote_connection(repo_url,provider="auto",auth_token=None,username=Non
             continue
         value,ref=row.split("\t",1)
         if ref=="HEAD" and value.startswith("ref: refs/heads/"):
-            result["default_branch"]=value[len("ref: refs/heads/"):]
+            try:
+                branch=validate_branch(value[len("ref: refs/heads/"):])
+                if not auth_token or auth_token not in branch:
+                    result["default_branch"]=branch
+            except ValueError:
+                pass
         for prefix,key in (("refs/heads/","available_branches"),("refs/tags/","available_tags")):
             if ref.startswith(prefix) and not ref.endswith("^{}") and len(result[key])<500:
                 try:
-                    result[key].append(validate_branch(ref[len(prefix):]))
+                    name=validate_branch(ref[len(prefix):])
+                    if name and (not auth_token or auth_token not in name):
+                        result[key].append(name)
                 except ValueError:
                     pass
     return result
@@ -390,6 +397,8 @@ def checkout_ref(remote,target,kind,value,mode,token,username):
             sha=git_call(["rev-parse","--verify",value+"^{commit}"],cwd=target)
         if kind=="commit" and sha!=value:
             raise GitFailure("Requested commit did not resolve exactly.")
+    if token and value and token in value:
+        raise ValueError("Credential-like ref rejected.")
     if kind=="branch":
         git_call(["checkout","-B",value,sha,"--"],cwd=target)
         git_call(["update-ref","refs/remotes/origin/"+value,sha],cwd=target)

@@ -39,6 +39,7 @@ class StateStore:
             CREATE TABLE IF NOT EXISTS migrations (key TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS operations (namespace TEXT PRIMARY KEY, owner TEXT NOT NULL, pid INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS audit_events (seq INTEGER PRIMARY KEY, namespace TEXT NOT NULL, action TEXT NOT NULL, subject TEXT NOT NULL, created_at TEXT NOT NULL, payload_digest TEXT NOT NULL, previous_digest TEXT NOT NULL, digest TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS execution_receipts (seq INTEGER PRIMARY KEY, namespace TEXT NOT NULL, project_id TEXT NOT NULL, payload TEXT NOT NULL, digest TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS projects (namespace TEXT NOT NULL,id TEXT NOT NULL,payload TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(namespace,id));
             CREATE TABLE IF NOT EXISTS runs (namespace TEXT NOT NULL,id TEXT NOT NULL,project_id TEXT,status TEXT NOT NULL,created_at TEXT NOT NULL,payload TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(namespace,id));
             CREATE UNIQUE INDEX IF NOT EXISTS active_run ON runs(namespace) WHERE status='running';
@@ -95,6 +96,21 @@ class StateStore:
                     continue
                 conn.execute("INSERT INTO projects VALUES(?,?,?,?) ON CONFLICT(namespace,id) DO UPDATE SET payload=excluded.payload,digest=excluded.digest",(namespace,key,payload,digest))
                 self._event(conn,namespace,"project.updated" if key in before else "project.added",key,digest)
+    def authorize_execution(self,namespace,project_id,head,note,root):
+        with self.transaction() as conn:
+            record=self._projects(conn,namespace).get(project_id)
+            if not record or record.get("connected_via")!="web" or record.get("clone_mode")!="full" or record.get("root")!=root or record.get("head_sha",head)!=head:
+                raise ValueError("Managed full-history revision required.")
+            receipt={"project_id":project_id,"head_sha":head,"operator_note":note,"trusted_at":datetime.now(timezone.utc).isoformat(),"actor":"local operator"}
+            payload,digest=pack(receipt)
+            conn.execute("INSERT INTO execution_receipts(namespace,project_id,payload,digest) VALUES(?,?,?,?)",(namespace,project_id,payload,digest))
+            self._event(conn,namespace,"project.execution_authorized",project_id,digest)
+            record.update(trusted=True,trust_execution=True,head_sha=head,trusted_head_sha=head,trusted_at=receipt["trusted_at"],recipe=None)
+            payload,digest=pack(record)
+            conn.execute("UPDATE projects SET payload=?,digest=? WHERE namespace=? AND id=?",(payload,digest,namespace,project_id))
+            self._event(conn,namespace,"project.updated",project_id,digest)
+            return receipt
+
     def migrate_projects(self,legacy):
         legacy=Path(legacy)
         namespace=str(legacy)

@@ -21,7 +21,7 @@ from .proposals import create_proposal, create_qa_plan
 from .policy_engine import pack_catalog
 from .guardrails import audit_diff, MAX_DIFF
 from .adapters import ADAPTERS
-from .git_connector import GitConnector,GitFailure,GitConflict,providers
+from .git_connector import GitConnector,GitFailure,GitConflict,providers,test_remote_connection
 from .store import StateStore
 from .security import evidence_path,redact_data,redact_secrets,RateLimiter
 from .doctor import diagnose
@@ -191,6 +191,12 @@ class AuditStore:
                 else:
                     result={"project":result,"run":None}
                 return result
+            if operation=="test":
+                return test_remote_connection(**body)
+            if operation=="authorize-execution":
+                return self.registry.authorize_execution(project_id,**body)
+            if operation=="scaffold-recipe":
+                return self.registry.scaffold_recipe(project_id)
             if operation=="sync":
                 return {"project":self.connector.sync_repository(project_id,**body)}
             return self.connector.remove(project_id,**body)
@@ -402,7 +408,7 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
                 body=json.loads(self.rfile.read(size))
                 if not isinstance(body,dict):
                     raise ValueError()
-                permitted={"connect":{"project_id","repo_url","provider","branch","clone_mode","auth_token","username","trust_execution","auto_scan"},"sync":{"auth_token","username","upgrade_to_full_history"},"delete":{"delete_checkout"}}[operation]
+                permitted={"connect":{"project_id","repo_url","provider","branch","clone_mode","auth_token","username","trust_execution","auto_scan","ref","ref_type"},"sync":{"auth_token","username","upgrade_to_full_history","new_ref","ref_type"},"delete":{"delete_checkout"},"test":{"repo_url","provider","auth_token","username"},"authorize-execution":{"confirm_trusted_code","operator_note"},"scaffold-recipe":set()}[operation]
                 if set(body)-permitted or (operation=="connect" and not {"project_id","repo_url"}<=set(body)):
                     raise ValueError()
                 result=store.git_operation(operation,project_id,body)
@@ -435,9 +441,11 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
                 return
             if self.path=='/api/projects/connect':
                 return self.git_request('connect')
-            match=re.fullmatch(r'/api/projects/([A-Za-z0-9][A-Za-z0-9._-]{0,62})/sync',self.path)
+            if self.path=='/api/git/test-connection':
+                return self.git_request('test')
+            match=re.fullmatch(r'/api/projects/([A-Za-z0-9][A-Za-z0-9._-]{0,62})/(sync|authorize-execution|scaffold-recipe)',self.path)
             if match:
-                return self.git_request('sync',match[1])
+                return self.git_request(match[2],match[1])
             if self.path not in ('/api/runs','/api/proposals','/api/guardrail/audit-diff'):
                 return self.error(404, 'Not found.')
             if self.headers.get_content_type() != 'application/json':
