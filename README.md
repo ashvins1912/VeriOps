@@ -129,3 +129,38 @@ npm --prefix frontend run test:e2e
 ```
 
 This browser test starts the actual application via the launcher, runs the historical audit, compares findings, inspects the service map and downloads the verified patch. No mock responses are used. Keep port 8000 free for this test. The application is local-only and does not provide remote multi-user authentication.
+
+## Connect a real repository (not sample data)
+
+From the VeriOps checkout, activate its Python virtual environment. Clone your repository normally with Git, using your own Git credentials for private repositories:
+
+```bash
+git clone https://github.com/YOUR-ORG/YOUR-REPO.git ../my-project
+python -m veriops.projects add my-project ../my-project
+python -m veriops.projects list
+python scripts/start.py --reuse
+```
+
+Select the connected repository in the sidebar and click **Scan repository**. Results are derived from the real committed HEAD, not from fixtures. Commit changes and scan again to refresh the inventory. A scan is read-only: no repository code is executed. The scanner uses Python AST and heuristic Java/Spring, JavaScript/TypeScript/Express and SQL discovery. It reads tracked source blobs only, ignores symlinks and common generated directories, and limits scans to 1,500 files, 256 KiB per file and 20 MiB of source. Dynamic routes, multi-line declarations, full taint analysis, and other languages may be missed. The map reports coverage and skipped source count; a finding is a review lead rather than a confirmed vulnerability.
+
+### Enable verified remediation for a real Python repository
+
+Use a trusted repository with pytest, source under `src/`, and deterministic adversarial tests under `tests/veriops_audit/`. Commit the reproduction tests before production fixes. Prepare a reviewed source-only unified diff against the RED commit and a JSON recipe alongside that patch:
+
+```json
+{
+  "baseline_ref": "FULL_40_CHARACTER_RED_COMMIT_SHA",
+  "patch": "candidate.patch",
+  "expected_failures": ["tests.veriops_audit.test_security::test_cross_tenant_access"]
+}
+```
+
+Register or update the project:
+
+```bash
+python -m veriops.projects add my-project ../my-project --recipe /absolute/path/recipe.json --trust-execution
+```
+
+Choose **Verify remediation**. VeriOps uses the actual registered repository and its historical baseline, checks exact RED failures, applies only source changes in a detached worktree, then runs the complete pytest suite. A verified patch is exported only after GREEN succeeds. The live checkout is unchanged. Install target dependencies in the VeriOps environment first; only execute trusted projects and recipes, preferably in a disposable environment without secrets. Git worktrees are not a security sandbox. Java/Node discovery is read-only; their native test adapters and automatic AI test/patch authoring are not implemented.
+
+Registry and audit histories live locally in ignored `.veriops/` files. The UI cannot register arbitrary paths or commands; registration is an explicit local CLI operation. API extensions: GET /api/projects; GET /api/system-map?project=ID; GET /api/runs?project=ID; POST /api/runs with {"project_id":"ID","mode":"scan"} or mode heal. No credentials are sent to the UI.
