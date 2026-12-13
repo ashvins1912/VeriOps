@@ -9,7 +9,7 @@ import tempfile
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from .adapters import ADAPTERS, native_run
-from .pipeline import pytest_run, git, GateError
+from .pipeline import pytest_run, git, GateError, heal
 from .projects import revision
 
 class NoRedirect(HTTPRedirectHandler):
@@ -68,14 +68,14 @@ def source_context(root, ref, files):
         data[path]=blob.decode("utf-8")
     return data
 
-def reproduce(root,ref,adapter,expected,output):
+def reproduce(root,ref,adapter,expected,output,config=None):
     if adapter not in ADAPTERS or not expected or len(set(expected))!=len(expected):
         raise ValueError("A supported adapter and unique expected failure IDs are required.")
     with tempfile.TemporaryDirectory(prefix="veriops-proposal-") as directory:
         checkout=Path(directory)/"repo"
         git(root,"worktree","add","--detach",str(checkout),ref)
         try:
-            result=pytest_run(checkout,output,"red",["tests/veriops_audit/"]) if adapter=="pytest" else native_run(checkout,output,"red",adapter)
+            result=pytest_run(checkout,output,"red",["tests/veriops_audit/"]) if adapter=="pytest" else native_run(checkout,output,"red",adapter,config)
             if result["exit_code"]!=1 or result["errors"] or result["skipped"] or result["failures"]!=sorted(expected):
                 raise GateError("RED gate did not reproduce the expected failures.")
             if git(checkout,"status","--porcelain","--untracked-files=all") or git(checkout,"rev-parse","HEAD")!=ref:
@@ -113,23 +113,80 @@ def create_proposal(root, output, kind, files, finding, adapter="pytest", expect
         (output/"recipe.json").write_text(json.dumps({"baseline_ref":ref,"adapter":adapter,"patch":"candidate.patch","expected_failures":expected},indent=2)+"\n",encoding="utf-8")
     return result
 
+def validate_qa_plan(value,files):
+    from .guardrails import path_allowed
+    if not isinstance(value,dict) or set(value)!={"root_cause","remediation_steps","candidate_patch"}:
+        raise ValueError("Invalid QA plan schema.")
+    if not isinstance(value["root_cause"],str) or not 1<=len(value["root_cause"].strip())<=4000:
+        raise ValueError("Invalid root cause.")
+    steps=value["remediation_steps"]
+    if not isinstance(steps,list) or not 1<=len(steps)<=20:
+        raise ValueError("A bounded ordered remediation plan is required.")
+    for i,step in enumerate(steps,1):
+        if not isinstance(step,dict) or set(step)!={"step_number","target_file","action","verification_hint"} or type(step["step_number"]) is not int or step["step_number"]!=i or step["target_file"] not in files or not path_allowed(step["target_file"]):
+            raise ValueError("Invalid remediation step or target path.")
+        if any(not isinstance(step[k],str) or not 1<=len(step[k].strip())<=2000 for k in ("action","verification_hint")):
+            raise ValueError("Invalid remediation instructions.")
+    validate_proposal({"patch":value["candidate_patch"]},"patch")
+    return value
+
+def create_qa_plan(root,output,files,finding,adapter="pytest",expected=None,config=None):
+    """Caller must explicitly authorize provider disclosure and trusted local execution."""
+    from .guardrails import audit_diff,path_allowed
+    root,output=Path(root).resolve(),Path(output).resolve()
+    config=dict(config or {})
+    if adapter not in ADAPTERS or not isinstance(files,list) or not 1<=len(files)<=5 or len(set(files))!=len(files) or not all(path_allowed(f) for f in files):
+        raise ValueError("Select one to five allowed production source paths.")
+    if not isinstance(finding,str) or not 1<=len(finding.strip())<=4000:
+        raise ValueError("A bounded finding is required.")
+    if not isinstance(expected,list) or not expected or len(expected)>100 or any(not isinstance(v,str) or not v or len(v)>500 for v in expected) or len(set(expected))!=len(expected):
+        raise ValueError("Declare exact deterministic RED failures.")
+    ref=revision(root)
+    if output.is_relative_to(root):
+        raise ValueError("Keep proposal output outside the target checkout.")
+    output.mkdir(parents=True,exist_ok=False)
+    context=source_context(root,ref,files)
+    red=reproduce(root,ref,adapter,expected,output,config)
+    prompt=json.dumps({"finding":finding,"adapter":adapter,"source":context,"red_evidence":red,"requested_output":{"root_cause":"concise explanation","remediation_steps":[{"step_number":1,"target_file":"selected source path","action":"minimal engineering change","verification_hint":"how to verify"}],"candidate_patch":"minimal unified Git diff restricted to selected production paths"}})
+    plan=validate_qa_plan(model_request(prompt,os.environ.get("VERIOPS_AI_BASE_URL",""),os.environ.get("VERIOPS_AI_MODEL",""),os.environ.get("VERIOPS_AI_API_KEY")),files)
+    plan["status"]="BLOCKED"
+    plan["baseline_ref"]=ref
+    try:
+        static=audit_diff(root,plan["candidate_patch"])
+        if not static["allowed"] or static["revision"]!=ref or not set(static["blast_radius"]["changed_files"]).issubset(files):
+            raise GateError("Candidate rejected by static scope or policy gate.")
+        (output/"candidate.patch").write_text(plan["candidate_patch"].rstrip("\n")+"\n",encoding="utf-8")
+        (output/"recipe.json").write_text(json.dumps({**config,"baseline_ref":ref,"adapter":adapter,"patch":"candidate.patch","expected_failures":expected},indent=2)+"\n",encoding="utf-8")
+        summary=heal(root,output/"recipe.json",output/"verification")
+        plan.update(status="VERIFIED",patch_sha256=summary["patch_sha256"],verification=summary)
+    except Exception:
+        plan["reason"]="Candidate failed scope, policy or RED/GREEN verification."
+    (output/"proposal.json").write_text(json.dumps(plan,indent=2)+"\n",encoding="utf-8")
+    return plan
+
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("kind",choices=["test","patch"])
+    parser.add_argument("kind",choices=["test","patch","qa-plan"])
     parser.add_argument("--root",required=True)
     parser.add_argument("--file",action="append",required=True)
     parser.add_argument("--finding",required=True)
     parser.add_argument("--output",required=True)
     parser.add_argument("--adapter",choices=sorted(ADAPTERS),default="pytest")
     parser.add_argument("--expected-failure",action="append",default=[])
+    parser.add_argument("--qa-config",help="Locally reviewed adapter configuration JSON (required for Playwright)")
     parser.add_argument("--send-source",action="store_true",help="Explicitly authorize selected source disclosure to the configured provider.")
     parser.add_argument("--trust-execution",action="store_true",help="Explicitly authorize execution of committed repository tests for a patch proposal.")
     args=parser.parse_args(argv)
     if not args.send_source:
         parser.error("Review selected code for secrets and pass --send-source to authorize provider disclosure.")
-    if args.kind=="patch" and not args.trust_execution:
+    if args.kind in {"patch","qa-plan"} and not args.trust_execution:
         parser.error("Patch proposals require --trust-execution and a real RED run.")
     try:
+        if args.kind=="qa-plan":
+            config=json.loads(Path(args.qa_config).read_text()) if args.qa_config else {}
+            plan=create_qa_plan(args.root,args.output,args.file,args.finding,args.adapter,args.expected_failure or config.get("expected_failures"),config)
+            print("QA plan status: "+plan["status"])
+            return 0 if plan["status"]=="VERIFIED" else 1
         create_proposal(args.root,args.output,args.kind,args.file,args.finding,args.adapter,args.expected_failure)
         print("Unverified proposal saved. Review before committing tests or running the verification recipe.")
         return 0
