@@ -28,6 +28,11 @@ export default function UniversalLab({projects,projectId,canRun,running}){
    setResult({kind,data:await post('/audit/'+kind,body)});
   }catch(e){setError(e.message)}finally{setBusy(false)}
  }
+ async function removeWorkspace(){
+  if(!workspace||!window.confirm("Remove this workspace grouping? Its repositories and audit evidence will be retained."))return;
+  setBusy(true);setError('');
+  try{await post('/audit/remove-workspace',{workspace_id:workspace});setWorkspaces(old=>old.filter(v=>v.id!==workspace));setWorkspace('');setResult(null)}catch(e){setError(e.message)}finally{setBusy(false)}
+ }
  async function save(){
   setBusy(true);setError('');
   try{const w=await post('/workspaces',{id,projects:members,topology,policy_packs:packs});setWorkspaces(old=>[...old.filter(v=>v.id!==w.id),w]);setWorkspace(w.id)}
@@ -35,7 +40,7 @@ export default function UniversalLab({projects,projectId,canRun,running}){
  }
  const unavailable=busy||running||!canRun;
  const data=result?.data;
- return <section className="panel">
+ return <section className="panel universal-lab">
   <h2>Workspace &amp; QA Lab</h2><p className="muted">Committed-source analysis and bounded authorized local/staging HTTP checks. Results are review evidence, not compliance certification.</p>
   {error&&<p role="alert" className="alert">{error}</p>}
   <details open><summary>Workspace topology</summary>
@@ -44,7 +49,7 @@ export default function UniversalLab({projects,projectId,canRun,running}){
    <fieldset><legend>Registered repositories</legend>{projects.map(p=><label className="consent" key={p.id}><input type="checkbox" checked={members.includes(p.id)} onChange={e=>setMembers(old=>e.target.checked?[...old,p.id]:old.filter(v=>v!==p.id))}/>{p.id}</label>)}</fieldset>
    <fieldset><legend>Compliance policy packs</legend>{catalog.map(p=><label className="consent" key={p.name}><input type="checkbox" checked={packs.includes(p.name)} onChange={e=>setPacks(old=>e.target.checked?[...old,p.name]:old.filter(v=>v!==p.name))}/>{p.name} ({p.rule_count})</label>)}</fieldset>
    <button disabled={unavailable||!id.trim()||!members.length||!packs.length} onClick={save}>Save workspace</button>
-   <label>Audit workspace<select value={workspace} onChange={e=>change(setWorkspace,e.target.value)}><option value="">Current repository</option>{workspaces.map(w=><option key={w.id}>{w.id}</option>)}</select></label>
+   <label>Audit workspace<select value={workspace} onChange={e=>change(setWorkspace,e.target.value)}><option value="">Current repository</option>{workspaces.map(w=><option key={w.id}>{w.id}</option>)}</select></label><button disabled={unavailable||!workspace} onClick={removeWorkspace}>Remove workspace grouping</button>
   </details>
   <h3>AI provider configuration</h3><p>{ai?.configuration?.configured?ai.configuration.driver+' configured — inference not verified':'No provider configured. Static analysis does not require AI.'}</p>
   <label>Audit type<select value={kind} onChange={e=>change(setKind,e.target.value)}>{Object.entries(labels).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>

@@ -545,13 +545,21 @@ class GitConnector:
             raise ValueError("Invalid deletion option.")
         with self.registry.lock:
             item=self.registry.get(project_id)
+            target=None
             if delete_checkout:
                 if item.get("connected_via")!="web":
                     raise ValueError("Local CLI checkouts cannot be deleted by VeriOps.")
                 target=self.managed_path(project_id)
                 if target.resolve()!=item["root"].resolve():
                     raise ValueError("Managed path mismatch.")
-                if target.exists():
-                    shutil.rmtree(target)
+                if target.exists() and git_call(["worktree","list","--porcelain"],cwd=target).count("worktree ")!=1:
+                    raise GitConflict("Remove linked worktrees before deleting the checkout.")
+            # Membership validation is transactional. Never delete checkout data
+            # before the registry confirms this project can be unregistered.
             self.registry.remove(project_id)
+            if target is not None and target.exists():
+                try:
+                    shutil.rmtree(target)
+                except OSError:
+                    return {"id":project_id,"removed":True,"checkout_deleted":False,"warning":"Checkout cleanup incomplete; inspect the managed path locally."}
             return {"id":project_id,"removed":True,"checkout_deleted":delete_checkout}

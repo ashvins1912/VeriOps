@@ -33,6 +33,9 @@ def test_workspaces_contract_edges_and_optional_policy(tmp_path):
     assert any(e["from"]=="web" and e["to"]=="api" for e in report["edges"])
     assert any(f["rule_id"]=="INT-001" for f in report["findings"])
     with pytest.raises(ValueError):registry.remove("api")
+    registry.delete_workspace("commerce")
+    registry.remove("api")
+    assert api.exists() and registry.workspaces()==[]
     assert detect_topology(["packages/a/x.py","packages/b/y.py"])=="modular_monolith"
 
 def test_ai_regulatory_rules():

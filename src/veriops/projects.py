@@ -245,6 +245,8 @@ class ProjectRegistry:
         result=validate_workspace(self,body)
         self.state.save_workspace(self.namespace,result)
         return result
+    def delete_workspace(self,ident):
+        self.state.delete_workspace(self.namespace,ident)
     def workspaces(self):
         return self.state.workspaces(self.namespace)
     def workspace(self,ident):

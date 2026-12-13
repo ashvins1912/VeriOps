@@ -37,7 +37,7 @@ def main():
     doctor.add_argument("--probe-provider",action="store_true")
     parser.add_argument("--registry",default=".veriops/projects.json",help="Local project registry namespace")
     ws=commands.add_parser("workspace")
-    ws.add_argument("action",choices=["list","add","show"])
+    ws.add_argument("action",choices=["list","add","show","remove"])
     ws.add_argument("--id")
     ws.add_argument("--projects",nargs="+")
     ws.add_argument("--topology",default="microservices")
@@ -95,6 +95,9 @@ def main():
             if args.action=="add":
                 emit(registry.save_workspace({"id":args.id,"projects":args.projects,"topology":args.topology,"policy_packs":args.policy_pack.split(",") if args.policy_pack else None}))
             elif args.action=="show":emit(registry.workspace(args.id))
+            elif args.action=="remove":
+                registry.delete_workspace(args.id)
+                emit({"removed":True})
             else:emit(registry.workspaces())
             return 0
         if args.command=="discover" and args.workspace:

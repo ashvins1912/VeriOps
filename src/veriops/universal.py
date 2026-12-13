@@ -17,6 +17,10 @@ def audit(registry,kind,body):
         if set(body)-fields or not {"target","confirm_authorized_target"}<=set(body):
             raise ValueError("Invalid active QA parameters.")
         return fn(**body)
+    if kind=="remove-workspace":
+        if set(body)!={"workspace_id"} or not isinstance(body["workspace_id"],str):raise ValueError("Select one workspace.")
+        registry.delete_workspace(body["workspace_id"])
+        return {"removed":True}
     if kind=="integration-gaps":
         from .integration_audit import analyze
         from .topology import workspace_map
@@ -61,4 +65,4 @@ def audit(registry,kind,body):
     ref,items,skipped=tracked(root)
     return {"revision":ref,"topology":detect_topology([p for p,_ in items]),"skipped":skipped,"confidence":"heuristic"}
 
-KINDS=("integration-gaps","jira-verify","pentest","load-test","chaos-test","aibom","supply-chain","migrations","incident-guard","topology","compliance")
+KINDS=("remove-workspace","integration-gaps","jira-verify","pentest","load-test","chaos-test","aibom","supply-chain","migrations","incident-guard","topology","compliance")

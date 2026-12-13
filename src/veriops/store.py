@@ -123,6 +123,13 @@ class StateStore:
             payload,digest=pack(record)
             conn.execute("INSERT INTO workspaces VALUES(?,?,?,?) ON CONFLICT(namespace,id) DO UPDATE SET payload=excluded.payload,digest=excluded.digest",(namespace,record["id"],payload,digest))
             self._event(conn,namespace,"workspace.saved",record["id"],digest)
+    def delete_workspace(self,namespace,ident):
+        with self.transaction() as conn:
+            row=conn.execute("SELECT digest FROM workspaces WHERE namespace=? AND id=?",(namespace,ident)).fetchone()
+            if not row:
+                raise ValueError("Unknown workspace.")
+            conn.execute("DELETE FROM workspaces WHERE namespace=? AND id=?",(namespace,ident))
+            self._event(conn,namespace,"workspace.removed",ident,row[0])
     def workspaces(self,namespace):
         with closing(self.connect()) as conn:
             return [unpack(p,d) for p,d in conn.execute("SELECT payload,digest FROM workspaces WHERE namespace=? ORDER BY id",(namespace,))]
