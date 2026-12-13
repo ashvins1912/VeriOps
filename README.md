@@ -2,6 +2,123 @@
 
 Verification-first software engineering audit and remediation. Real repositories only: no preloaded projects, findings or audit results. Historical demonstrations are retained exclusively as test fixtures and historical engineering evidence.
 
+## Quick start — Docker (recommended)
+
+**Only Docker is required to run the local application.** On macOS or Windows, install and start Docker Desktop; on Linux, use Docker Engine. Git is convenient to obtain the source (or download the repository ZIP). No local Python, Node.js, PostgreSQL, AI key, Git token, or manual frontend build is required to launch the dashboard.
+
+~~~bash
+git clone https://github.com/ashvins1912/VeriOps.git
+cd VeriOps
+docker build -t veriops:local .
+docker run -d --name veriops --init \
+  --cap-drop ALL --security-opt no-new-privileges \
+  -p 127.0.0.1:8000:8080 \
+  --mount source=veriops-data,target=/app/.veriops \
+  veriops:local
+~~~
+
+Open **http://127.0.0.1:8000**. The first build downloads dependencies and Chromium. The image builds the React dashboard and installs Python, PyYAML, pytest, MCP, Git, Node/npm and the bundled Playwright Chromium. The initial workspace is empty; click **Connect Codebase** to connect a real repository and scan it. Private repos need a read-only Git credential at connection time, not at startup. AI and test execution are optional, explicit workflows.
+
+The published container port is 8080, mapped to host loopback port 8000. Inside the container a bounded relay forwards unchanged HTTP traffic to the existing 127.0.0.1:8000 backend, preserving Host/Origin and RBAC validation. Do not use a public host bind, host networking, privileged mode, Docker socket mounts or shared networks with untrusted containers. Docker packaging is not an untrusted-code sandbox. Optional role tokens are recommended on shared machines.
+
+| Everyday operation | Command |
+|---|---|
+| Check startup/health | docker ps |
+| Read logs | docker logs -f veriops |
+| Stop | docker stop veriops |
+| Start existing container | docker start veriops |
+| Restart | docker restart veriops |
+| Run doctor | docker exec veriops veriops doctor |
+| Remove container (keep data) | docker rm -f veriops |
+| Permanently delete data (destructive) | docker volume rm veriops-data |
+
+The named volume retains the SQLite registry, cloned repositories and audit evidence after container removal. Do not mount the same volume into multiple running VeriOps containers. Do not mount a native installation's .veriops directory into Docker: registered paths and database namespaces differ.
+
+If port 8000 is in use, use the same alternate browser port in both the environment and port mapping (for example, -e VERIOPS_LOCAL_PORT=8001 -p 127.0.0.1:8001:8080). Remove the old container first. Port 8080 is reserved for the relay inside the local image. To rebuild a smaller image without Chromium, use docker build --build-arg INSTALL_BROWSER=0 -t veriops:local .; browser QA will then require browser installation.
+
+For Maven/Gradle verification use the native setup below or extend the image with a reviewed compatible JDK/build toolchain. Target project dependencies and Playwright browser versions may differ from the bundled toolchain; install only reviewed dependencies. The image does not automatically install or execute repository tests at connection time.
+
+### Upgrade and back up Docker
+
+Stop the container before backing up. This copies the complete persistent state, including Git history and SQLite; protect the archive because it may contain private source/evidence.
+
+~~~bash
+docker stop veriops
+docker run --rm --entrypoint tar \
+  --mount source=veriops-data,target=/data,readonly \
+  veriops:local -czf - -C /data . > veriops-backup.tar.gz
+git pull --ff-only origin main
+docker build -t veriops:local .
+docker rm veriops
+docker run -d --name veriops --init \
+  --cap-drop ALL --security-opt no-new-privileges \
+  -p 127.0.0.1:8000:8080 \
+  --mount source=veriops-data,target=/app/.veriops \
+  veriops:local
+~~~
+
+Keep the prior image and backup for rollback. To restore, extract the backup using the same image and a new empty named volume (with the application stopped), then run the container using the restored volume instead of veriops-data. Do not overwrite live SQLite files. A previously interrupted Docker audit is marked blocked on startup, not silently resumed.
+
+### Optional configuration
+
+Use a local, ignored .env.veriops file (chmod 600 on Unix) and add --env-file .env.veriops to the docker run command when creating the container. No file is required for the default run. Never commit secrets or bake them into images. Docker environment values can be inspected by authorized Docker administrators; use an appropriate host security model.
+
+| Variable | When needed |
+|---|---|
+| VERIOPS_OPERATOR_TOKEN | Optional local operator API access token (at least 32 ASCII characters) |
+| VERIOPS_VIEWER_TOKEN | Optional distinct read-only token |
+| VERIOPS_ALLOWED_GIT_HOSTS | Exact additional approved Git HTTPS hostnames |
+| VERIOPS_AI_BASE_URL | Optional approved OpenAI-compatible endpoint (HTTPS or in-container HTTP loopback) |
+| VERIOPS_AI_MODEL | Actual configured model identifier |
+| VERIOPS_AI_API_KEY | Provider credential if required |
+| VERIOPS_LOCAL_PORT | Alternate browser port matching the published host port |
+
+After configuring local role tokens, enter the appropriate token in the dashboard's **Local access** section. Supply Git credentials through the connector only, not in the environment file. For a host Ollama instance, prefer native startup on the same host; Docker's loopback is the container itself, and the current AI client does not accept arbitrary non-loopback HTTP hosts. Use an approved HTTPS endpoint accessible from the container for Docker AI integration.
+
+To register an existing local checkout in Docker, optionally add a read-only bind mount when creating the container, then register its container path (not the host path):
+
+~~~bash
+# Add this option to docker run:
+# --mount type=bind,source=/absolute/path/to/repo,target=/repositories/my-repo,readonly
+docker exec veriops git config --global --add safe.directory /repositories/my-repo
+docker exec veriops python -m veriops.projects add my-repo /repositories/my-repo
+~~~
+
+The exact safe.directory exception is only for your approved checkout; never use a wildcard. A read-only mount supports static scans, not Git worktree-based remediation. For trusted verification, connect a full managed clone or use a dedicated writable checkout and reviewed recipe; never mount your entire home directory.
+
+## Native start (without Docker)
+
+Requires Python 3.11+, Git and Node.js 22.12+ (npm). From the repository root:
+
+~~~bash
+python3 scripts/start.py
+~~~
+
+The launcher creates .venv, installs the Python package (including PyYAML and MCP), installs frontend dependencies, builds Vite and starts the loopback backend at http://127.0.0.1:8000. On Windows use py -3 scripts/start.py. On subsequent runs use the same launcher, or activate .venv and use python scripts/start.py --reuse to skip reinstalling/building.
+
+If starting manually, install Python dependencies before running the server:
+
+~~~bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e '.[test,mcp]'
+npm --prefix frontend install
+npm --prefix frontend run build
+python -m veriops.server
+~~~
+
+PowerShell activation: .venv\Scripts\Activate.ps1 (or use the virtual environment's Python executable directly). PYTHONPATH=src does not install dependencies; ModuleNotFoundError: No module named 'yaml' means the backend package was not installed in the active interpreter. Use python -c "import yaml; print(yaml.__version__)" to verify.
+
+## First-use workflow
+
+1. Launch the local dashboard using Docker or the native launcher.
+2. Connect an authorized real Git repository, defaulting to read-only discovery.
+3. Review architecture, findings, PHI and tenant isolation policies. Static leads require review.
+4. If remediation is needed, enable trusted execution for a full-history repository and register a reviewed recipe with exact RED test IDs and a candidate patch; configure AI only if generating proposals.
+5. Run verification, inspect RED and GREEN evidence, and export the SHA-256-bound patch. Review and apply it yourself; no automatic live-tree change or deployment occurs.
+
+See [architecture audit](docs/ARCHITECTURE_AND_GAP_AUDIT.md), [enterprise roadmap](docs/ENTERPRISE_ROADMAP.md) and [QA deployment runbook](docs/QA_RUNBOOK.md) for system boundaries and staging gates.
+
 ## Architecture and readiness
 
 - [Enterprise architecture, BA requirements, threat model and delivery roadmap](docs/ENTERPRISE_ROADMAP.md)
@@ -10,7 +127,7 @@ Verification-first software engineering audit and remediation. Real repositories
 - Enterprise foundation supports tenant-scoped read-only committed-source scanning, durable PostgreSQL jobs, signed GitHub PR ingestion and REST/MCP/IDE/CI clients.
 - The enterprise execution sandbox, fully autonomous remediation orchestration, browser-native OAuth/SSO and live GitHub App publication are release gates, not implemented production features.
 
-## Local development: real checkout
+## Register a native checkout and reviewed recipe
 
 Requires Python 3.11+, Git and Node.js 22.12+.
 
@@ -29,7 +146,23 @@ To enable a reviewed candidate recipe and trusted test execution, register with 
 
 Configure VERIOPS_AI_BASE_URL, VERIOPS_AI_MODEL and VERIOPS_AI_API_KEY if needed for AI proposal generation. Source disclosure is explicit; no real provider is configured by default. Local GitHub publication uses python -m veriops.github_publish --help and requires reviewed evidence and authorized gh credentials.
 
-## Enterprise scan mode
+## Enterprise QA deployment (PostgreSQL — separate from local mode)
+
+For a configured multi-tenant QA environment, use the same Dockerfile's explicit enterprise target and the Compose manifest (database, migration, API and worker). This is not required for local mode.
+
+~~~bash
+export VERIOPS_QA_DB_PASSWORD="$(openssl rand -hex 24)"
+export VERIOPS_QA_DATABASE_URL="postgresql://veriops:$VERIOPS_QA_DB_PASSWORD@db:5432/veriops"
+export VERIOPS_QA_REPOSITORIES="/absolute/path/to/approved-repositories"
+docker compose -f compose.qa.yml up -d --build
+docker compose -f compose.qa.yml ps
+docker compose -f compose.qa.yml exec api python -m veriops.enterprise key-create qa-tenant --role operator
+docker compose -f compose.qa.yml exec api python -m veriops.enterprise project-add qa-tenant my-project /repositories/your-repo
+~~~
+
+Open http://127.0.0.1:8080/enterprise and enter the generated tenant key. Stop via docker compose -f compose.qa.yml down (retains the database volume). The native equivalent follows. For direct image builds use docker build --target enterprise -t veriops:enterprise .; the default Docker target is local, not enterprise.
+
+Public production deployment is deliberately not enabled. Before promoting beyond isolated QA, require reviewed TLS ingress, OIDC/SSO, tenant RLS, managed secrets, quotas, verified untrusted-code isolation, observability, backups and recovery testing, and a security review. See the QA runbook.
 
 Install the enterprise optional dependencies, configure a dedicated PostgreSQL DSN, initialize the schema, generate a tenant key and register an actual Git checkout:
 
@@ -357,3 +490,7 @@ See docs/ARCHITECTURE_AND_GAP_AUDIT.md for prioritized findings and outstanding
 enterprise, accessibility and sandbox gates.
 
 Legacy backup JSON files are retained for rollback and may contain historical material; inspect and securely archive them. Stop old servers before migration. POSIX dead-process recovery uses PID checks; on Windows or PID reuse, stale reservations may need explicit offline recovery. The SQLite reservations coordinate local API instances using the same state namespace, not arbitrary external Git clients or untrusted test processes.
+
+### Docker acceptance verification
+
+The GitHub Actions docker-local job builds the default image, runs scripts/smoke_docker.py against the real container, and builds the separate enterprise target. The smoke test checks clean startup, non-root execution, installed dependencies, Chromium launch, a real committed-source scan, Host/Origin rejection and persistence with RBAC after container recreation. It creates and removes a disposable repository and volume. Run locally with `docker build -t veriops:local . && python3 scripts/smoke_docker.py veriops:local` (Python is needed only on the host for this test driver, not for application startup).

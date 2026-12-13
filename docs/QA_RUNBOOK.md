@@ -4,6 +4,10 @@
 
 The enterprise profile is a **read-only scanning** control plane and worker, not an internet-ready autonomous execution service. QA can use a dedicated local PostgreSQL or Docker Compose. No seeded tenants, credentials, repos or findings. No real provider or GitHub App account is bundled. The CI environment runs a disposable PostgreSQL service and real Git fixtures; external live integrations require a separately authorized staging account.
 
+## Local Docker quick start
+
+For the single-container local dashboard, follow the root [README](../README.md#quick-start--docker-recommended). No PostgreSQL or secrets are required for startup. The default Docker build now selects the local profile. The QA Compose manifest explicitly selects the enterprise build target for migrations, API and worker; do not substitute the local image for these services.
+
 ## QA environment using Docker
 
 Install Docker with Compose, Git and create a directory of authorized real checkouts. Generate a disposable DB password and use it consistently in the DSN. Example shell commands below use generated hex (URL-safe) and no default password.
