@@ -14,7 +14,9 @@ services:
     volumes:
       - qa-db:/var/lib/postgresql/data
   migrate:
-    build: .
+    build:
+      context: .
+      target: enterprise
     command: ["init"]
     environment:
       VERIOPS_DATABASE_URL: ${VERIOPS_QA_DATABASE_URL:?set a QA DSN using host db}
@@ -22,7 +24,9 @@ services:
       db:
         condition: service_healthy
   api:
-    build: .
+    build:
+      context: .
+      target: enterprise
     environment:
       VERIOPS_DATABASE_URL: ${VERIOPS_QA_DATABASE_URL:?set a QA DSN using host db}
       VERIOPS_REPOSITORY_ROOT: /repositories
@@ -42,7 +46,9 @@ services:
     security_opt: ["no-new-privileges:true"]
     cap_drop: ["ALL"]
   worker:
-    build: .
+    build:
+      context: .
+      target: enterprise
     command: ["worker"]
     environment:
       VERIOPS_DATABASE_URL: ${VERIOPS_QA_DATABASE_URL:?set a QA DSN using host db}

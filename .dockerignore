@@ -11,3 +11,13 @@ docs
 *.zip
 .env
 .env.*
+
+**/.env
+**/.env.*
+**/.git
+**/.veriops
+**/.venv
+frontend/test-results
+frontend/playwright-report
+**/*.pem
+**/*.key

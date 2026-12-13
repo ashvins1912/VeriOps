@@ -1,19 +1,48 @@
+# One Dockerfile, two explicit runtime profiles. Default: local dashboard.
 FROM node:22-bookworm-slim AS frontend
 WORKDIR /build
-COPY frontend/package.json ./
-RUN npm install --no-audit --no-fund
+COPY frontend/package*.json ./
+RUN if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
 COPY frontend/ ./
 RUN npm run build
 
-FROM python:3.13-slim-bookworm
-RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/* \
+FROM python:3.13-slim-bookworm AS runtime
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
  && groupadd -g 10001 veriops && useradd -m -u 10001 -g 10001 veriops
 WORKDIR /app
 COPY pyproject.toml ./
 COPY src/ src/
-RUN pip install --no-cache-dir '.[enterprise]'
 COPY --from=frontend /build/dist frontend/dist
+
+# Retains the enterprise QA deployment contract; select --target enterprise.
+FROM runtime AS enterprise
+RUN python -m pip install --no-cache-dir '.[enterprise]'
 USER 10001:10001
 EXPOSE 8080
 ENTRYPOINT ["python","-m","veriops.enterprise"]
 CMD ["serve","--host","0.0.0.0","--port","8080"]
+
+FROM runtime AS local
+COPY --from=frontend /usr/local/bin/node /usr/local/bin/node
+COPY --from=frontend /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+ && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+ && python -m pip install --no-cache-dir '.[test,mcp]' \
+ && install -d -m 0700 -o 10001 -g 10001 /app/.veriops
+# Browser QA is included by default; skip only for a smaller static/CLI image.
+ARG INSTALL_BROWSER=1
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright-browsers
+COPY --from=frontend /build/node_modules frontend/node_modules
+COPY frontend/package.json frontend/package.json
+RUN if [ "$INSTALL_BROWSER" = "1" ]; then \
+      node frontend/node_modules/playwright/cli.js install --with-deps chromium \
+      && chmod -R a+rX /opt/playwright-browsers \
+      && rm -rf /var/lib/apt/lists/*; \
+    elif [ "$INSTALL_BROWSER" != "0" ]; then exit 1; fi
+USER 10001:10001
+# Relay only. The actual HTTP server remains on 127.0.0.1 inside the container.
+EXPOSE 8080
+HEALTHCHECK --interval=15s --timeout=5s --start-period=15s --retries=3 CMD ["python","-m","veriops.container_local","--healthcheck"]
+ENTRYPOINT ["python","-m","veriops.container_local"]
