@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "name": "pci_dss",
+  "rules": [
+    {
+      "id": "PCI_CARD",
+      "kind": "phi_sink",
+      "severity": "BLOCKER",
+      "identifiers": [
+        "card_number",
+        "pan",
+        "cvv",
+        "track_data"
+      ],
+      "sinks": [
+        "print",
+        "log",
+        "info",
+        "error",
+        "write",
+        "save",
+        "insert",
+        "execute"
+      ],
+      "safeguards": [
+        "redact",
+        "mask",
+        "tokenize"
+      ],
+      "principle": "Do not retain sensitive authentication data; use approved payment tokenization."
+    }
+  ]
+}

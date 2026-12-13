@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "name": "gdpr_privacy",
+  "rules": [
+    {
+      "id": "GDPR_LOG",
+      "kind": "phi_sink",
+      "severity": "HIGH",
+      "identifiers": [
+        "email",
+        "phone",
+        "passport_no",
+        "ip_address",
+        "personal_data"
+      ],
+      "sinks": [
+        "print",
+        "log",
+        "info",
+        "error",
+        "track"
+      ],
+      "safeguards": [
+        "mask",
+        "redact",
+        "anonymize"
+      ],
+      "principle": "Minimize personal data in telemetry and logs."
+    }
+  ]
+}

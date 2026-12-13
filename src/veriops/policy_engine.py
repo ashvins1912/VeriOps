@@ -49,8 +49,10 @@ def load_packs(selection=None, directory=None):
             result.append({**rule,"pack":name})
     return result
 
+OPTIONAL_PACKS=("dpdp_india","gdpr_privacy","pci_dss","fintech_integrity","owasp_llm_2026")
+
 def pack_catalog():
-    return [{"name":name,"rule_count":len(load_packs(name))} for name in DEFAULT_PACKS]
+    return [{"name":name,"rule_count":len(load_packs(name))} for name in (*DEFAULT_PACKS,*OPTIONAL_PACKS)]
 
 def eligible(path):
     p=Path(path)

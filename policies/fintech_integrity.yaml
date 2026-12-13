@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "name": "fintech_integrity",
+  "rules": [
+    {
+      "id": "FIN_WEBHOOK",
+      "kind": "tenant_route",
+      "severity": "HIGH",
+      "identifiers": [
+        "verify_signature",
+        "compare_digest",
+        "timingSafeEqual",
+        "idempotency_key"
+      ],
+      "sinks": [],
+      "safeguards": [],
+      "principle": "Review authenticated webhook signature and idempotency guarantees."
+    }
+  ]
+}
