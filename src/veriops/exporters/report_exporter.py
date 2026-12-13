@@ -2,13 +2,13 @@
 import json
 from io import BytesIO
 from collections import Counter
-from .projects import inventory
-from .policy_engine import gate_packs,load_packs
-from .defect_analyzer import defect_audit
-from .migration_guard import migration_audit
-from .aibom import aibom
-from .provenance import manifest
-from .security import redact_data
+from ..projects import inventory
+from ..policy_engine import gate_packs,load_packs
+from ..defect_analyzer import defect_audit
+from ..migration_guard import migration_audit
+from ..aibom import aibom
+from ..provenance import manifest
+from ..security import redact_data
 
 def build_report(root,packs=None):
     packs=gate_packs(packs)
