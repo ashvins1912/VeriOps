@@ -38,6 +38,8 @@ def test_actual_docker_scoped_reproduction(tmp_path):
     assert result["status"]=="verified_scoped",result
     assert hashlib.sha256(result["patch"].encode()).hexdigest()==result["patch_sha256"]
     assert result["candidates"][0]["red_exit"]==17 and result["candidates"][0]["green_exit"]==0
+    assert len(result["ranking"]["ranked"])==2
+    assert result["ranking"]["winner"]["patch_sha256"]==result["patch_sha256"]
     assert git(root,"status","--porcelain")=="" and (root/"src/collect.py").read_text()==SOURCE
 
 def test_crypto_provenance_and_exports(tmp_path,monkeypatch):

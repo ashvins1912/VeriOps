@@ -62,6 +62,10 @@ test('guided onboarding, keyboard palette, actual triage and measured scorecard'
     await page.getByLabel('Audit type').selectOption('aibom');
     await page.getByRole('button',{name:'Run AI bill of materials'}).click();
     await expect(page.getByRole('heading',{name:'AI bill of materials results',level:3,exact:true})).toBeVisible();
+    await page.getByLabel('Audit type').selectOption('benchmark');
+    await page.getByRole('button',{name:'Run Synthetic accuracy benchmark'}).click();
+    await expect(page.getByRole('heading',{name:'Synthetic accuracy benchmark results'})).toBeVisible();
+    await expect(page.getByText('True positives: 9 · False positives: 0 · False negatives: 0 · True negatives: 9')).toBeVisible();
     await page.getByLabel('Audit type').selectOption('defects');
     await page.getByRole('button',{name:'Run Static defect diagnosis'}).click();
     await expect(page.getByRole('heading',{name:'Static defect diagnosis results'})).toBeVisible();

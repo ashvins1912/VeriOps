@@ -20,10 +20,11 @@ from .policy_engine import load_packs,gate_packs
 from .projects import git,revision
 from .tracked import tracked
 from .security import redact_secrets
+from .candidate_ranker import rank_candidates
 
 def candidates(items):
     results=[]
-    for path,source in items:
+    for path,source in sorted(items):
         if not path.startswith("src/") or not re.fullmatch(r"[A-Za-z0-9_./-]+\.py",path) or redact_secrets(source)!=source:continue
         try:tree=ast.parse(source)
         except (SyntaxError,ValueError):continue
@@ -39,13 +40,23 @@ def candidates(items):
         lines=source.splitlines(keepends=True)
         line=lines[default.lineno-1]
         if line[default.col_offset:default.end_col_offset]!="[]":continue
-        # Use a fresh list for omitted arguments; None is accepted as a new default.
-        lines[default.lineno-1]=line[:default.col_offset]+"None"+line[default.end_col_offset:]
-        lines.insert(first.lineno-1,f"    if {name} is None:\n        {name} = []\n")
-        changed="".join(lines)
-        diff=f"diff --git a/{path} b/{path}\n"+"".join(difflib.unified_diff(source.splitlines(keepends=True),changed.splitlines(keepends=True),fromfile="a/"+path,tofile="b/"+path))
-        results.append({"file":path,"function":fn.name,"literal":value,"diff":diff,"before_sha":hashlib.sha256(source.encode()).hexdigest(),"after_sha":hashlib.sha256(changed.encode()).hexdigest()})
-    return results[:3]
+        # Use a unique sentinel, not None: preserve explicit None failure.
+        sentinel="_veriops_missing"
+        if sentinel in {name,fn.name} or fn.name=="object":continue
+        lines[default.lineno-1]=line[:default.col_offset]+sentinel+line[default.end_col_offset:]
+        defect_id=hashlib.sha256((path+"\0"+fn.name+"\0DEF-005").encode()).hexdigest()
+        for style,replacement in (
+            ("branch",f"    if {name} is {sentinel}:\n        {name} = []\n"),
+            ("conditional",f"    {name} = [] if {name} is {sentinel} else {name}\n")):
+            edited=lines.copy()
+            edited.insert(first.lineno-1,replacement)
+            edited.insert(0,f"{sentinel} = object()\n\n")
+            changed="".join(edited)
+            diff=f"diff --git a/{path} b/{path}\n"+"".join(difflib.unified_diff(source.splitlines(keepends=True),changed.splitlines(keepends=True),fromfile="a/"+path,tofile="b/"+path))
+            results.append({"file":path,"function":fn.name,"parameter":name,"literal":value,"defect_id":defect_id,"candidate_id":style,"diff":diff,"before_sha":hashlib.sha256(source.encode()).hexdigest(),"after_sha":hashlib.sha256(changed.encode()).hexdigest()})
+        # One tournament is one defect. Do not compare unrelated fixes.
+        return results
+    return results
 
 def sandbox_test(image,source,candidate):
     """One fixed harness; never accept arbitrary commands or test text."""
@@ -59,11 +70,20 @@ value=%r
 # Characterization: caller-provided list identity and existing data are preserved.
 original=[1234567]
 assert fn(original) is original and original==[1234567,value]
+assert fn(original) is original and original==[1234567,value,value]
+keyword=[]
+assert fn(**{%r:keyword}) is keyword and keyword==[value]
+try:
+    fn(None)
+except AttributeError:
+    pass
+else:
+    raise AssertionError("Explicit None contract changed")
 # Reproduction: separate calls with omitted argument must not share state.
 first=fn()
 second=fn()
 sys.exit(0 if first is not second and first==[value] and second==[value] else 17)
-"""%(candidate["function"],candidate["literal"])
+"""%(candidate["function"],candidate["literal"],candidate["parameter"])
         (root/"harness.py").write_text(harness,encoding="utf-8")
         for path in root.iterdir():path.chmod(0o644)
         name="veriops-heal-"+uuid.uuid4().hex
@@ -92,8 +112,11 @@ def auto_heal(root,confirm_trusted_code=False,packs=None):
     image=os.environ.get("VERIOPS_HEAL_SANDBOX_IMAGE","")
     if not re.fullmatch(r"sha256:[0-9a-f]{64}",image):
         return {"status":"blocked","revision":ref,"reason":"Configure a locally reviewed Docker image ID (sha256 digest); no host execution fallback."}
-    evidence=[];verified=[]
+    evidence=[];verified=[];records=[]
+    rules=load_packs(gate_packs(packs))
     for option in options:
+        record={"revision":ref,"defect_id":option["defect_id"],"candidate_id":option["candidate_id"],"patch_sha256":hashlib.sha256(option["diff"].encode()).hexdigest(),"gates":{}}
+        records.append(record)
         try:
             with worktree(root,ref) as (checkout,temp):
                 source=(checkout/option["file"]).read_bytes()
@@ -101,23 +124,31 @@ def auto_heal(root,confirm_trusted_code=False,packs=None):
                     evidence.append({"file":option["file"],"status":"source_mismatch"});continue
                 if sandbox_test(image,source.decode("utf-8"),option)!=17:
                     evidence.append({"file":option["file"],"status":"red_not_reproduced"});continue
-                static=prepare(checkout,temp,option["diff"],load_packs(gate_packs(packs)),5,250)
+                record["gates"]["exact_red"]=True
+                static=prepare(checkout,temp,option["diff"],rules,5,250)
                 if not static["allowed"]:
                     evidence.append({"file":option["file"],"status":"policy_blocked"});continue
+                record["gates"]["policy"]=True
+                record["gates"]["coverage"]=static.get("coverage_complete") is True
+                record["lines_changed"]=static["blast_radius"]["lines_changed"]
+                record["duplicate_leads"]=len(static["new_duplicate_function_leads"])
                 changed=(checkout/option["file"]).read_bytes()
                 if hashlib.sha256(changed).hexdigest()!=option["after_sha"]:
                     evidence.append({"file":option["file"],"status":"candidate_mismatch"});continue
                 if sandbox_test(image,changed.decode("utf-8"),option)!=0:
                     evidence.append({"file":option["file"],"status":"green_failed"});continue
+                record["gates"].update(green=True,characterization=True)
                 diff=option["diff"]
                 if redact_secrets(diff)!=diff:
                     evidence.append({"file":option["file"],"status":"sensitive_patch_blocked"});continue
                 digest=hashlib.sha256(diff.encode()).hexdigest()
-                evidence.append({"file":option["file"],"status":"verified_scoped","red_exit":17,"green_exit":0,"patch_sha256":digest})
-                verified.append((static["blast_radius"]["lines_changed"],option["file"],diff,digest))
+                record["gates"]["integrity"]=True
+                evidence.append({"file":option["file"],"candidate_id":option["candidate_id"],"status":"verified_scoped","red_exit":17,"green_exit":0,"patch_sha256":digest})
+                verified.append((option["file"],diff,digest))
         except (OSError,ValueError,subprocess.SubprocessError):
             evidence.append({"file":option["file"],"status":"sandbox_or_gate_unavailable"})
-    if not verified:return {"status":"blocked","revision":ref,"candidates":evidence,"reason":"No candidate passed the isolated scoped checks."}
-    _,file,diff,digest=min(verified)
+    ranking=rank_candidates(records)
+    if not ranking["winner"]:return {"status":"blocked","revision":ref,"candidates":evidence,"ranking":ranking,"reason":"No candidate passed the isolated scoped checks."}
+    file,diff,digest=next(v for v in verified if v[2]==ranking["winner"]["patch_sha256"])
     from .provenance import manifest
-    return {"status":"verified_scoped","revision":ref,"file":file,"provenance":manifest(root,ref,packs,diff.encode()),"patch":diff,"patch_sha256":digest,"candidates":evidence,"coverage":"Fixed characterization and reproduction for one simple Python function; not a full application regression or semantic approval. Review manually before applying."}
+    return {"status":"verified_scoped","revision":ref,"file":file,"provenance":manifest(root,ref,packs,diff.encode()),"patch":diff,"patch_sha256":digest,"candidates":evidence,"ranking":ranking,"coverage":"Fixed characterization and reproduction for one simple Python function; not a full application regression or semantic approval. Review manually before applying."}

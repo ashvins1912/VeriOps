@@ -85,6 +85,8 @@ def main():
         if name=="verify-provenance":
             cmd.add_argument("--manifest",required=True)
             cmd.add_argument("--patch")
+    bench=commands.add_parser("benchmark",help="Run labeled synthetic accuracy smoke benchmark")
+    bench.add_argument("--output")
     args = parser.parse_args()
     try:
         from .projects import ProjectRegistry
@@ -101,6 +103,10 @@ def main():
                 text=stream.read(100001)
             if len(text)>100000:raise ValueError("Spec exceeds limit.")
             return text
+        if args.command=="benchmark":
+            from .accuracy_benchmark import benchmark
+            emit(benchmark(),args.output)
+            return 0
         if args.command=="defect-audit":
             from .defect_analyzer import defect_audit
             emit(defect_audit(Path(args.root)),args.output)
