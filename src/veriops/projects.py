@@ -152,7 +152,11 @@ class ProjectRegistry:
                     raise ValueError("Authorize current managed revision before registering a reviewed recipe.")
                 if recipe and ref!=previous["trusted_head_sha"]:
                     raise ValueError("Recipe must target the authorized revision.")
-            records[project_id]={**previous,"id":project_id,"root":str(root),"path":str(root),"recipe":str(recipe) if recipe else None,"trusted":bool(trusted),"trust_execution":bool(trusted),"connected_via":previous.get("connected_via","cli")}
+            binding=None
+            if recipe and previous.get("connected_via")=="web":
+                from .execution_binding import review_recipe
+                _,_,binding=review_recipe(recipe,ref)
+            records[project_id]={**previous,"recipe_binding":binding,"id":project_id,"root":str(root),"path":str(root),"recipe":str(recipe) if recipe else None,"trusted":bool(trusted),"trust_execution":bool(trusted),"connected_via":previous.get("connected_via","cli")}
         return self.public(project_id)
     def get(self,project_id):
         if not isinstance(project_id,str) or not ID.fullmatch(project_id):
@@ -174,7 +178,7 @@ class ProjectRegistry:
     def _public_record(self,project_id,item):
         metadata={k:item[k] for k in ("provider","remote_url","default_branch","clone_mode","last_synced_at","ref_type","checked_out_ref","head_sha","pinned_immutable_ref","trusted_at","trusted_head_sha","starter_recipe","policy_packs","ai_profile") if k in item}
         return {"id":project_id,"name":project_id,
-                "can_heal":item["recipe"] is not None and item["trusted"],"can_execute":item["trusted"],"kind":"repository","connected_via":item.get("connected_via","cli"),"trust_execution":item["trusted"],**metadata}
+                "can_heal":item["recipe"] is not None and item["trusted"] and (item.get("connected_via")!="web" or bool(item.get("recipe_binding"))),"can_execute":item["trusted"],"kind":"repository","connected_via":item.get("connected_via","cli"),"trust_execution":item["trusted"],**metadata}
     def list(self):
         with self.lock:
             records=self._records()

@@ -40,7 +40,7 @@ def pytest_run(root, output, name, paths):
     (output / f"{name}.json").write_text(json.dumps(evidence, indent=2) + "\n")
     return evidence
 
-def heal(root, recipe, output):
+def heal(root, recipe, output, reviewed_binding=None):
     stage("prepare")
     root, recipe, output = map(lambda p: Path(p).resolve(), (root, recipe, output))
     output.mkdir(parents=True, exist_ok=True)
@@ -51,7 +51,11 @@ def heal(root, recipe, output):
     for name in ("verified.patch", "summary.json", "red.json", "green.json", "system-map.before.json", "system-map.json"):
         (output / name).unlink(missing_ok=True)
     try:
-        config = json.loads(recipe.read_text(encoding="utf-8"))
+        if reviewed_binding is not None:
+            from .execution_binding import verify_recipe
+            config,bound_patch=verify_recipe(recipe,reviewed_binding)
+        else:
+            config = json.loads(recipe.read_text(encoding="utf-8"))
         adapter = config.get("adapter", "pytest")
         if adapter not in ADAPTERS:
             raise GateError("unsupported test adapter")
@@ -67,7 +71,7 @@ def heal(root, recipe, output):
             raise GateError("patch must be inside recipe directory")
         if patch.stat().st_size > 2 * 1024 * 1024:
             raise GateError("candidate patch exceeds size limit")
-        patch_bytes = patch.read_bytes()
+        patch_bytes = bound_patch if reviewed_binding is not None else patch.read_bytes()
         configured=config.get("policy_packs")
         policy_rules=load_packs(gate_packs([*(r["pack"] for r in load_packs()),*(configured or [])]))
         summary.update(baseline_ref=ref, adapter=adapter)

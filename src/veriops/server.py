@@ -158,10 +158,18 @@ class AuditStore:
             project=self.registry.get(project_id)
             if mode not in ('scan','heal') or (mode == 'heal' and (not project['recipe'] or not project['trusted'])):
                 raise ValueError('Project is not enabled for this operation.')
+            if mode=='heal' and project.get('connected_via')=='web':
+                from .execution_binding import verify_recipe
+                binding=project.get('recipe_binding')
+                verify_recipe(project['recipe'],binding)
+                if binding['revision']!=project.get('trusted_head_sha') or revision(project['root'])!=binding['revision']:
+                    raise ValueError('Reviewed revision changed.')
             run_id = uuid4().hex
             folder = self.directory / run_id
             folder.mkdir()
             record = {'id': run_id, 'recipe': project_id, 'project_id': project_id, 'mode': mode, 'status': 'running', 'created_at': now(), 'owner_pid':os.getpid()}
+            if mode=='heal' and project.get('connected_via')=='web':
+                record['execution_binding']=project['recipe_binding']
             record['progress']=initial(record['mode'])
             try:
                 self._save(record,operation)
@@ -200,10 +208,13 @@ class AuditStore:
             project={**project,'effective_ai_profile':project.get('ai_profile') or (workspace or {}).get('ai_profile'),'effective_policy_packs':gate_packs([*(project.get('policy_packs') or []),*((workspace or {}).get('policy_packs') or [])])}
             if not configuration(project['effective_ai_profile'])['configured']:
                 raise ValueError('Configure the AI provider locally before generating proposals.')
+            selected_ref=revision(project['root'])
+            if kind!='test' and project.get('connected_via')=='web' and project.get('trusted_head_sha')!=selected_ref:
+                raise ValueError('Reviewed revision changed.')
             run_id = uuid4().hex
             folder = self.directory / run_id
             folder.mkdir()
-            record = {'id':run_id,'project_id':project_id,'mode':'propose_'+kind,'status':'running','created_at':now(),'owner_pid':os.getpid(),'adapter':body['adapter']}
+            record = {'id':run_id,'project_id':project_id,'mode':'propose_'+kind,'status':'running','created_at':now(),'owner_pid':os.getpid(),'adapter':body['adapter'],'baseline_ref':selected_ref}
             record['progress']=initial(record['mode'])
             try:
                 self._save(record)
@@ -260,10 +271,14 @@ class AuditStore:
     def _execute_proposal(self, record, folder, project, body):
         try:
             if body['kind']=='qa-plan':
-                config=read_json(project['recipe'],{}) if project['recipe'] else {}
+                if project.get('connected_via')=='web' and project['recipe']:
+                    from .execution_binding import verify_recipe
+                    config,_=verify_recipe(project['recipe'],project.get('recipe_binding'))
+                else:
+                    config=read_json(project['recipe'],{}) if project['recipe'] else {}
                 if body['adapter']=='playwright' and config.get('adapter')!='playwright':
                     raise ValueError('A reviewed Playwright recipe is required.')
-                plan=create_qa_plan(project['root'],folder/'proposal',body['files'],body['finding'],body['adapter'],body['expected_failures'],config)
+                plan=create_qa_plan(project['root'],folder/'proposal',body['files'],body['finding'],body['adapter'],body['expected_failures'],config,expected_ref=record['baseline_ref'])
                 final={**record,'status':'blocked'}
                 if plan.get('gate_blocked'):
                     final['gate_blocked']=True
@@ -275,7 +290,7 @@ class AuditStore:
                 else:
                     final['error']=plan.get('reason','QA plan blocked.')
             else:
-                create_proposal(project['root'],folder/'proposal',body['kind'],body['files'],body['finding'],body['adapter'],body['expected_failures'])
+                create_proposal(project['root'],folder/'proposal',body['kind'],body['files'],body['finding'],body['adapter'],body['expected_failures'],expected_ref=record['baseline_ref'])
                 final = {**record,'status':'proposed'}
             red = read_json(folder/'proposal/red.json')
             if red:
@@ -298,7 +313,12 @@ class AuditStore:
                 (folder / 'system-map.json').write_text(json.dumps(redact_data(result), indent=2), encoding='utf-8')
                 final = {**record, 'status': 'scanned', 'baseline_ref': result.get('revision')}
                 return
-            result = self.runner(project['root'], project['recipe'], folder)
+            if record.get('execution_binding'):
+                if revision(project['root'])!=record['execution_binding']['revision']:
+                    raise ValueError('Reviewed revision changed before verification.')
+                result=self.runner(project['root'],project['recipe'],folder,reviewed_binding=record['execution_binding'])
+            else:
+                result = self.runner(project['root'], project['recipe'], folder)
             final = {**record, 'status': 'verified' if result.get('status') == 'verified' else 'blocked'}
             for key in ('red', 'green', 'changed_files', 'diff_stat', 'baseline_ref', 'adapter', 'patch_sha256','new_policy_violations'):
                 if key in result:
