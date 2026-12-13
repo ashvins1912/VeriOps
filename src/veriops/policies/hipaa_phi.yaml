@@ -1,0 +1,24 @@
+version: 1
+name: hipaa_phi
+rules:
+  - id: PHI_LOG
+    kind: phi_sink
+    severity: HIGH
+    identifiers: [ssn, dob, patient_id, mrn, diagnosis, aadhaar, puid]
+    sinks: [print, log, info, debug, warning, warn, error, exception, critical, trace]
+    safeguards: [mask, redact, anonymize, deidentify]
+    principle: Redact or omit identifiable health data before logging.
+  - id: PHI_STORAGE
+    kind: phi_sink
+    severity: HIGH
+    identifiers: [ssn, dob, patient_id, mrn, diagnosis, aadhaar, puid]
+    sinks: [write, write_text, writeFile, writeFileSync, setItem, setex]
+    safeguards: [encrypt, seal, redact, mask]
+    principle: Use approved encrypted storage and minimize stored PHI; verify key management.
+  - id: PHI_ERROR
+    kind: phi_sink
+    severity: HIGH
+    identifiers: [ssn, dob, patient_id, mrn, diagnosis, aadhaar, puid]
+    sinks: [HTTPException, Error, ValueError, RuntimeError, sendError, error]
+    safeguards: [mask, redact, anonymize]
+    principle: Return a generic error and keep identifiers out of error messages.

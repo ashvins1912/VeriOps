@@ -1,0 +1,16 @@
+version: 1
+name: change_guardrails
+rules:
+  - id: ARCH_FRONTEND_IMPORT
+    kind: frontend_import
+    severity: BLOCKER
+    principle: Keep server and database implementation modules behind an authenticated API.
+  - id: ARCH_SECRET
+    kind: hardcoded_secret
+    severity: BLOCKER
+    identifiers: [api_key, apiKey, secret, password, access_token, accessToken, private_key, privateKey, client_secret]
+    principle: Resolve credentials from an approved secret manager or server runtime configuration.
+  - id: ARCH_INTERNAL_URL
+    kind: internal_url
+    severity: HIGH
+    principle: Resolve internal service endpoints through trusted runtime configuration, not browser source.
