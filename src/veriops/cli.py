@@ -11,6 +11,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     audit = commands.add_parser("discover", help="inventory Python services and static review leads")
     audit.add_argument("--root", default=".")
+    audit.add_argument("--workspace",help="Registered workspace ID")
     audit.add_argument("--policy-pack",default=None,help="Comma-separated installed policy packs")
     audit.add_argument("--policy-directory",help="Explicit locally trusted directory for custom declarative policy packs")
     audit.add_argument("--output", default="docs/system-map.json")
@@ -34,8 +35,103 @@ def main():
     doctor.add_argument("--root",default=".")
     doctor.add_argument("--json",action="store_true")
     doctor.add_argument("--probe-provider",action="store_true")
+    parser.add_argument("--registry",default=".veriops/projects.json",help="Local project registry namespace")
+    ws=commands.add_parser("workspace")
+    ws.add_argument("action",choices=["list","add","show"])
+    ws.add_argument("--id")
+    ws.add_argument("--projects",nargs="+")
+    ws.add_argument("--topology",default="microservices")
+    ws.add_argument("--policy-pack",help="Comma-separated policy pack names")
+    for name in ("integration-audit","verify-jira","incident-guard","aibom","supply-chain","migration-audit","pentest","load-test","chaos-test"):
+        cmd=commands.add_parser(name)
+        cmd.add_argument("--output")
+        if name in ("pentest","load-test","chaos-test"):
+            cmd.add_argument("--target",required=True)
+            cmd.add_argument("--confirm-authorized",action="store_true")
+            if name=="pentest":cmd.add_argument("--protected",action="store_true")
+            if name=="load-test":
+                cmd.add_argument("--vus",type=int,default=2)
+                cmd.add_argument("--duration-sec",type=int,default=5)
+                cmd.add_argument("--ramp-up-sec",type=int,default=0)
+                cmd.add_argument("--max-p95-ms",type=float,default=1000)
+                cmd.add_argument("--max-error-rate",type=float,default=.05)
+            if name=="chaos-test":
+                cmd.add_argument("--latency-ms",type=int,default=0)
+                cmd.add_argument("--error-rate",type=int,default=0)
+                cmd.add_argument("--fault-status",type=int,default=503)
+                cmd.add_argument("--malformed-json",action="store_true")
+        elif name=="integration-audit":
+            scope=cmd.add_mutually_exclusive_group(required=True)
+            scope.add_argument("--project")
+            scope.add_argument("--workspace")
+        elif name in ("aibom","migration-audit","supply-chain"):
+            cmd.add_argument("--root",default=".")
+            if name=="supply-chain":cmd.add_argument("--base")
+        else:
+            cmd.add_argument("--project",required=True)
+            if name=="verify-jira":
+                scope=cmd.add_mutually_exclusive_group(required=True)
+                scope.add_argument("--issue")
+                scope.add_argument("--spec-file")
+            else:cmd.add_argument("--incident-file",required=True)
     args = parser.parse_args()
     try:
+        from .projects import ProjectRegistry
+        from .security import redact_data
+        def emit(result,output=None):
+            text=json.dumps(redact_data(result),indent=2)+"\n"
+            if output:
+                destination=Path(output)
+                destination.parent.mkdir(parents=True,exist_ok=True)
+                destination.write_text(text,encoding="utf-8")
+            else: print(text,end="")
+        def read_spec(path):
+            with open(path,encoding="utf-8") as stream:
+                text=stream.read(100001)
+            if len(text)>100000:raise ValueError("Spec exceeds limit.")
+            return text
+        if args.command=="workspace":
+            registry=ProjectRegistry(args.registry)
+            if args.action=="add":
+                emit(registry.save_workspace({"id":args.id,"projects":args.projects,"topology":args.topology,"policy_packs":args.policy_pack.split(",") if args.policy_pack else None}))
+            elif args.action=="show":emit(registry.workspace(args.id))
+            else:emit(registry.workspaces())
+            return 0
+        if args.command=="discover" and args.workspace:
+            from .topology import workspace_map
+            registry=ProjectRegistry(args.registry)
+            emit(workspace_map(registry,registry.workspace(args.workspace)),args.output)
+            return 0
+        if args.command in {"aibom","migration-audit","supply-chain"}:
+            if args.command=="aibom":
+                from .aibom import aibom
+                result=aibom(Path(args.root))
+            elif args.command=="migration-audit":
+                from .migration_guard import migration_audit
+                result=migration_audit(Path(args.root))
+            else:
+                from .supply_chain_guard import supply_chain
+                result=supply_chain(Path(args.root),args.base)
+            emit(result,args.output)
+            return 0
+        if args.command in {"integration-audit","verify-jira","incident-guard","pentest","load-test","chaos-test"}:
+            from .universal import audit as run_audit
+            registry=ProjectRegistry(args.registry)
+            name={"integration-audit":"integration-gaps","verify-jira":"jira-verify"}.get(args.command,args.command)
+            if name=="integration-gaps":
+                body={"workspace_id":args.workspace} if args.workspace else {"project_id":args.project}
+            elif name=="jira-verify":
+                body={"project_id":args.project,**({"issue":args.issue} if args.issue else {"spec":read_spec(args.spec_file)})}
+            elif name=="incident-guard":
+                body={"project_id":args.project,"incident":read_spec(args.incident_file)}
+            else:
+                body={"target":args.target,"confirm_authorized_target":args.confirm_authorized}
+                if name=="pentest":body["protected"]=args.protected
+                elif name=="load-test":body.update(vus=args.vus,duration_sec=args.duration_sec,ramp_up_sec=args.ramp_up_sec,max_p95_ms=args.max_p95_ms,max_error_rate=args.max_error_rate)
+                else:body.update(latency_ms=args.latency_ms,error_rate_pct=args.error_rate,fault_status=args.fault_status,malformed_json=args.malformed_json)
+            result=run_audit(registry,name,body)
+            emit(result,args.output)
+            return 1 if name=="load-test" and not result["sla_passed"] else 0
         if args.command=="doctor":
             from .doctor import main as doctor_main
             return doctor_main(["--root",args.root]+(["--json"] if args.json else [])+(["--probe-provider"] if args.probe_provider else []))

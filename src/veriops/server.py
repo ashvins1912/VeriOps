@@ -28,6 +28,8 @@ from .doctor import diagnose
 from .metrics import scorecard
 from .exporters.sarif import export_sarif
 from .finding_context import finding_context
+from .universal import audit as universal_audit,KINDS
+from .ai_providers import provider_catalog,configuration
 
 
 def now():
@@ -321,6 +323,23 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
                 return
             if path == '/api/health':
                 self.send_data(200, {'status': 'ok', 'mode': 'local-projects', 'role': role, 'can_run': access.permits(role, 'run'), 'ai_configured': bool(os.environ.get('VERIOPS_AI_BASE_URL') and os.environ.get('VERIOPS_AI_MODEL')), 'github_cli_available': bool(shutil.which('gh'))})
+            elif path in {'/api/ai/providers','/api/ai/health'}:
+                try:
+                    self.send_data(200,provider_catalog() if path.endswith('providers') else configuration())
+                except ValueError:
+                    self.error(503,'Invalid AI configuration.')
+            elif path == '/api/workspaces':
+                self.send_data(200,store.registry.workspaces())
+            elif path.startswith('/api/workspaces/'):
+                try:
+                    self.send_data(200,store.registry.workspace(path.removeprefix('/api/workspaces/')))
+                except ValueError:
+                    self.error(404,'Unknown workspace.')
+            elif re.fullmatch(r'/api/projects/[A-Za-z0-9][A-Za-z0-9._-]{0,62}/aibom',path):
+                try:
+                    self.send_data(200,universal_audit(store.registry,'aibom',{'project_id':path.split('/')[3]}))
+                except Exception:
+                    self.error(400,'AIBOM unavailable.')
             elif path == '/api/git/providers':
                 try:
                     self.send_data(200,providers())
@@ -428,11 +447,39 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
                 return self.error(404,'Not found.')
             self.git_request('delete',match[1])
 
+        def universal_request(self,kind):
+            if self.headers.get_content_type()!='application/json':
+                return self.error(415,'JSON required.')
+            owner=uuid4().hex;reserved=False
+            try:
+                size=int(self.headers.get('Content-Length','0'))
+                if len(self.headers.get_all('Content-Length',[]))!=1 or self.headers.get('Transfer-Encoding') or not 0<size<=128*1024:
+                    raise ValueError()
+                body=json.loads(self.rfile.read(size))
+                store.state.begin_operation(store.namespace,owner)
+                reserved=True
+                if kind=='workspace':
+                    result=store.registry.save_workspace(body)
+                else:
+                    result=universal_audit(store.registry,kind,body)
+                self.send_data(201 if kind=='workspace' else 200,result)
+            except RuntimeError:
+                self.error(409,'An audit or repository operation is already active.')
+            except Exception:
+                self.error(400,'Audit unavailable. Check selection, authorized target, configured tools and input limits.')
+            finally:
+                if reserved:
+                    store.state.end_operation(store.namespace,owner)
+
         def do_POST(self):
             if not self.allowed():
                 return
             if self.authorized('run') is None:
                 return
+            if self.path=='/api/workspaces':
+                return self.universal_request('workspace')
+            if self.path.startswith('/api/audit/') and self.path.removeprefix('/api/audit/') in KINDS:
+                return self.universal_request(self.path.removeprefix('/api/audit/'))
             if self.path=='/api/projects/connect':
                 return self.git_request('connect')
             match=re.fullmatch(r'/api/projects/([A-Za-z0-9][A-Za-z0-9._-]{0,62})/sync',self.path)

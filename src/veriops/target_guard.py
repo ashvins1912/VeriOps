@@ -42,6 +42,8 @@ def authorize(url,confirm,resolver=None):
     if not addresses or len(addresses)>16:raise ValueError("Invalid target DNS resolution.")
     for a in addresses:
         ip=ipaddress.ip_address(a)
+        if local and ip.is_loopback:
+            continue
         if ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip.is_reserved or getattr(ip,"ipv4_mapped",None) or getattr(ip,"is_site_local",False) or (ip.version==6 and (ip in ipaddress.ip_network("64:ff9b::/96") or ip in ipaddress.ip_network("64:ff9b:1::/48"))):
             raise ValueError("Special-use target address refused.")
         if local and not ip.is_loopback:raise ValueError("Loopback DNS mismatch.")
@@ -49,7 +51,7 @@ def authorize(url,confirm,resolver=None):
             raise ValueError("Only approved private staging addresses are supported.")
         if not local and not (ip.version==4 and any(ip in ipaddress.ip_network(n) for n in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))):
             raise ValueError("Only approved RFC1918 staging addresses are supported.")
-    return Target(u.scheme,host,port,path,addresses[0])
+    return Target(u.scheme,host,port,path,next((a for a in addresses if a=='127.0.0.1'),addresses[0]))
 
 class PinnedHTTP(http.client.HTTPConnection):
     def __init__(self,target):

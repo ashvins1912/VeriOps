@@ -23,9 +23,13 @@ def ci_check(root,base=None,fail_on="BLOCKER,HIGH"):
         base_sha=parents[1] if len(parents)>1 else None
     changed=None if base_sha is None else set(git(root,"diff","--name-only","-z","--diff-filter=ACMR",base_sha,head,"--").decode("utf-8",errors="strict").split("\0"))-{""}
     snapshot=inventory(root,head)
+    from .migration_guard import migration_audit
+    migrations=migration_audit(root,head)
+    snapshot['policy_violations'].extend(migrations['findings'])
+    snapshot['migration_skipped_files']=migrations['skipped']
     if changed is not None:
         for key in ("findings","policy_violations","sensitive_flow_candidates"):
             snapshot[key]=[v for v in snapshot[key] if v.get("file") in changed]
     hits=[v for v in snapshot["policy_violations"] if v["severity"] in levels]
-    incomplete=bool(snapshot.get("skipped_files") or snapshot.get("parse_errors"))
+    incomplete=bool(snapshot.get("skipped_files") or snapshot.get("parse_errors") or snapshot.get("migration_skipped_files"))
     return snapshot,{"revision":head,"base":base_sha,"changed_files":len(changed) if changed is not None else None,"blocking_violations":len(hits),"incomplete":incomplete,"passed":not hits and not incomplete}
