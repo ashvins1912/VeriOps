@@ -64,9 +64,8 @@ def provider_catalog():
     return {"drivers":list(DRIVERS),"compatible_backends":["OpenAI","Ollama /v1","vLLM","llama.cpp server","LM Studio","Groq","Together","OpenRouter"],"native_backends":["Anthropic","Gemini","Azure OpenAI","AWS Bedrock (optional boto3)"],"configuration":configuration()}
 
 def json_proposal(prompt,endpoint,model,key=None,driver=None):
-    profile=_profile.get()
-    if profile:
-        model,driver=profile["model"],profile["driver"]
+    from .model_router import bind_profile
+    endpoint,model,key,driver=bind_profile(_profile.get(),endpoint,model,key,driver or os.environ.get("VERIOPS_AI_PROVIDER","openai_compatible"),resolve_driver)
     if not isinstance(model,str) or not 1<=len(model)<=300 or not re.fullmatch(r"[A-Za-z0-9._:/-]+",model):
         raise ValueError("Configure a valid VERIOPS_AI_MODEL.")
     driver=resolve_driver(driver or os.environ.get("VERIOPS_AI_PROVIDER","openai_compatible"),endpoint,model)

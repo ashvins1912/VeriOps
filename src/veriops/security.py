@@ -20,6 +20,9 @@ def redact_secrets(text):
         value=os.environ.get(key)
         if value and len(value)>=8:
             text=text.replace(value,"[REDACTED]")
+    for key,value in os.environ.items():
+        if key.startswith("VERIOPS_AI_") and key.endswith("_API_KEY") and value and len(value)>=8:
+            text=text.replace(value,"[REDACTED]")
     for pattern in PATTERNS:
         text=pattern.sub("[REDACTED]",text)
     return text
