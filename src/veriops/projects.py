@@ -1,5 +1,7 @@
 """Local registry and bounded, committed-source discovery."""
 import argparse
+import copy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -27,27 +29,8 @@ def inventory(root, ref=None, policy_rules=None, snapshot=None):
     if snapshot is not None:
         sources,skipped=snapshot
     else:
-        sources = []
-        skipped = total = 0
-        for entry in git(root, "ls-tree", "-r", "-l", "-z", ref).split(b"\0"):
-            if not entry:
-                continue
-            meta, raw = entry.split(b"\t", 1)
-            mode, kind, sha, size = meta.decode().split()
-            name = raw.decode("utf-8", errors="replace")
-            path = Path(name)
-            if mode not in {"100644","100755"} or kind != "blob" or path.suffix.lower() not in SOURCE or set(path.parts) & EXCLUDED:
-                continue
-            length = int(size)
-            if length > 262144 or len(sources) >= 1500 or total + length > 20 * 1024 * 1024:
-                skipped += 1
-                continue
-            data = git(root, "cat-file", "blob", sha)
-            if b"\0" in data:
-                skipped += 1
-                continue
-            total += length
-            sources.append((name, data.decode("utf-8", errors="replace")))
+        from .blob_reader import read_sources
+        sources,skipped=read_sources(root,ref,lambda name:Path(name).suffix.lower() in SOURCE,EXCLUDED)
     out = scan(root, [(p,s) for p,s in sources if Path(p).suffix.lower()==".py"])
     languages = {}
     for path, source in sources:
@@ -273,13 +256,15 @@ class ProjectRegistry:
         ref=revision(item["root"])
         from .policy_engine import load_packs,gate_packs
         packs=gate_packs(item.get("policy_packs"))
-        key=(project_id,str(item["root"]),ref,tuple(packs))
+        rules=load_packs(packs)
+        policy_digest=hashlib.sha256(json.dumps(rules,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+        key=(project_id,str(item["root"]),ref,tuple(packs),policy_digest,"inventory-v2")
         with self.lock:
             if key not in self.cache:
-                result=inventory(item["root"],ref,policy_rules=load_packs(packs))
+                result=inventory(item["root"],ref,policy_rules=rules)
                 self.cache={k:v for k,v in self.cache.items() if k[0]!=project_id}
                 self.cache[key]=result
-            return self.cache[key]
+            return copy.deepcopy(self.cache[key])
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
