@@ -107,11 +107,13 @@ def public_run(row):
     return {k:v for k,v in row.items() if k not in {"tenant_id","request_key","fingerprint","lease","lease_until"}}
 
 class Store:
-    def __init__(self, dsn, repository_root=None, tenant_dsn=None):
+    def __init__(self, dsn, repository_root=None, tenant_dsn=None, oidc=None):
         if not dsn:
             raise ValueError("VERIOPS_DATABASE_URL is required.")
         self.dsn=dsn
         self.tenant_dsn=tenant_dsn
+        from .oidc_auth import configured_verifier
+        self.oidc=oidc if oidc is not None else configured_verifier()
         self.repository_root=Path(repository_root).resolve() if repository_root else None
 
     def connect(self):
@@ -174,10 +176,21 @@ class Store:
             return bool(row)
 
     def authenticate(self,authorization):
-        if not authorization or not authorization.startswith("Bearer ") or not 32<=len(authorization[7:])<=256:
+        if not isinstance(authorization,str) or not authorization.startswith("Bearer "):
             return None
-        with self.connect() as conn:
-            return conn.execute("SELECT tenant_id,role FROM api_keys WHERE digest=%s",(digest(authorization[7:]),)).fetchone()
+        token=authorization[7:]
+        if not 32<=len(token)<=8192 or not token.isascii():return None
+        if len(token)<=256:
+            with self.connect() as conn:
+                existing=conn.execute("SELECT tenant_id,role FROM api_keys WHERE digest=%s",(digest(token),)).fetchone()
+            if existing:return existing
+        if self.oidc is not None and token.count(".")==2:
+            mapped=self.oidc.verify(token)
+            if mapped is not None:
+                with self.connect() as conn:
+                    if conn.execute("SELECT 1 FROM tenants WHERE id=%s",(mapped["tenant_id"],)).fetchone():
+                        return mapped
+        return None
 
     def checked_root(self,root):
         root=Path(root).resolve(strict=True)
