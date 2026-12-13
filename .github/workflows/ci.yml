@@ -1,0 +1,47 @@
+name: VeriOps CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ['3.11', '3.12', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install -e '.[test]'
+      - run: python -m pytest -q
+      - run: veriops discover --output .veriops/ci/system-map.json
+      - run: veriops heal --recipe recipes/demo.json --output .veriops/ci/replay
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: veriops-evidence-${{ matrix.python }}
+          path: .veriops/ci/
+          include-hidden-files: true
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: npm install --no-audit --no-fund
+        working-directory: frontend
+      - run: npm run build
+        working-directory: frontend
+      - run: python -m pip install -e '.[test]'
+      - run: python scripts/smoke_dashboard.py

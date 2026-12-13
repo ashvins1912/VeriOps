@@ -4,3 +4,5 @@ __pycache__/
 .venv/
 .veriops/
 *.db
+frontend/node_modules/
+frontend/dist/

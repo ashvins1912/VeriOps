@@ -1,0 +1,83 @@
+import React, {useEffect, useState} from 'react';
+import {api, download} from './api.js';
+
+const formatDate = value => value ? new Date(value).toLocaleString() : '—';
+const count = (map, key) => map?.[key]?.length ?? '—';
+const pretty = value => JSON.stringify(value, null, 2);
+const tabs = [['overview','Overview'],['findings','Findings'],['map','System map'],['runs','Audit history'],['evidence','Evidence']];
+const rules = {
+  LOG_SENSITIVE: ['Sensitive logging','Sensitive-named input reaches a log sink.','Omit raw principal and payload from logs.'],
+  TENANT_SCOPE: ['Tenant isolation','Order reads lack a tenant predicate.','Bind the trusted principal’s tenant to the lookup.'],
+  IDEMPOTENCY: ['Duplicate delivery','State mutation lacks a recognized event claim.','Claim the tenant-scoped event in the stock transaction.']
+};
+function Status({value}) { return <span className={'status ' + (value || 'idle')}><i/>{value || 'not run'}</span>; }
+function Stat({label,value,detail}) {return <article className="stat"><span>{label}</span><strong>{value}</strong><small>{detail}</small></article>;}
+function Empty({children}) {return <div className="empty">{children}</div>;}
+function Table({headers,rows}) {return rows?.length ? <div className="table-wrap"><table><thead><tr>{headers.map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>{rows.map((row,i)=><tr key={i}>{row.map((cell,j)=><td key={j}>{cell}</td>)}</tr>)}</tbody></table></div> : <Empty>No entries available.</Empty>;}
+function Gate({name,stage,success}) {
+  return <section className="gate"><div className="section-head"><h3>{name}</h3><Status value={stage ? (success ? 'passed' : 'blocked') : 'pending'}/></div>
+  <div className="gate-number">{stage?.tests ?? '—'} <small>tests</small></div>
+  <p>Exit code: <code>{stage?.exit_code ?? '—'}</code> · Failures: {stage?.failures?.length ?? '—'}</p>
+  {stage?.failures?.length > 0 && <ul className="test-list">{stage.failures.map(f=><li key={f}>{f.split('::').at(-1)}</li>)}</ul>}</section>;
+}
+export default function App(){
+  const [tab,setTab] = useState('overview');
+  const [map,setMap] = useState(null);
+  const [runs,setRuns] = useState([]);
+  const [selected,setSelected] = useState(null);
+  const [detail,setDetail] = useState(null);
+  const [error,setError] = useState('');
+  const [online,setOnline] = useState(false);
+  const [starting,setStarting] = useState(false);
+  const [query,setQuery] = useState('');
+  const [phase,setPhase] = useState('before');
+  const running = runs.some(r=>r.status==='running') || starting;
+  useEffect(()=>{
+    let stopped=false; let timer;
+    async function tick(){
+      try{
+        const [health,history,inventory]=await Promise.all([api('/health'),api('/runs'),api('/system-map')]);
+        const id = selected || history[0]?.id;
+        const run = id ? await api('/runs/'+id) : null;
+        if(!stopped){setOnline(health.status==='ok');setRuns(history);setMap(inventory);setDetail(run);setError('');}
+      } catch(e){if(!stopped){setOnline(false);setError(e.message);}}
+      finally{if(!stopped)timer=setTimeout(tick,1800);}
+    }
+    tick();return ()=>{stopped=true;clearTimeout(timer);};
+  },[selected]);
+  async function start(){
+    setStarting(true);setError('');
+    try{
+      const run=await api('/runs',{method:'POST',body:JSON.stringify({recipe:'demo'})});
+      setRuns(old=>[run,...old.filter(r=>r.id!==run.id)]);setSelected(run.id);setDetail(run);setTab('overview');
+    }catch(e){setError(e.message);}finally{setStarting(false);}
+  }
+  const inventory=phase==='before' ? (detail?.before || map) : (detail?.after || map);
+  const findings=(inventory?.findings || []).filter(f=>[f.rule,f.file,f.summary].join(' ').toLowerCase().includes(query.toLowerCase()));
+  const active=detail?.status==='running';
+  return <div className="shell">
+    <aside className="sidebar">
+      <div className="brand"><div className="mark">V</div><div>VeriOps<small>VERIFICATION CONSOLE</small></div></div>
+      <div className="workspace"><span>WORKSPACE</span><strong>Local demo</strong><small>Trusted Python services</small></div>
+      <nav aria-label="Main navigation">{tabs.map(([id,name],i)=><button className={tab===id?'nav active':'nav'} key={id} onClick={()=>setTab(id)}><span className="nav-index">0{i+1}</span>{name}</button>)}</nav>
+      <div className="side-bottom"><span className="local-dot"/> Local-only mode<p>No deployment or automatic source changes.</p></div>
+    </aside>
+    <main>
+      <header className="top"><div><div className="eyebrow">WORKSPACE / VERIOPS</div><h1>{tabs.find(x=>x[0]===tab)[1]}</h1></div><div className="actions"><Status value={online?'online':'offline'}/><button className="primary" onClick={start} disabled={!online||running}>{running?'Audit running…':'Run demo audit'}</button></div></header>
+      {error && <div className="alert" role="alert">{error}</div>}
+      <div className="subline">Discover. Reproduce. Remediate. Verify. <span>Only verified patches are exportable.</span></div>
+      {tab==='overview' && <>
+        <section className="hero"><div><div className="eyebrow">VERIFICATION-FIRST ENGINE</div><h2>Prove the failure.<br/>Then prove the fix.</h2><p>Replay the trusted demo against its historical vulnerable commit, test a source-only patch in an isolated Git worktree, and review the evidence.</p></div><div className="hero-result"><small>SELECTED RUN</small><Status value={detail?.status}/><strong>{detail?.id?.slice(0,8) || 'No run yet'}</strong><small>{formatDate(detail?.created_at)}</small></div></section>
+        <div className="stats"><Stat label="Service files" value={count(map,'services')} detail="Python source inventory"/><Stat label="API routes" value={count(map,'routes')} detail="Declared endpoints"/><Stat label="RED findings" value={count(detail?.before,'findings')} detail="Pre-fix review leads"/><Stat label="GREEN tests" value={detail?.green?.tests ?? '—'} detail="Historical regression suite"/></div>
+        <section className="panel"><div className="section-head"><h2>Audit pipeline</h2><span className="muted">Evidence-based stages</span></div><div className="pipeline">{[['Discovery',detail?.before?'complete':active?'running':'pending'],['RED gate',detail?.red?.exit_code===1?'evidence recorded':'pending'],['Candidate patch',detail?.after?'scanned':'pending'],['GREEN gate',detail?.green?.exit_code===0?'passed':'pending'],['Report',detail?.status==='verified'?'verified':detail?.status==='blocked'?'blocked':'pending']].map(([name,status],i)=><div key={name}><span className="stage-index">{i+1}</span><strong>{name}</strong><Status value={status}/></div>)}</div></section>
+        <div className="two"><Gate name="RED · Reproduction" stage={detail?.red} success={detail?.red?.exit_code===1 && detail?.status==='verified'}/><Gate name="GREEN · Regression" stage={detail?.green} success={detail?.green?.exit_code===0 && detail?.status==='verified'}/></div>
+        {detail?.error && <div className="alert">{detail.error}</div>}
+      </>}
+      {tab==='findings' && <section className="panel"><div className="section-head"><h2>Static review leads</h2><div className="actions"><select aria-label="Audit phase" value={phase} onChange={e=>setPhase(e.target.value)}><option value="before">Before patch</option><option value="after">After patch</option></select><input aria-label="Search findings" placeholder="Search findings…" value={query} onChange={e=>setQuery(e.target.value)}/></div></div><p className="muted">{detail?.[phase] ? 'Selected run snapshot' : 'Current checkout — run an audit for historical evidence'}. Findings are review leads, not a comprehensive security verdict.</p>{findings.length?findings.map((f,i)=><article className="finding" key={i}><div className="section-head"><h3>{rules[f.rule]?.[0]||f.rule}</h3><span className="tag">Review required</span></div><p>{f.summary}</p><code>{f.file}:{f.line}</code><p className="muted">{rules[f.rule]?.[2]}</p></article>):<Empty>No matching review leads.</Empty>}</section>}
+      {tab==='map' && <><div className="section-head"><h2>Current source inventory</h2><button disabled={!map} onClick={()=>download('system-map.json',pretty(map))}>Export JSON</button></div><section className="panel"><h3>Service entry points</h3><Table headers={['Source file','Entry points']} rows={map?.services?.map(s=>[<code>{s.file}</code>,s.entry_points.join(', ')||'—'])}/><h3>API routes</h3><Table headers={['Method','Path','Handler']} rows={map?.routes?.map(r=>[<span className="tag">{r.method}</span>,<code>{r.path}</code>,r.handler])}/><h3>Queue consumers</h3><Table headers={['Topic','Handler','Source']} rows={map?.consumers?.map(r=>[r.topic,r.handler,r.file])}/><h3>Database models</h3><Table headers={['Table','Source']} rows={map?.database_models?.map(r=>[r.table,r.file])}/><h3>Sensitive flow candidates</h3><Table headers={['Ingress fields','Sink','Source']} rows={map?.sensitive_flow_candidates?.map(r=>[r.ingress_names.join(', '),r.sink,r.file+':'+r.line])}/><h3>Parse errors</h3><Table headers={['Source','Error']} rows={map?.parse_errors?.map(r=>[r.file,r.error])}/></section></>}
+      {tab==='runs' && <section className="panel"><div className="section-head"><h2>Audit runs</h2><span className="muted">{runs.length} recorded</span></div><Table headers={['Run ID','Created','Status','Action']} rows={runs.map(r=>[<code>{r.id.slice(0,8)}</code>,formatDate(r.created_at),<Status value={r.status}/>,<button onClick={()=>{setSelected(r.id);setDetail(r);setTab('evidence');}}>Inspect</button>])}/></section>}
+      {tab==='evidence' && <>{!detail?<Empty>Start an audit or select a run from Audit history.</Empty>:<><section className="panel"><div className="section-head"><h2>Run {detail.id.slice(0,8)}</h2><Status value={detail.status}/></div><p className="muted">Baseline: <code>{detail.baseline_ref||'Pending'}</code></p><div className="actions"><button onClick={()=>download('run-'+detail.id+'.json',pretty(detail))}>Export evidence JSON</button><button disabled={!detail.patch||detail.status!=='verified'} onClick={()=>download('verified.patch',detail.patch,'text/plain')}>Download verified patch</button></div>{detail.error&&<p className="alert">{detail.error}</p>}</section><div className="two"><Gate name="RED evidence" stage={detail.red} success={detail.red?.exit_code===1&&detail.status==='verified'}/><Gate name="GREEN evidence" stage={detail.green} success={detail.green?.exit_code===0&&detail.status==='verified'}/></div><section className="panel"><h2>Verified source diff</h2>{detail.patch?<pre className="diff">{detail.patch}</pre>:<Empty>A patch is available only after successful verification.</Empty>}</section></>}</>}
+      <footer>VeriOps · Local demo · Human-reviewed remediation recipes · No automatic deployment</footer>
+    </main>
+  </div>;
+}
