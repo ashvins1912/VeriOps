@@ -88,8 +88,10 @@ def scan(root, sources=None):
                     out["database_models"].append({"file": rel, "line": node.lineno, "table": table})
     return out
 
-def write_map(root, output):
+def write_map(root, output, policy_rules=None):
+    from .policy_engine import inspect_checkout
     result = scan(root)
+    result.update(inspect_checkout(root,policy_rules))
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")

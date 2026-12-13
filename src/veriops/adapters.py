@@ -6,8 +6,8 @@ import shutil
 import subprocess
 import xml.etree.ElementTree as ET
 
-ADAPTERS = {"pytest","node","maven","gradle"}
-EXT = {"pytest":{".py"},"node":{".js",".mjs",".cjs",".ts",".tsx",".jsx"},"maven":{".java",".kt"},"gradle":{".java",".kt"}}
+ADAPTERS = {"pytest","node","maven","gradle","playwright"}
+EXT = {"pytest":{".py"},"node":{".js",".mjs",".cjs",".ts",".tsx",".jsx"},"maven":{".java",".kt"},"gradle":{".java",".kt"},"playwright":{".py",".js",".mjs",".cjs",".ts",".tsx",".jsx",".html",".css",".java",".kt"}}
 
 def source_allowed(path, adapter):
     if not isinstance(path,str) or "\\" in path or path.startswith("/") or any(c in path for c in ("\n","\t","\r")):
@@ -15,7 +15,7 @@ def source_allowed(path, adapter):
     parts=path.split("/")
     if any(p in {"",".",".."} for p in parts) or "src" not in parts:
         return False
-    if any(p.lower() in {"test","tests","__tests__","testfixtures","fixtures","node_modules",".git","resources"} for p in parts):
+    if any(p.lower() in {"test","tests","__tests__","testfixtures","fixtures","node_modules",".git","resources",".github","policies","e2e","integration"} for p in parts):
         return False
     p=PurePosixPath(path)
     name=p.name.lower()
@@ -39,7 +39,10 @@ def parse_reports(paths, exit_code):
         return sorted(name for name,c in zip(names,cases) if c.find(tag) is not None)
     return {"exit_code":exit_code,"tests":len(cases),"test_ids":sorted(names),"failures":marked("failure"),"errors":marked("error"),"skipped":marked("skipped")}
 
-def native_run(root, output, name, adapter):
+def native_run(root, output, name, adapter, config=None):
+    if adapter=="playwright":
+        from .playwright_adapter import playwright_run
+        return playwright_run(root,output,name,config or {})
     root,output=Path(root).resolve(),Path(output).resolve()
     output.mkdir(parents=True,exist_ok=True)
     if adapter=="node":

@@ -20,7 +20,7 @@ def git(root, *args):
 def revision(root):
     return git(root, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
 
-def inventory(root, ref=None):
+def inventory(root, ref=None, policy_rules=None):
     ref = ref or revision(root)
     sources = []
     skipped = total = 0
@@ -84,6 +84,9 @@ def inventory(root, ref=None):
             out["services"].append({"file":path,"entry_points":sorted(set(handlers))})
         for m in re.finditer(r'\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z_][\w.]*)',source,re.I):
             out["database_models"].append({"file":path,"line":source.count("\n",0,m.start())+1,"table":m[1]})
+    from .policy_engine import evaluate,load_packs
+    out["policy_violations"]=evaluate(sources,policy_rules if policy_rules is not None else load_packs())
+    out["policy_skipped_files"]=skipped
     out.update(revision=ref,languages=languages,scanned_files=len(sources),skipped_files=skipped,
                coverage="Committed tracked sources; Python AST and Java/JS/TS/SQL heuristics. Review leads are not confirmed vulnerabilities.")
     return out
