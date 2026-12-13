@@ -26,7 +26,10 @@ def analyze_sources(items):
         if path.endswith(".py"):
             try:tree=ast.parse(source)
             except (SyntaxError,ValueError,RecursionError):continue
+            async_names={n.name for n in tree.body if isinstance(n,ast.AsyncFunctionDef)}
             for node in ast.walk(tree):
+                if isinstance(node,ast.Expr) and isinstance(node.value,ast.Call) and isinstance(node.value.func,ast.Name) and node.value.func.id in async_names:
+                    add(path,node.lineno,"DEF-001","Discarded result of a same-module async function call; review missing await or task scheduling.")
                 if isinstance(node,ast.ExceptHandler) and len(node.body)==1 and isinstance(node.body[0],ast.Pass):
                     add(path,node.lineno,"DEF-001","Review swallowed exception and expected failure handling.")
                 if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef)):
@@ -39,6 +42,11 @@ def analyze_sources(items):
                             add(path,call.lineno,"DEF-004","Review per-iteration database I/O and batching.")
                 if isinstance(node,ast.Expr) and isinstance(node.value,ast.Call) and isinstance(node.value.func,ast.Name) and node.value.func.id=="open":
                     add(path,node.lineno,"DEF-003","Discarded file handle; use a context manager.")
+                if isinstance(node,ast.AsyncFunctionDef):
+                    awaits=any(isinstance(n,ast.Await) for n in ast.walk(node))
+                    globals_={name for n in ast.walk(node) if isinstance(n,ast.Global) for name in n.names}
+                    if awaits and globals_ and any(isinstance(n,(ast.Assign,ast.AugAssign)) and any(isinstance(t,ast.Name) and t.id in globals_ for t in (n.targets if isinstance(n,ast.Assign) else [n.target])) for n in ast.walk(node)):
+                        add(path,node.lineno,"DEF-005","Async function mutates global state and suspends; review synchronization and reentrancy.")
                 if isinstance(node,ast.Attribute) and isinstance(node.value,ast.Constant) and node.value.value is None:
                     add(path,node.lineno,"DEF-002","Attribute access on a literal None.")
         elif path.endswith((".js",".ts",".jsx",".tsx",".java")):

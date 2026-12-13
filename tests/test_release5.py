@@ -87,3 +87,9 @@ def test_export_api_and_autonomous_authorization(tmp_path):
                 request("/api/projects/actual/auto-heal","o"*40,{"confirm_trusted_code":True})
             assert err.value.code==400
         finally:server.shutdown();worker.join(timeout=5)
+
+def test_structural_async_defect_leads():
+    from veriops.defect_analyzer import analyze_sources
+    source="async def fetch():\n    return 1\nasync def caller():\n    fetch()\n    global count\n    count += 1\n    await fetch()\n"
+    rules={x["rule_id"] for x in analyze_sources([("src/async_service.py",source)])}
+    assert {"DEF-001","DEF-005"}<=rules

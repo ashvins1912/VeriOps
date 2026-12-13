@@ -392,7 +392,11 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
                     from .exporters.report_exporter import build_report,render
                     fmt=parse_qs(parsed.query).get('format',['json'])[0]
                     project=store.registry.get(path.split('/')[3])
-                    data,content_type=render(build_report(project['root'],project.get('policy_packs')),fmt)
+                    public=store.registry.public(path.split('/')[3])
+                    public['current_revision']=revision(project['root'])
+                    measured=scorecard([public],store.list(public['id']),store.detail)
+                    metrics={k:measured[k] for k in ('workspace_score','verified_fixes','gate_blocked_candidates','mttvf_seconds','regression_prevention_rate','duration_samples')}
+                    data,content_type=render(build_report(project['root'],project.get('policy_packs'),metrics),fmt)
                     self.send_data(200,data,content_type)
                 except Exception:
                     self.error(400,'Report unavailable; check format and current revision.')
