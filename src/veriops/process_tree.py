@@ -53,6 +53,17 @@ def spawn_process(args,**kwargs):
         terminate_process_tree(proc)
         raise
 
+def group_has_live_processes(pgid):
+    """Check POSIX group state when a kernel rejects a signal to exited members."""
+    result=subprocess.run(["ps","-axo","pgid=,stat="],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,timeout=5)
+    if result.returncode:
+        raise RuntimeError("Could not verify process-group cleanup.")
+    for line in result.stdout.splitlines():
+        fields=line.split()
+        if len(fields)>=2 and fields[0]==str(pgid) and not fields[1].startswith("Z"):
+            return True
+    return False
+
 def terminate_process_tree(proc,timeout=2):
     if proc is None:
         return
@@ -97,4 +108,7 @@ def terminate_process_tree(proc,timeout=2):
             os.killpg(proc.pid,signal.SIGKILL)
         except ProcessLookupError:
             pass
+        except PermissionError:
+            if group_has_live_processes(proc.pid):
+                raise
         proc.wait(timeout=10)

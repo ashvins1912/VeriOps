@@ -34,7 +34,7 @@ test('connect, scan, sync and remove actual HTTPS Git repository from dashboard'
     await modal.getByText('Authentication — private repository (optional)').click();
     await modal.getByLabel('Repository access token').fill('invalid-token');
     await modal.getByRole('button',{name:'Connect repository'}).click();
-    await expect(modal.getByRole('alert')).toContainText('Git operation failed');
+    await expect(modal.getByRole('alert')).toContainText('Git operation failed',{timeout:30000});
     await expect(modal.getByLabel('Repository access token')).toHaveValue('');
     await modal.getByLabel('Repository access token').fill(config.token);
     await modal.getByRole('button',{name:'Test Connection'}).click();

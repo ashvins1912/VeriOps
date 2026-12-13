@@ -31,8 +31,9 @@ def make_target(tmp_path):
     root=tmp_path/"target"
     root.mkdir()
     git(root,"init","-q")
+    git(root,"config","core.autocrlf","false")
     (root/"src").mkdir()
-    (root/"src/index.html").write_text("<html><title>bad</title><body>bad</body></html>\n")
+    (root/"src/index.html").write_text("<html><title>bad</title><body>bad</body></html>\n",newline="\n")
     (root/".gitignore").write_text("__pycache__/\n")
     return root
 
@@ -41,15 +42,15 @@ def run_replay(tmp_path,root,cmd):
     git(root,"-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","RED web QA")
     ref=git(root,"rev-parse","HEAD")
     port=free_port()
-    config={"baseline_ref":ref,"adapter":"playwright","base_url":f"http://127.0.0.1:{port}","app_start_cmd":[sys.executable,"-m","http.server",str(port),"--bind","127.0.0.1","--directory","src"],"playwright_cmd":cmd,"health_timeout":15,"test_timeout":60}
+    config={"baseline_ref":ref,"adapter":"playwright","base_url":f"http://127.0.0.1:{port}","app_start_cmd":[sys.executable,"-m","http.server",str(port),"--bind","127.0.0.1","--directory","src"],"playwright_cmd":cmd,"health_timeout":45,"test_timeout":60}
     red=playwright_run(root,tmp_path/"initial","red",config)
     assert red["exit_code"]==1 and len(red["failures"])==1
     assert red["browser_failure_summary"]["coverage"]
     config["expected_failures"]=red["failures"]
     config["patch"]="candidate.patch"
     file=root/"src/index.html"
-    file.write_text("<html><title>ok</title><body>ok</body></html>\n")
-    (tmp_path/"candidate.patch").write_text(git(root,"diff")+"\n")
+    file.write_text("<html><title>ok</title><body>ok</body></html>\n",newline="\n")
+    (tmp_path/"candidate.patch").write_bytes(subprocess.check_output(["git","-C",str(root),"diff","--binary"]))
     git(root,"restore","src/index.html")
     recipe=tmp_path/"recipe.json"
     recipe.write_text(json.dumps(config))

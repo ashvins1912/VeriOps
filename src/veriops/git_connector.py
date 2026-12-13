@@ -366,7 +366,9 @@ def checkout_ref(remote,target,kind,value,mode,token,username):
     if kind=="branch" and value is None:
         info=test_remote_connection(remote.url,remote.provider,token,username)
         value=info["default_branch"]
-        if not info["reachable"] or not value:
+        if not info["reachable"]:
+            raise GitFailure("Git operation failed. Check repository access, branch, token scope and connectivity.")
+        if not value:
             raise GitFailure("Remote default branch unavailable.")
     git_call(["init","--quiet","--template=",str(target)])
     git_call(["remote","add","origin",remote.url],cwd=target)
