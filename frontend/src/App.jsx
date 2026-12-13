@@ -39,6 +39,9 @@ export default function App(){
   const [map,setMap] = useState(null);
   const [projects,setProjects] = useState([]);
   const [connector,setConnector]=useState(null);
+  const [trustNote,setTrustNote]=useState('');
+  const [trustConfirm,setTrustConfirm]=useState(false);
+  const [starter,setStarter]=useState(null);
   const [removeProject,setRemoveProject]=useState(null);
   const [deleteCheckout,setDeleteCheckout]=useState(false);
   const [repositoryBusy,setRepositoryBusy]=useState(false);
@@ -104,7 +107,17 @@ export default function App(){
   function chooseProject(id){
     setProjectId(id);setSelected(null);setDetail(null);setRuns([]);setMap(null);setPhase('before');setConsent(false);setFiles('');setFinding('');setExpected('');setCandidate('');setGuardResult(null);setTriage(null);
   }
+  async function executionStep(operation){
+    setRepositoryBusy(true);setError('');
+    try{
+      const result=await api('/projects/'+encodeURIComponent(projectId)+'/'+operation,{method:'POST',body:JSON.stringify(operation==='authorize-execution'?{confirm_trusted_code:trustConfirm,operator_note:trustNote}:{})});
+      setProjects(old=>old.map(p=>p.id===result.project.id?result.project:p));
+      setTrustConfirm(false);setTrustNote('');
+      if(result.recipe)setStarter(result);
+    }catch(e){setError(e.message)}finally{setRepositoryBusy(false)}
+  }
   function connected(result){
+    setStarter(null);setTrustConfirm(false);setTrustNote('');
     const p=result.project;
     setProjects(old=>[...old.filter(x=>x.id!==p.id),p]);
     setProjectId(p.id);setSelected(result.run?.id||null);setDetail(result.run||null);setRuns(result.run?[result.run]:[]);setMap(null);setConnector(null);setTab('overview');setAuthVersion(v=>v+1);
@@ -155,6 +168,7 @@ export default function App(){
       <div className="sr-only" role="status" aria-live="polite">{detail?.status?'Audit '+detail.status:''}</div>
       {palette&&<CommandPalette actions={actions} onClose={()=>setPalette(false)}/>}
       {triage&&<Triage finding={triage} revision={inventory?.revision} canPlan={!!projectId} onPreview={canRun&&inventory?.revision===map?.revision?()=>api('/finding-context?'+new URLSearchParams({project:projectId,revision:inventory.revision,file:triage.file,line:String(triage.line),rule:triage.rule_id||triage.rule})):null} onClose={()=>setTriage(null)} onPlan={f=>{setFiles(f.file);setFinding(f.remediation_principle||f.summary);setExpected('');setKind('qa-plan');setConsent(false);setTriage(null);setTab('proposals')}}/>}
+      {project?.connected_via==='web'&&project.clone_mode==='full'&&tab==='overview'&&<section className="panel"><h2>Next step: reviewed remediation</h2><p>Revision: <code>{project.head_sha||'Legacy checkout'}</code>. Full history does not grant execution consent.</p>{!project.can_execute?<><label className="consent"><input type="checkbox" checked={trustConfirm} onChange={e=>setTrustConfirm(e.target.checked)}/>I reviewed this exact committed revision and authorize trusted tests (not a security sandbox).</label><label>Operator note<input value={trustNote} onChange={e=>setTrustNote(e.target.value)} maxLength={1000}/></label><button disabled={!canRun||running||repositoryBusy||!trustConfirm||!trustNote.trim()} onClick={()=>executionStep('authorize-execution')}>Authorize Execution Trust</button></>:<><button disabled={!canRun||running||repositoryBusy||!!project.starter_recipe} onClick={()=>executionStep('scaffold-recipe')}>Scaffold Verification Recipe</button><p className="muted">Starter recipe is not executable until a reviewed RED reproduction and candidate patch are supplied and registered.</p>{project.starter_recipe&&<code>{project.starter_recipe}</code>}</>}{starter&&<pre className="diff">{JSON.stringify(starter.recipe,null,2)}</pre>}</section>}
       {connector&&<ConnectRepoModal project={connector==='sync'?project:null} onClose={()=>setConnector(null)} onConnected={connected}/>}
       {removeProject&&<section className="panel" role="dialog" aria-label="Remove project confirmation"><h2>Remove {removeProject.name}?</h2><p className="muted">Audit history remains on disk. Existing local repositories are never deleted.</p>{removeProject.connected_via==='web'&&<label><input type="checkbox" checked={deleteCheckout} onChange={e=>setDeleteCheckout(e.target.checked)}/> Also delete the managed checkout</label>}<div className="actions"><button disabled={repositoryBusy} onClick={removeSelected}>Confirm removal</button><button disabled={repositoryBusy} onClick={()=>setRemoveProject(null)}>Cancel</button></div></section>}
       {!projectId && <div className="panel"><strong>Connect your codebase</strong><p className="muted">Use Connect Codebase to clone from an approved Git host, or register a local checkout with the CLI.</p><code>python -m veriops.projects add my-project /path/to/repo</code></div>}
