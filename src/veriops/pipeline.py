@@ -7,6 +7,7 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 from .discovery import write_map
+from .adapters import native_run, source_allowed, ADAPTERS
 
 class GateError(RuntimeError):
     pass
@@ -35,6 +36,9 @@ def heal(root, recipe, output):
     root, recipe, output = map(lambda p: Path(p).resolve(), (root, recipe, output))
     output.mkdir(parents=True, exist_ok=True)
     config = json.loads(recipe.read_text())
+    adapter = config.get("adapter", "pytest")
+    if adapter not in ADAPTERS:
+        raise GateError("unsupported test adapter")
     ref = config["baseline_ref"]
     if not isinstance(ref, str) or len(ref) != 40 or any(c not in "0123456789abcdef" for c in ref):
         raise GateError("baseline_ref must be a full commit SHA")
@@ -44,7 +48,7 @@ def heal(root, recipe, output):
     patch = (recipe.parent / config["patch"]).resolve()
     if not patch.is_relative_to(recipe.parent) or not patch.is_file():
         raise GateError("patch must be inside recipe directory")
-    summary = {"baseline_ref": ref, "status": "blocked"}
+    summary = {"baseline_ref": ref, "status": "blocked", "adapter": adapter}
     # Never leave a stale verified patch in an output directory on a failed rerun.
     for name in ("verified.patch", "summary.json", "red.json", "green.json", "system-map.before.json", "system-map.json"):
         (output / name).unlink(missing_ok=True)
@@ -56,24 +60,29 @@ def heal(root, recipe, output):
                 before = write_map(checkout, output / "system-map.before.json")
                 if before["parse_errors"]:
                     raise GateError("discovery encountered parse errors")
-                red = pytest_run(checkout, output, "red", ["tests/veriops_audit/"])
+                red = pytest_run(checkout, output, "red", ["tests/veriops_audit/"]) if adapter == "pytest" else native_run(checkout, output, "red", adapter)
                 summary["red"] = red
                 if red["exit_code"] != 1 or red["errors"] or red["skipped"] or red["failures"] != expected:
                     raise GateError("RED gate: expected exactly the declared failing tests, without errors or skips")
                 # Validate the patch footprint before applying it. No changes to tests or CI.
                 stats = git(checkout, "apply", "--numstat", str(patch)).splitlines()
-                if not stats or any(len(line.split("\t")) != 3 or not line.split("\t")[2].startswith("src/") for line in stats):
+                if not stats or any(len(line.split("\t")) != 3 or not source_allowed(line.split("\t")[2], adapter) for line in stats):
                     raise GateError("candidate patch must modify src/ only")
                 git(checkout, "apply", "--check", str(patch))
                 git(checkout, "apply", "--index", str(patch))
                 changed = git(checkout, "diff", "--cached", "--name-only").splitlines()
-                if not changed or any(not p.startswith("src/") for p in changed):
+                if not changed or any(not source_allowed(p, adapter) for p in changed):
                     raise GateError("unexpected changed paths")
+                # Do not allow creation of symlinks, executable files, or submodules by a patch.
+                for line in git(checkout, "diff", "--cached", "--raw", "--no-renames").splitlines():
+                    modes = line.split()[:2]
+                    if len(modes) != 2 or any(mode.lstrip(":") not in {"000000", "100644", "100755"} for mode in modes) or (modes[1] == "100755" and modes[0] != ":100755"):
+                        raise GateError("unexpected patch file mode")
                 candidate_diff = git(checkout, "diff", "--cached", "--binary")
                 after = write_map(checkout, output / "system-map.json")
                 if after["parse_errors"]:
                     raise GateError("patched source has parse errors")
-                green = pytest_run(checkout, output, "green", [])
+                green = pytest_run(checkout, output, "green", []) if adapter == "pytest" else native_run(checkout, output, "green", adapter)
                 summary["green"] = green
                 if green["exit_code"] != 0 or green["errors"] or green["failures"] or green["skipped"] or not set(red["test_ids"]).issubset(green["test_ids"]):
                     raise GateError("GREEN gate: complete suite must pass without skips")

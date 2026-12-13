@@ -1,0 +1,85 @@
+"""Native test runners using actual JUnit evidence, never synthesized pass counts."""
+import json
+import os
+from pathlib import Path, PurePosixPath
+import shutil
+import subprocess
+import xml.etree.ElementTree as ET
+
+ADAPTERS = {"pytest","node","maven","gradle"}
+EXT = {"pytest":{".py"},"node":{".js",".mjs",".cjs",".ts",".tsx",".jsx"},"maven":{".java",".kt"},"gradle":{".java",".kt"}}
+
+def source_allowed(path, adapter):
+    if not isinstance(path,str) or "\\" in path or path.startswith("/") or any(c in path for c in ("\n","\t","\r")):
+        return False
+    parts=path.split("/")
+    if any(p in {"",".",".."} for p in parts) or "src" not in parts:
+        return False
+    if any(p.lower() in {"test","tests","__tests__","testfixtures","fixtures","node_modules",".git","resources"} for p in parts):
+        return False
+    p=PurePosixPath(path)
+    name=p.name.lower()
+    if name.startswith("test_") or name.endswith(("_test.py","test.java","test.kt")) or ".test." in name or ".spec." in name:
+        return False
+    if name in {"conftest.py","setup.py","sitecustomize.py","usercustomize.py"}:
+        return False
+    return p.suffix.lower() in EXT.get(adapter,set()) and (adapter not in {"maven","gradle"} or "main" in parts)
+
+def parse_reports(paths, exit_code):
+    cases=[]
+    for path in paths:
+        if path.is_symlink() or path.stat().st_size>8*1024*1024:
+            raise ValueError("Unsafe or oversized test report.")
+        root=ET.parse(path).getroot()
+        cases.extend(root.iter("testcase"))
+    names=[f"{c.get('classname','')}::{c.get('name','')}" for c in cases]
+    if not cases or any(n.endswith("::") for n in names) or len(names)!=len(set(names)):
+        raise ValueError("Missing or ambiguous test identifiers.")
+    def marked(tag):
+        return sorted(name for name,c in zip(names,cases) if c.find(tag) is not None)
+    return {"exit_code":exit_code,"tests":len(cases),"test_ids":sorted(names),"failures":marked("failure"),"errors":marked("error"),"skipped":marked("skipped")}
+
+def native_run(root, output, name, adapter):
+    root,output=Path(root).resolve(),Path(output).resolve()
+    output.mkdir(parents=True,exist_ok=True)
+    if adapter=="node":
+        exe=shutil.which("node")
+        xml=output/f"{name}.xml"
+        xml.unlink(missing_ok=True)
+        args=[exe,"--test","--test-reporter=junit",f"--test-reporter-destination={xml}"]
+        paths=lambda:[xml] if xml.is_file() else []
+    elif adapter=="maven":
+        exe=shutil.which("mvn.cmd" if os.name=="nt" else "mvn")
+        args=[exe,"--batch-mode","--no-transfer-progress","clean","verify","-DfailIfNoTests=false"]
+        paths=lambda:sorted({*root.glob("**/target/surefire-reports/TEST-*.xml"),*root.glob("**/target/failsafe-reports/TEST-*.xml")})
+    elif adapter=="gradle":
+        exe=shutil.which("gradle.bat" if os.name=="nt" else "gradle")
+        args=[exe,"--no-daemon","--console=plain","clean","test"]
+        paths=lambda:sorted(root.glob("**/build/test-results/test/TEST-*.xml"))
+    else:
+        raise ValueError("Unsupported native adapter.")
+    if not exe:
+        raise RuntimeError(f"Install the {adapter} toolchain before verification.")
+    # Avoid passing API keys and CI tokens to test code. Trusted code still has
+    # access to the local filesystem/network; a worktree is not a sandbox.
+    allow={"PATH","HOME","USERPROFILE","SYSTEMROOT","WINDIR","TEMP","TMP","TMPDIR","JAVA_HOME","LANG","LC_ALL","MAVEN_HOME","GRADLE_HOME"}
+    env={k:v for k,v in os.environ.items() if k.upper() in allow}
+    # Node projects with package dependencies must be installed in the isolated
+    # checkout from a reviewed lockfile. No automatic lifecycle scripts.
+    if adapter=="node" and (root/"package.json").is_file():
+        if not (root/"package-lock.json").is_file():
+            raise ValueError("Node package dependencies require a committed package-lock.json.")
+        npm=shutil.which("npm.cmd" if os.name=="nt" else "npm")
+        if not npm:
+            raise RuntimeError("npm is required.")
+        subprocess.run([npm,"ci","--ignore-scripts","--no-audit","--no-fund"],cwd=root,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True,timeout=300)
+    result=subprocess.run(args,cwd=root,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=600)
+    reports=paths()
+    try:
+        evidence=parse_reports(reports,result.returncode)
+    finally:
+        # Raw reports can contain secret values and must not be exported.
+        if adapter=="node":
+            xml.unlink(missing_ok=True)
+    (output/f"{name}.json").write_text(json.dumps(evidence,indent=2)+"\n",encoding="utf-8")
+    return evidence
