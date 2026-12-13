@@ -31,3 +31,17 @@ def test_pack_files_match_packaged_runtime():
     root=Path(__file__).resolve().parents[1]
     for path in (root/"policies").glob("*.yaml"):
         assert path.read_bytes()==(root/"src/veriops/policies"/path.name).read_bytes()
+
+def test_scope_comment_and_order_by_are_not_authorization():
+    hits=evaluate([("src/query.sql","SELECT * FROM patients WHERE id = 1 -- tenant_id = 2\nSELECT * FROM patients WHERE id = 1 ORDER BY tenant_id;\nSELECT 1;\nSELECT * FROM patients WHERE tenant_id = 2;\n")],load_packs("tenant_isolation"))
+    assert [x["line"] for x in hits if x["rule_id"]=="TENANT_QUERY"]==[1,2]
+
+def test_js_literal_comments_and_multiline_calls():
+    src='// console.log(ssn)\nconsole.log("patient_id");\nconsole.log(\n    patient_id\n);\nconsole.log(data["mrn"]);\n'
+    hits=evaluate([("src/api.ts",src)],load_packs("hipaa_phi"))
+    assert [x["line"] for x in hits if x["rule_id"]=="PHI_LOG"]==[3,6]
+
+def test_raw_database_write_is_phi_storage_lead():
+    src="def save(patient_id):\n    db.execute('INSERT INTO records VALUES (?)', (patient_id,))\n    db.execute('SELECT * FROM records WHERE patient_id = ?', (patient_id,))\n"
+    hits=evaluate([("src/api.py",src)],load_packs("hipaa_phi"))
+    assert [x["line"] for x in hits if x["rule_id"]=="PHI_STORAGE"]==[2]
