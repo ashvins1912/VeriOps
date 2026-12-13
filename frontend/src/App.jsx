@@ -1,5 +1,6 @@
 import React, {useEffect, useState} from 'react';
 import {api, download} from './api.js';
+import ConnectRepoModal from './components/ConnectRepoModal.tsx';
 
 const formatDate = value => value ? new Date(value).toLocaleString() : '—';
 const count = (map, key) => map?.[key]?.length ?? '—';
@@ -31,6 +32,10 @@ export default function App(){
   const [tab,setTab] = useState('overview');
   const [map,setMap] = useState(null);
   const [projects,setProjects] = useState([]);
+  const [connector,setConnector]=useState(null);
+  const [removeProject,setRemoveProject]=useState(null);
+  const [deleteCheckout,setDeleteCheckout]=useState(false);
+  const [repositoryBusy,setRepositoryBusy]=useState(false);
   const [projectId,setProjectId] = useState(null);
   const project = projects.find(p=>p.id===projectId);
   const [runs,setRuns] = useState([]);
@@ -75,12 +80,24 @@ export default function App(){
         const [history,inventory]=await Promise.all([api('/runs'+suffix),api('/system-map'+suffix)]);
         const id = selected || history[0]?.id;
         const run = id ? await api('/runs/'+id) : null;
-        if(!stopped){setOnline(health.status==='ok');setRole(health.role||'');setAiConfigured(health.ai_configured===true);setGithubAvailable(health.github_cli_available===true);setCanRun(health.can_run===true);setRuns(history);setMap(inventory);setDetail(run);setError('');}
+        if(!stopped){setOnline(health.status==='ok');setRole(health.role||'');setAiConfigured(health.ai_configured===true);setGithubAvailable(health.github_cli_available===true);setCanRun(health.can_run===true);setRuns(history);setMap(inventory);setDetail(run);}
       } catch(e){if(!stopped){setOnline(false);setCanRun(false);setRole('');setAiConfigured(false);setGithubAvailable(false);setError(e.message);}}
       finally{if(!stopped)timer=setTimeout(tick,1800);}
     }
     tick();return ()=>{stopped=true;clearTimeout(timer);};
   },[selected,projectId,authVersion]);
+  function connected(result){
+    const p=result.project;
+    setProjects(old=>[...old.filter(x=>x.id!==p.id),p]);
+    setProjectId(p.id);setSelected(result.run?.id||null);setDetail(result.run||null);setRuns(result.run?[result.run]:[]);setMap(null);setConnector(null);setTab('overview');setAuthVersion(v=>v+1);
+  }
+  async function removeSelected(){
+    setRepositoryBusy(true);setError('');
+    try{
+      await api('/projects/'+encodeURIComponent(removeProject.id),{method:'DELETE',body:JSON.stringify({delete_checkout:deleteCheckout})});
+      setProjects(old=>old.filter(p=>p.id!==removeProject.id));setProjectId(null);setSelected(null);setDetail(null);setRuns([]);setMap(null);setRemoveProject(null);setDeleteCheckout(false);setAuthVersion(v=>v+1);
+    }catch(e){setError(e.message)}finally{setRepositoryBusy(false)}
+  }
   async function start(mode='heal'){
     setStarting(true);setError('');
     try{
@@ -109,14 +126,16 @@ export default function App(){
   return <div className="shell">
     <aside className="sidebar">
       <div className="brand"><div className="mark">V</div><div>VeriOps<small>VERIFICATION CONSOLE</small></div></div>
-      <div className="workspace"><span>WORKSPACE</span><select aria-label="Connected repository" value={projectId||''} onChange={e=>{setProjectId(e.target.value);setSelected(null);setDetail(null);setRuns([]);setMap(null);setPhase('before');setConsent(false);setFiles('');setFinding('');setExpected('');setCandidate('');setGuardResult(null);}}>{projects.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select><small>{project?.can_heal?'Trusted recipe enabled':project?.can_execute?'Trusted test execution enabled':'Read-only source scan'}</small></div>
+      <div className="workspace"><span>WORKSPACE</span><select aria-label="Connected repository" value={projectId||''} onChange={e=>{setProjectId(e.target.value);setSelected(null);setDetail(null);setRuns([]);setMap(null);setPhase('before');setConsent(false);setFiles('');setFinding('');setExpected('');setCandidate('');setGuardResult(null);}}>{projects.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select><small>{project?.can_heal?'Trusted recipe enabled':project?.can_execute?'Trusted test execution enabled':'Read-only source scan'}</small>{project?.provider&&<small>{({github:'GitHub',gitlab:'GitLab',bitbucket:'Bitbucket',generic_git:'Git'})[project.provider]} · {project.clone_mode} · {project.can_execute?'Execution Trusted':'Read-Only Scan'}</small>}<div className="repo-controls"><button disabled={!canRun||running} onClick={()=>setConnector('connect')}>Connect Codebase</button>{project?.connected_via==='web'&&<button disabled={!canRun||running} onClick={()=>setConnector('sync')}>Sync / Pull Latest</button>}{project&&<button disabled={!canRun||running} onClick={()=>{setRemoveProject(project);setDeleteCheckout(false)}}>Remove Project</button>}</div></div>
       <nav aria-label="Main navigation">{tabs.map(([id,name],i)=><button className={tab===id?'nav active':'nav'} key={id} onClick={()=>setTab(id)}><span className="nav-index">0{i+1}</span>{name}</button>)}</nav>
       <div className="side-bottom"><span className="local-dot"/> Local-only mode<p>No deployment or automatic source changes.</p></div>
     </aside>
     <main>
       <header className="top"><div><div className="eyebrow">WORKSPACE / VERIOPS</div><h1>{tabs.find(x=>x[0]===tab)[1]}</h1></div><div className="actions"><Status value={online?'online':'offline'}/><button onClick={()=>start('scan')} disabled={!online||!canRun||running||!project}>Scan repository</button><button className="primary" onClick={()=>start('heal')} disabled={!online||!canRun||running||!project?.can_heal}>{running?'Audit running…':'Verify remediation'}</button></div></header>
       <details className="panel"><summary>Local access {role && '· '+role}</summary><form className="actions" onSubmit={saveToken}><label htmlFor="access-token">Access token</label><input id="access-token" type="password" autoComplete="off" value={token} onChange={e=>setToken(e.target.value)} placeholder="Configured operator or viewer token"/><button type="submit">Apply token / clear if blank</button></form><p className="muted">Only required if local role authentication is configured. Token stays in this browser tab.</p></details>
-      {!projectId && <div className="panel"><strong>Connect your codebase</strong><p className="muted">From the VeriOps directory, register a real local Git checkout. Registered repositories appear automatically; no sample data is loaded.</p><code>python -m veriops.projects add my-project /path/to/repo</code></div>}
+      {connector&&<ConnectRepoModal project={connector==='sync'?project:null} onClose={()=>setConnector(null)} onConnected={connected}/>}
+      {removeProject&&<section className="panel" role="dialog" aria-label="Remove project confirmation"><h2>Remove {removeProject.name}?</h2><p className="muted">Audit history remains on disk. Existing local repositories are never deleted.</p>{removeProject.connected_via==='web'&&<label><input type="checkbox" checked={deleteCheckout} onChange={e=>setDeleteCheckout(e.target.checked)}/> Also delete the managed checkout</label>}<div className="actions"><button disabled={repositoryBusy} onClick={removeSelected}>Confirm removal</button><button disabled={repositoryBusy} onClick={()=>setRemoveProject(null)}>Cancel</button></div></section>}
+      {!projectId && <div className="panel"><strong>Connect your codebase</strong><p className="muted">Use Connect Codebase to clone from an approved Git host, or register a local checkout with the CLI.</p><code>python -m veriops.projects add my-project /path/to/repo</code></div>}
       {error && <div className="alert" role="alert">{error}</div>}
       <div className="subline">Discover. Reproduce. Remediate. Verify. <span>Candidate proposals are unverified; verified patches require GREEN evidence.</span></div>
       {tab==='overview' && <>
