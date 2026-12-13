@@ -97,6 +97,7 @@ def main():
         cmd.add_argument("--output")
         if name in ("impact-analysis","contract-diff"):cmd.add_argument("--base",required=True)
         if name=="performance-profile":cmd.add_argument("--iterations",type=int,default=3)
+        if name in ("semantic-index","impact-analysis"):cmd.add_argument("--index-cache",help="Optional private directory outside the analyzed repository")
     declared=commands.add_parser("declared-contracts")
     declared.add_argument("--workspace",required=True)
     declared.add_argument("--output")
@@ -118,10 +119,17 @@ def main():
             return text
         if args.command=="semantic-index":
             from .semantic_index import index
+            if args.index_cache:
+                from .semantic_cache import SemanticCache
+                index=SemanticCache(args.index_cache).index
             emit(index(Path(args.root)),args.output);return 0
         if args.command=="impact-analysis":
             from .semantic_index import affected
-            emit(affected(Path(args.root),args.base),args.output);return 0
+            indexer=None
+            if args.index_cache:
+                from .semantic_cache import SemanticCache
+                indexer=SemanticCache(args.index_cache).index
+            emit(affected(Path(args.root),args.base,indexer=indexer),args.output);return 0
         if args.command=="contract-diff":
             from .contract_compatibility import audit
             emit(audit(Path(args.root),args.base),args.output);return 0

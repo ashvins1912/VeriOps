@@ -210,3 +210,31 @@ def test_tenant_worker_budget_and_queued_cancellation(tmp_path,monkeypatch):
     next_job=store.claim()
     assert next_job["id"]==remaining[1]
     assert store.finish(next_job,error="QA fixture")
+
+
+def test_queue_telemetry_is_tenant_scoped(tmp_path):
+    from veriops.enterprise import Store,create_app
+    from fastapi.testclient import TestClient
+    store=Store(DSN);store.initialize()
+    tenant,other=str(uuid4()),str(uuid4())
+    token,other_token=secrets.token_urlsafe(40),secrets.token_urlsafe(40)
+    store.provision(tenant,"viewer",token);store.provision(other,"viewer",other_token)
+    root=tmp_path/"repo";root.mkdir()
+    subprocess.run(["git","init","-q",str(root)],check=True)
+    (root/"app.py").write_text("x=1\n")
+    subprocess.run(["git","-C",str(root),"add","."],check=True)
+    subprocess.run(["git","-C",str(root),"-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","fixture"],check=True)
+    ref=subprocess.check_output(["git","-C",str(root),"rev-parse","HEAD"],text=True).strip()
+    project=store.register(tenant,"Telemetry fixture",root)
+    ident=store.enqueue(tenant,project,ref,"metrics-"+uuid4().hex,"operator")["id"]
+    try:
+        with TestClient(create_app(store)) as client:
+            assert client.get("/v1/queue-telemetry").status_code==401
+            response=client.get("/v1/queue-telemetry",headers={"Authorization":"Bearer "+token})
+            assert response.status_code==200
+            assert 'veriops_scan_queue_jobs{state="queued"} 1' in response.text
+            assert ident not in response.text and tenant not in response.text
+            response=client.get("/v1/queue-telemetry",headers={"Authorization":"Bearer "+other_token})
+            assert 'veriops_scan_queue_jobs{state="queued"} 0' in response.text
+    finally:
+        store.cancel_queued(tenant,ident,"operator")

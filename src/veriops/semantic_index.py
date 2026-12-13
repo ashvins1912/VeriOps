@@ -94,9 +94,10 @@ def _index(root,ref):
                 else:unresolved+=1
     return redact_data({"revision":ref,"version":VERSION,"files":sorted(trees),"symbols":symbols[:10000],"lexical_symbols":hints,"imports":[{"from":a,"to":b} for a,b in sorted(edges)],"calls":calls,"unresolved_calls":unresolved,"parse_errors":errors,"skipped":skipped,"coverage":"Python direct top-level function and import candidates only; dynamic dispatch, runtime binding, Java/TS semantic parsing and full CFG/dataflow are not resolved."})
 
-def affected(root,base,ref=None):
+def affected(root,base,ref=None,indexer=None):
     if not isinstance(base,str) or not re.fullmatch(r"[a-f0-9]{40}",base):raise ValueError("Full base commit SHA required.")
-    current=index(root,ref);old=index(root,base)
+    indexer=indexer or index
+    current=indexer(root,ref);old=indexer(root,base)
     changed=set(git(root,"diff","--no-renames","--name-only","-z",base,current["revision"],"--").decode("utf-8",errors="replace").split("\0"))-{""}
     reverse=defaultdict(set)
     for edge in old["imports"]+current["imports"]:reverse[edge["to"]].add(edge["from"])

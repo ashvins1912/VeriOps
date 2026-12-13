@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS runs (
  UNIQUE(tenant_id,request_key)
 );
 CREATE INDEX IF NOT EXISTS runs_queue_idx ON runs(status,created_at);
+CREATE INDEX IF NOT EXISTS runs_active_tenant_idx ON runs(tenant_id,status,created_at) WHERE status IN ('queued','running');
 CREATE INDEX IF NOT EXISTS runs_tenant_idx ON runs(tenant_id,created_at DESC);
 CREATE TABLE IF NOT EXISTS audit_events (
  id BIGSERIAL PRIMARY KEY,
@@ -245,6 +246,17 @@ class Store:
                 raise NotFound("Run not found.")
             return public_run(row)
 
+    def queue_metrics(self,tenant):
+        # Only this authenticated tenant; no project, run or tenant labels.
+        with self.tenant_connection(tenant) as conn:
+            row=conn.execute("""SELECT
+                count(*) FILTER (WHERE status='queued') AS queued,
+                count(*) FILTER (WHERE status='running' AND lease_until>now()) AS running,
+                count(*) FILTER (WHERE status='running' AND (lease_until IS NULL OR lease_until<=now())) AS expired,
+                COALESCE(EXTRACT(EPOCH FROM now()-min(created_at) FILTER (WHERE status='queued')),0) AS oldest
+                FROM runs WHERE tenant_id=%s AND status IN ('queued','running')""",(tenant,)).fetchone()
+        return {"queued":int(row["queued"]),"running":int(row["running"]),"expired":int(row["expired"]),"oldest":max(0.,float(row["oldest"]))}
+
     def events(self,tenant):
         with self.tenant_connection(tenant) as conn:
             return conn.execute("SELECT id,actor,action,subject,created_at FROM audit_events WHERE tenant_id=%s ORDER BY id DESC LIMIT 200",(tenant,)).fetchall()
@@ -381,6 +393,12 @@ def create_app(store,webhook_secret=None,dist=None):
     def metrics(p=Depends(principal)):
         from fastapi.responses import Response
         return Response(telemetry.prometheus(),media_type="text/plain; version=0.0.4")
+
+    @app.get("/v1/queue-telemetry")
+    def queue_metrics(p=Depends(principal)):
+        from fastapi.responses import Response
+        from .queue_telemetry import render
+        return Response(render(store.queue_metrics(p["tenant_id"])),media_type="text/plain; version=0.0.4")
 
     @app.get("/v1/me")
     def identity(p=Depends(principal)):
