@@ -14,8 +14,8 @@ function report(run){
 const tabs = [['overview','Overview'],['findings','Findings'],['map','System map'],['runs','Audit history'],['evidence','Evidence'],['proposals','AI proposals']];
 const rules = {
   LOG_SENSITIVE: ['Sensitive logging','Sensitive-named input reaches a log sink.','Omit raw principal and payload from logs.'],
-  TENANT_SCOPE: ['Tenant isolation','Order reads lack a tenant predicate.','Bind the trusted principal’s tenant to the lookup.'],
-  IDEMPOTENCY: ['Duplicate delivery','State mutation lacks a recognized event claim.','Claim the tenant-scoped event in the stock transaction.']
+  TENANT_SCOPE: ['Tenant isolation','Scope-bearing queries require an authorization boundary.','Bind the authorized scope or verify database-enforced row policies.'],
+  IDEMPOTENCY: ['Duplicate delivery','State mutation lacks a recognized event claim.','Atomically claim a stable event identity with the state mutation.']
 };
 function Status({value}) { return <span className={'status ' + (value || 'idle')}><i/>{value || 'not run'}</span>; }
 function Stat({label,value,detail}) {return <article className="stat"><span>{label}</span><strong>{value}</strong><small>{detail}</small></article>;}
