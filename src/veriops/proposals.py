@@ -56,7 +56,7 @@ def source_context(root, ref, files):
     data={}
     total=0
     for path in files:
-        if not re.fullmatch(r"[A-Za-z0-9_./-]+",path) or any(p in {"",".",".."} for p in path.split("/")) or PurePosixPath(path).suffix not in {".py",".js",".jsx",".ts",".tsx",".mjs",".cjs",".java",".kt"}:
+        if not re.fullmatch(r"[A-Za-z0-9_./-]+",path) or any(p in {"",".",".."} for p in path.split("/")) or PurePosixPath(path).suffix not in {".py",".js",".jsx",".ts",".tsx",".mjs",".cjs",".java",".kt",".html",".css",".sql"}:
             raise ValueError("Only explicit committed code files may be shared.")
         if re.search(r"(^|/)(secrets?|credentials?|\.env)(/|\.|$)",path,re.I):
             raise ValueError("Potential credential file rejected.")

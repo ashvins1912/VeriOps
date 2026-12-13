@@ -17,7 +17,9 @@ from uuid import uuid4
 
 from .discovery import scan
 from .pipeline import heal
-from .proposals import create_proposal
+from .proposals import create_proposal, create_qa_plan
+from .policy_engine import pack_catalog
+from .guardrails import audit_diff, MAX_DIFF
 from .adapters import ADAPTERS
 
 
@@ -78,9 +80,11 @@ class AuditStore:
                 elif digest:
                     result['status'] = 'blocked'
                     result['error'] = 'Verified patch integrity check failed.'
-            if result['status'] == 'proposed':
+            if result.get('mode','').startswith('propose_') and result['status'] != 'running':
                 result['proposal'] = read_json(folder / 'proposal/proposal.json')
                 result['candidate_recipe'] = read_json(folder / 'proposal/recipe.json')
+            result['policy_violations'] = (result.get('after') or result.get('before') or {}).get('policy_violations', [])
+            result['remediation_steps'] = (result.get('proposal') or {}).get('remediation_steps', [])
             return result
 
     def start(self, project_id, mode='heal'):
@@ -104,11 +108,13 @@ class AuditStore:
         if not isinstance(body,dict) or set(body) != required or body['send_source'] is not True:
             raise ValueError('Explicit source disclosure consent is required.')
         project_id, kind = body['project_id'], body['kind']
-        if not isinstance(project_id,str) or kind not in ('test','patch') or body['adapter'] not in ADAPTERS:
+        if not isinstance(project_id,str) or kind not in ('test','patch','qa-plan') or body['adapter'] not in ADAPTERS:
             raise ValueError('Select a real project and supported proposal type.')
         project = self.registry.get(project_id)
-        if kind == 'patch' and not project['trusted']:
+        if kind in ('patch','qa-plan') and not project['trusted']:
             raise ValueError('Enable local trusted execution before reproducing tests.')
+        if body['adapter']=='playwright' and kind=='qa-plan' and not project['recipe']:
+            raise ValueError('Register a reviewed Playwright recipe first.')
         if not os.environ.get('VERIOPS_AI_BASE_URL') or not os.environ.get('VERIOPS_AI_MODEL'):
             raise ValueError('Configure the AI provider locally before generating proposals.')
         with self.lock:
@@ -125,8 +131,22 @@ class AuditStore:
 
     def _run_proposal(self, record, folder, project, body):
         try:
-            create_proposal(project['root'],folder/'proposal',body['kind'],body['files'],body['finding'],body['adapter'],body['expected_failures'])
-            final = {**record,'status':'proposed'}
+            if body['kind']=='qa-plan':
+                config=read_json(project['recipe'],{}) if project['recipe'] else {}
+                if body['adapter']=='playwright' and config.get('adapter')!='playwright':
+                    raise ValueError('A reviewed Playwright recipe is required.')
+                plan=create_qa_plan(project['root'],folder/'proposal',body['files'],body['finding'],body['adapter'],body['expected_failures'],config)
+                final={**record,'status':'blocked'}
+                if plan['status']=='VERIFIED':
+                    verification=folder/'proposal/verification'
+                    for name in ('verified.patch','system-map.before.json','system-map.json','red.json','green.json'):
+                        shutil.copyfile(verification/name,folder/name)
+                    final={**record,**plan['verification'],'status':'verified'}
+                else:
+                    final['error']=plan.get('reason','QA plan blocked.')
+            else:
+                create_proposal(project['root'],folder/'proposal',body['kind'],body['files'],body['finding'],body['adapter'],body['expected_failures'])
+                final = {**record,'status':'proposed'}
             red = read_json(folder/'proposal/red.json')
             if red:
                 final['red'] = red
@@ -146,7 +166,7 @@ class AuditStore:
                 return
             result = self.runner(project['root'], project['recipe'], folder)
             final = {**record, 'status': 'verified' if result.get('status') == 'verified' else 'blocked'}
-            for key in ('red', 'green', 'changed_files', 'diff_stat', 'baseline_ref', 'adapter', 'patch_sha256'):
+            for key in ('red', 'green', 'changed_files', 'diff_stat', 'baseline_ref', 'adapter', 'patch_sha256','new_policy_violations'):
                 if key in result:
                     final[key] = result[key]
         except Exception:
@@ -213,6 +233,8 @@ def make_server(store, port=8000, dist=None, access=None):
                 return
             if path == '/api/health':
                 self.send_data(200, {'status': 'ok', 'mode': 'local-projects', 'role': role, 'can_run': access.permits(role, 'run'), 'ai_configured': bool(os.environ.get('VERIOPS_AI_BASE_URL') and os.environ.get('VERIOPS_AI_MODEL')), 'github_cli_available': bool(shutil.which('gh'))})
+            elif path == '/api/policies':
+                self.send_data(200, pack_catalog())
             elif path == '/api/projects':
                 self.send_data(200, store.registry.list())
             elif path == '/api/system-map':
@@ -248,15 +270,21 @@ def make_server(store, port=8000, dist=None, access=None):
                 return
             if self.authorized('run') is None:
                 return
-            if self.path not in ('/api/runs','/api/proposals'):
+            if self.path not in ('/api/runs','/api/proposals','/api/guardrail/audit-diff'):
                 return self.error(404, 'Not found.')
             if self.headers.get_content_type() != 'application/json':
                 return self.error(415, 'JSON required.')
             try:
                 size = int(self.headers.get('Content-Length', '0'))
-                if not 0 < size <= (16384 if self.path == '/api/proposals' else 1024):
+                if not 0 < size <= (MAX_DIFF*6+4096 if self.path == '/api/guardrail/audit-diff' else 16384 if self.path == '/api/proposals' else 1024):
                     raise ValueError()
                 body = json.loads(self.rfile.read(size))
+                if self.path == '/api/guardrail/audit-diff':
+                    if not isinstance(body,dict) or set(body)!={'project_id','diff'} or not isinstance(body['project_id'],str) or not isinstance(body['diff'],str) or len(body['diff'].encode())>MAX_DIFF:
+                        raise ValueError()
+                    project=store.registry.get(body['project_id'])
+                    self.send_data(200,audit_diff(project['root'],body['diff']))
+                    return
                 if self.path == '/api/proposals':
                     try:
                         self.send_data(202,store.start_proposal(body))

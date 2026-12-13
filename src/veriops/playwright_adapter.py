@@ -87,6 +87,7 @@ def playwright_run(root,output,name,config):
             if config.get("app_start_cmd"):
                 # Fail if an unrelated service already owns the requested port.
                 with socket.socket() as probe:
+                    probe.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
                     probe.bind(("127.0.0.1",parsed.port))
                 app=subprocess.Popen(config["app_start_cmd"],cwd=root,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
                 wait_ready(config["base_url"],app,config.get("health_timeout",30))
