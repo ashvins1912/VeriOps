@@ -23,3 +23,8 @@ def test_release_evidence_gate(tmp_path):
     (tmp_path/"scale.json").write_text(json.dumps(scale))
     with pytest.raises(ValueError):
         verify(tmp_path)
+
+
+def test_junit_rejects_non_regular_report(tmp_path):
+    with pytest.raises(ValueError):
+        parse_reports([tmp_path],0)

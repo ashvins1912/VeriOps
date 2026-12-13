@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import shutil
+import stat
 import subprocess
 import xml.etree.ElementTree as ET
 from .security import redact_secrets
@@ -31,7 +32,7 @@ def source_allowed(path, adapter):
 def parse_reports(paths, exit_code):
     cases=[];total=0
     for path in paths:
-        if path.is_symlink() or path.stat().st_size>8*1024*1024:
+        if path.is_symlink() or not stat.S_ISREG(path.stat().st_mode) or path.stat().st_size>8*1024*1024:
             raise ValueError("Unsafe or oversized test report.")
         with path.open("rb") as stream:
             raw=stream.read(8*1024*1024+1)

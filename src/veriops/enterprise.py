@@ -320,7 +320,7 @@ class Store:
         state="scanned" if result is not None and error is None else "blocked"
         with self.connect() as conn:
             row=conn.execute("""UPDATE runs SET status=CASE WHEN cancel_requested THEN 'blocked' ELSE %s END,
-                    result=CASE WHEN cancel_requested THEN NULL ELSE %s END,
+                    result=CASE WHEN cancel_requested THEN NULL ELSE %s::jsonb END,
                     error=CASE WHEN cancel_requested THEN 'Cancelled during execution; result discarded.' ELSE %s END,
                     finished_at=now(),lease=NULL,lease_until=NULL
                     WHERE id=%s AND tenant_id=%s AND status='running' AND lease=%s AND lease_until>now() RETURNING id,status,cancel_requested""",
