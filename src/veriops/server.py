@@ -89,7 +89,8 @@ class AuditStore:
         # Read transactional metadata directly: do not wait for the registry's
         # inventory or clone lock just to display active progress.
         projects=[{"id":ident,"can_execute":bool(item.get("trusted",item.get("recipe"))),"can_heal":bool(item.get("recipe") and item.get("trusted",True))} for ident,item in sorted(self.registry._records().items())]
-        return repository_status(projects,self.list())
+        records,counts=self.state.progress_summary(self.namespace,[p['id'] for p in projects])
+        return repository_status(projects,records,counts)
 
     def _progress(self,record,key):
         with self.lock:

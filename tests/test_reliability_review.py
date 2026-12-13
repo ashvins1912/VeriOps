@@ -80,3 +80,15 @@ def test_registry_listing_reads_once_and_cache_bounded(tmp_path,monkeypatch):
     assert len(registry.cache)<=8
     assert sum(map(len,registry.cache.values()))<=16*1024*1024
     assert registry.inventory("project9")["analysis_work"]["snapshot_cache_hit"]
+
+
+def test_progress_summary_matches_full_history(tmp_path):
+    from veriops.progress import repository_status
+    store=StateStore(tmp_path/"veriops.db")
+    for i in range(30):
+        store.save_run("runs",{"id":f"{i:032x}","project_id":"p","status":"scanned" if i%3==0 else "blocked","created_at":f"2026-01-{i+1:02d}"})
+    store.save_run("runs",{"id":"f"*32,"project_id":"p","status":"running","created_at":"2026-01-01"})
+    rows,counts=store.progress_summary("runs",["p","empty"])
+    projects=[{"id":"p","can_execute":False,"can_heal":False},{"id":"empty","can_execute":False,"can_heal":False}]
+    assert len(rows)==2 and counts=={"p":31,"empty":0}
+    assert repository_status(projects,rows,counts)==repository_status(projects,store.runs("runs"))
