@@ -265,11 +265,17 @@ class ProjectRegistry:
         policy_digest=hashlib.sha256(json.dumps(rules,sort_keys=True,separators=(",",":")).encode()).hexdigest()
         key=(project_id,str(item["root"]),ref,tuple(packs),policy_digest,"inventory-v2")
         with self.lock:
-            if key not in self.cache:
+            cached=key in self.cache
+            if not cached:
                 result=inventory(item["root"],ref,policy_rules=rules,policy_cache=self.policy_cache,cache_scope=(project_id,str(item["root"])))
                 self.cache={k:v for k,v in self.cache.items() if k[0]!=project_id}
                 self.cache[key]=result
-            return copy.deepcopy(self.cache[key])
+            result=copy.deepcopy(self.cache[key])
+            result["analysis_work"]["snapshot_cache_hit"]=cached
+            if cached:
+                result["analysis_work"]["policy_files_evaluated"]=0
+                result["analysis_work"]["policy_files_reused"]=result["scanned_files"]
+            return result
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)

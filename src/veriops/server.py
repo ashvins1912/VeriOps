@@ -425,6 +425,9 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
                     self.error(400,'Current committed finding context unavailable.')
                 except Exception:
                     self.error(503,'Finding preview unavailable.')
+            elif path == '/api/accuracy-benchmark':
+                from .accuracy_benchmark import benchmark
+                self.send_data(200,benchmark())
             elif path == '/api/metrics':
                 try:
                     projects=store.registry.list()

@@ -602,3 +602,13 @@ ordinary pytest runs skip it unless an approved image is configured.
 
 See [release assessment](docs/RELEASE_5_ASSESSMENT.md) for explicit acceptance
 gates and outstanding enterprise engineering boundaries.
+
+## Intelligence and accuracy foundation (P0)
+
+Run `veriops benchmark --output accuracy.json` or select **Synthetic accuracy benchmark** in Workspace & QA Lab. The report records labeled positive/negative cases, TP/FP/FN/TN, precision, recall, F1 and dataset/policy digests. It is a small authored smoke corpus, not a held-out real-world accuracy evaluation. CI uploads the report alongside existing evidence.
+
+Repository scans use bounded Git blob batches (up to 64 blobs / 4 MiB per invocation) and a bounded in-memory file-local policy result cache. Cache keys include project identity, source hash, rule contents and evaluator version. A changed file is re-evaluated; unchanged file-local results may be reused. The whole repository still gets source inventory and discovery processing. No source cache is persisted. The system map's analysis_work reports reuse/evaluation and whole-snapshot cache hits, not estimated speedup.
+
+Scoped auto-heal compares two alternatives for one supported Python defect at a time. A unique sentinel preserves explicit None failure behavior, and the same sandbox harness checks positional and keyword arguments, repeated calls, identity, and state isolation. Missing or failed RED, GREEN, characterization, policy, coverage or integrity evidence excludes a candidate. Equal-evidence candidates are ordered by new duplicate leads, changed lines and stable patch digest. A winning scoped candidate is not a full application regression proof. The QA Lab shows ranking reasons and rejected gates. Full weighted ranking awaits independent compatibility, mutation-test and performance measurements.
+
+See [intelligence roadmap](docs/INTELLIGENCE_ROADMAP.md) for implemented scope and acceptance criteria for subsequent phases.
