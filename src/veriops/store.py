@@ -45,6 +45,7 @@ class StateStore:
             CREATE TABLE IF NOT EXISTS runs (namespace TEXT NOT NULL,id TEXT NOT NULL,project_id TEXT,status TEXT NOT NULL,created_at TEXT NOT NULL,payload TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(namespace,id));
             CREATE UNIQUE INDEX IF NOT EXISTS active_run ON runs(namespace) WHERE status='running';
             CREATE INDEX IF NOT EXISTS project_runs ON runs(namespace,project_id,created_at DESC);
+            CREATE INDEX IF NOT EXISTS run_status_history ON runs(namespace,project_id,status,created_at DESC,id DESC);
             """)
     def connect(self):
         conn=sqlite3.connect(self.path,timeout=5,isolation_level=None)
@@ -188,6 +189,29 @@ class StateStore:
                 self._save_run(conn,namespace,record)
         except sqlite3.IntegrityError:
             raise RuntimeError("An audit is already running.") from None
+    def busy(self,namespace):
+        with closing(self.connect()) as conn:
+            return conn.execute("SELECT 1 FROM runs WHERE namespace=? AND status='running' LIMIT 1",(namespace,)).fetchone() is not None
+
+    def status_runs(self,namespace):
+        """Only decode latest/active and latest scan per project, not every run."""
+        with closing(self.connect()) as conn:
+            conn.execute("BEGIN")
+            counts=dict(conn.execute("SELECT project_id,count(*) FROM runs WHERE namespace=? GROUP BY project_id",(namespace,)))
+            rows=conn.execute("""
+                WITH ranked AS (
+                    SELECT payload,digest,status,created_at,id,
+                        row_number() OVER (PARTITION BY project_id ORDER BY
+                        CASE WHEN status='running' THEN 0 ELSE 1 END,created_at DESC,id DESC) AS latest,
+                        row_number() OVER (PARTITION BY project_id,status ORDER BY created_at DESC,id DESC) AS by_status
+                    FROM runs WHERE namespace=?
+                )
+                SELECT payload,digest FROM ranked
+                WHERE latest=1 OR (status='scanned' AND by_status=1)
+                ORDER BY created_at DESC,id DESC
+            """,(namespace,)).fetchall()
+            return [unpack(p,d) for p,d in rows],counts
+
     def runs(self,namespace,project_id=None):
         with closing(self.connect()) as conn:
             query="SELECT payload,digest FROM runs WHERE namespace=?"

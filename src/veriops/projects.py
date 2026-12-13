@@ -176,7 +176,7 @@ class ProjectRegistry:
     def list(self):
         with self.lock:
             return [self.public(p) for p in sorted(self._records())]
-    def authorize_execution(self,project_id,confirm_trusted_code=False,operator_note=""):
+    def authorize_execution(self,project_id,confirm_trusted_code=False,operator_note="",expected_head_sha=None):
         from .git_connector import GitConnector,git_call,validate_managed_config
         if confirm_trusted_code is not True or not isinstance(operator_note,str) or not 1<=len(operator_note.strip())<=1000 or redact_secrets(operator_note)!=operator_note:
             raise ValueError("Explicit confirmation and a non-sensitive operator note are required.")
@@ -190,6 +190,8 @@ class ProjectRegistry:
         if git_call(["rev-parse","--is-shallow-repository"],cwd=target)!="false" or git_call(["status","--porcelain","--untracked-files=all"],cwd=target):
             raise ValueError("Clean full-history checkout required.")
         head=revision(target)
+        if expected_head_sha is not None and expected_head_sha!=head:
+            raise ValueError("Reviewed revision has changed; inspect the current revision and confirm again.")
         receipt=self.state.authorize_execution(self.namespace,project_id,head,operator_note.strip(),str(target.resolve()))
         return {"project":self.public(project_id),"receipt":receipt}
 

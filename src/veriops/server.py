@@ -75,13 +75,14 @@ class AuditStore:
         return self.state.runs(self.namespace,project_id)
 
     def is_busy(self):
-        return self.active is not None or any(r["status"]=="running" for r in self.list())
+        return self.active is not None or self.state.busy(self.namespace)
 
     def repository_status(self):
         # Read transactional metadata directly: do not wait for the registry's
         # inventory or clone lock just to display active progress.
         projects=[{"id":ident,"can_execute":bool(item.get("trusted",item.get("recipe"))),"can_heal":bool(item.get("recipe") and item.get("trusted",True))} for ident,item in sorted(self.registry._records().items())]
-        return repository_status(projects,self.list())
+        runs,counts=self.state.status_runs(self.namespace)
+        return repository_status(projects,runs,counts)
 
     def _progress(self,record,key):
         with self.lock:
@@ -91,8 +92,10 @@ class AuditStore:
     def _finish_run(self,record,final):
         with self.lock:
             final={**final,'progress':finish(record['progress'],final['status']),'finished_at':now()}
-            self._save(final)
-            self.active=None
+            try:
+                self._save(final)
+            finally:
+                self.active=None
 
     def detail(self, run_id):
         if not re.fullmatch(r'[0-9a-f]{32}', run_id):
@@ -278,7 +281,7 @@ class AuditStore:
                 stage('discovery')
                 result = self.registry.inventory(record['project_id'])
                 stage('report')
-                (folder / 'system-map.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
+                (folder / 'system-map.json').write_text(json.dumps(redact_data(result), indent=2), encoding='utf-8')
                 final = {**record, 'status': 'scanned', 'baseline_ref': result.get('revision')}
                 return
             result = self.runner(project['root'], project['recipe'], folder)
@@ -361,7 +364,13 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
             if path.startswith('/api/') and role is None:
                 return
             if path == '/api/health':
-                self.send_data(200, {'status': 'ok', 'mode': 'local-projects', 'role': role, 'can_run': access.permits(role, 'run'), 'ai_configured': configuration()['configured'], 'github_cli_available': bool(shutil.which('gh'))})
+                try:
+                    ai_ready=configuration()['configured']
+                    ai_state='configured' if ai_ready else 'not_configured'
+                except (ValueError,ImportError):
+                    ai_ready=False
+                    ai_state='invalid_configuration'
+                self.send_data(200, {'status': 'ok', 'mode': 'local-projects', 'role': role, 'can_run': access.permits(role, 'run'), 'ai_configured': ai_ready, 'ai_state': ai_state, 'github_cli_available': bool(shutil.which('gh'))})
             elif path in {'/api/ai/providers','/api/ai/health'}:
                 try:
                     if path.endswith('providers'):
@@ -449,9 +458,15 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
             elif path == '/api/policies':
                 self.send_data(200, pack_catalog())
             elif path == '/api/repository-status':
-                self.send_data(200,store.repository_status())
+                try:
+                    self.send_data(200,store.repository_status())
+                except Exception:
+                    self.error(503,'Repository progress or metadata integrity unavailable.')
             elif path == '/api/projects':
-                self.send_data(200, store.registry.list())
+                try:
+                    self.send_data(200, store.registry.list())
+                except Exception:
+                    self.error(503,'Project metadata unavailable.')
             elif path == '/api/system-map':
                 try:
                     self.send_data(200, store.registry.inventory(project_id))
@@ -491,7 +506,7 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
                 body=json.loads(self.rfile.read(size))
                 if not isinstance(body,dict):
                     raise ValueError()
-                permitted={"connect":{"project_id","repo_url","provider","branch","clone_mode","auth_token","username","trust_execution","auto_scan","ref","ref_type"},"sync":{"auth_token","username","upgrade_to_full_history","new_ref","ref_type"},"delete":{"delete_checkout"},"test":{"repo_url","provider","auth_token","username"},"authorize-execution":{"confirm_trusted_code","operator_note"},"scaffold-recipe":set()}[operation]
+                permitted={"connect":{"project_id","repo_url","provider","branch","clone_mode","auth_token","username","trust_execution","auto_scan","ref","ref_type"},"sync":{"auth_token","username","upgrade_to_full_history","new_ref","ref_type"},"delete":{"delete_checkout"},"test":{"repo_url","provider","auth_token","username"},"authorize-execution":{"confirm_trusted_code","operator_note","expected_head_sha"},"scaffold-recipe":set()}[operation]
                 if set(body)-permitted or (operation=="connect" and not {"project_id","repo_url"}<=set(body)):
                     raise ValueError()
                 result=store.git_operation(operation,project_id,body)

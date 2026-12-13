@@ -47,7 +47,9 @@ def test_actual_preflight_tag_sha_and_trust(tmp_path,monkeypatch):
         p=connector.connect("full-qa",data["url"],auth_token=data["token"],clone_mode="full")
         with pytest.raises(ValueError):
             registry.scaffold_recipe("full-qa")
-        receipt=registry.authorize_execution("full-qa",True,"Reviewed exact source")
+        with pytest.raises(ValueError,match="Reviewed revision has changed"):
+            registry.authorize_execution("full-qa",True,"Reviewed exact source",expected_head_sha=old)
+        receipt=registry.authorize_execution("full-qa",True,"Reviewed exact source",expected_head_sha=head)
         assert receipt["receipt"]["head_sha"]==head and receipt["project"]["can_execute"]
         starter=registry.scaffold_recipe("full-qa")
         assert starter["recipe"]["expected_failures"]==[] and not starter["project"]["can_heal"]
