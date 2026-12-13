@@ -6,15 +6,14 @@ from pathlib import Path
 
 SENSITIVE = re.compile(r'tenant|user|token|secret|password|health|diagnos|financial|card|payload|principal', re.I)
 
-def scan(root):
+def scan(root, sources=None):
     root = Path(root).resolve()
     out = {"schema_version": 1, "services": [], "routes": [], "consumers": [], "database_models": [], "sensitive_flow_candidates": [], "findings": [], "parse_errors": []}
-    for path in sorted((root / "src").rglob("*.py")):
-        if path.is_symlink():
-            continue
-        rel = path.relative_to(root).as_posix()
+    if sources is None:
+        sources = ((p.relative_to(root).as_posix(), p.read_text(encoding="utf-8", errors="replace")) for p in sorted((root / "src").rglob("*.py")) if not p.is_symlink())
+    for rel, source in sources:
         try:
-            tree = ast.parse(path.read_text(encoding="utf-8"))
+            tree = ast.parse(source)
         except (SyntaxError, UnicodeError) as exc:
             out["parse_errors"].append({"file": rel, "error": type(exc).__name__})
             continue

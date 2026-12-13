@@ -1,0 +1,172 @@
+"""Local registry and bounded, committed-source discovery."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import threading
+from .discovery import scan, SENSITIVE
+
+ID = re.compile(r"[a-z][a-z0-9_-]{0,47}")
+SOURCE = {".py":"Python", ".java":"Java", ".js":"JavaScript", ".jsx":"JavaScript", ".ts":"TypeScript", ".tsx":"TypeScript", ".sql":"SQL"}
+EXCLUDED = {"node_modules", "vendor", "dist", "build", "target", ".venv", "venv", ".git", "__pycache__", ".veriops"}
+
+def git(root, *args):
+    return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, timeout=30,
+                          env={**os.environ, "GIT_OPTIONAL_LOCKS":"0", "GIT_NO_LAZY_FETCH":"1"}).stdout
+
+def revision(root):
+    return git(root, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+
+def inventory(root, ref=None):
+    ref = ref or revision(root)
+    sources = []
+    skipped = total = 0
+    for entry in git(root, "ls-tree", "-r", "-l", "-z", ref).split(b"\0"):
+        if not entry:
+            continue
+        meta, raw = entry.split(b"\t", 1)
+        mode, kind, sha, size = meta.decode().split()
+        name = raw.decode("utf-8", errors="replace")
+        path = Path(name)
+        if mode not in {"100644","100755"} or kind != "blob" or path.suffix.lower() not in SOURCE or set(path.parts) & EXCLUDED:
+            continue
+        length = int(size)
+        if length > 262144 or len(sources) >= 1500 or total + length > 20 * 1024 * 1024:
+            skipped += 1
+            continue
+        data = git(root, "cat-file", "blob", sha)
+        if b"\0" in data:
+            skipped += 1
+            continue
+        total += length
+        sources.append((name, data.decode("utf-8", errors="replace")))
+    out = scan(root, [(p,s) for p,s in sources if Path(p).suffix.lower()==".py"])
+    languages = {}
+    for path, source in sources:
+        suffix = Path(path).suffix.lower()
+        lang = SOURCE[suffix]
+        languages[lang] = languages.get(lang,0)+1
+        if suffix == ".py":
+            continue
+        handlers = []
+        if suffix != ".sql":
+            for n,line in enumerate(source.splitlines(),1):
+                item = {"file":path,"line":n,"handler":"unresolved (static)"}
+                if suffix == ".java":
+                    route = re.search(r'@(Get|Post|Put|Patch|Delete|Request)Mapping\s*\(\s*(?:(?:value|path)\s*=\s*)?["\']([^"\']+)["\']',line)
+                    if route:
+                        out["routes"].append({**item,"method":route[1].upper() if route[1]!="Request" else "ANY","path":route[2]})
+                    topic = re.search(r'@(?:KafkaListener|RabbitListener|JmsListener)\s*\(\s*(?:(?:topics|queues|destination)\s*=\s*)?["\']([^"\']+)["\']',line)
+                    model = re.search(r'@Table\s*\(\s*name\s*=\s*["\']([^"\']+)["\']',line)
+                    if model:
+                        out["database_models"].append({"file":path,"line":n,"table":model[1]})
+                    declaration = re.search(r'\b(?:class|interface|record)\s+([A-Za-z_$][\w$]*)',line)
+                else:
+                    route = re.search(r'\b(?:app|router|server|fastify)\.(get|post|put|patch|delete|all)\s*\(\s*["\']([^"\']+)["\']',line,re.I)
+                    if route:
+                        out["routes"].append({**item,"method":route[1].upper(),"path":route[2]})
+                    topic = re.search(r'\.(?:subscribe|consume)\s*\(\s*["\']([^"\']+)["\']',line)
+                    declaration = re.search(r'\b(?:function|class)\s+([A-Za-z_$][\w$]*)',line)
+                if topic:
+                    out["consumers"].append({**item,"topic":topic[1]})
+                if declaration:
+                    handlers.append(declaration[1])
+                log = re.search(r'\b(?:log|logger|console)\.(?:info|debug|warn|warning|error|log|trace)\s*\((.*)',line)
+                if log:
+                    args = re.sub(r'''["'][^"']*["']''', "",log[1])
+                    names = sorted({w for w in re.findall(r'\b[A-Za-z_$][\w$]*\b',args) if SENSITIVE.search(w)})
+                    if names:
+                        out["sensitive_flow_candidates"].append({**item,"ingress_names":names,"sink":"log"})
+                        out["findings"].append({"rule":"LOG_SENSITIVE_CANDIDATE","file":path,"line":n,"status":"review_required","summary":"Sensitive-named identifier referenced in logging call; manually trace and verify."})
+            out["services"].append({"file":path,"entry_points":sorted(set(handlers))})
+        for m in re.finditer(r'\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z_][\w.]*)',source,re.I):
+            out["database_models"].append({"file":path,"line":source.count("\n",0,m.start())+1,"table":m[1]})
+    out.update(revision=ref,languages=languages,scanned_files=len(sources),skipped_files=skipped,
+               coverage="Committed tracked sources; Python AST and Java/JS/TS/SQL heuristics. Review leads are not confirmed vulnerabilities.")
+    return out
+
+class ProjectRegistry:
+    def __init__(self,path,demo_root):
+        self.path = Path(path).resolve()
+        self.demo_root = Path(demo_root).resolve()
+        self.lock = threading.RLock()
+        self.cache = {}
+    def _records(self):
+        if not self.path.exists():
+            return {}
+        return json.loads(self.path.read_text(encoding="utf-8"))
+    def add(self,project_id,root,recipe=None,trusted=False):
+        if not ID.fullmatch(project_id) or project_id=="demo":
+            raise ValueError("Use a unique lowercase project ID other than demo.")
+        root = Path(root).resolve(strict=True)
+        if Path(git(root,"rev-parse","--show-toplevel").decode().strip()).resolve()!=root:
+            raise ValueError("Register the Git repository root.")
+        revision(root)
+        if bool(recipe)!=bool(trusted):
+            raise ValueError("A recipe requires explicit --trust-execution, and vice versa.")
+        if recipe:
+            recipe=Path(recipe).resolve(strict=True)
+            ref=json.loads(recipe.read_text(encoding="utf-8")).get("baseline_ref","")
+            if not re.fullmatch(r"[0-9a-f]{40}",ref):
+                raise ValueError("Recipe requires a full baseline commit SHA.")
+            git(root,"cat-file","-e",ref+"^{commit}")
+        with self.lock:
+            records=self._records()
+            records[project_id]={"root":str(root),"recipe":str(recipe) if recipe else None}
+            self.path.parent.mkdir(parents=True,exist_ok=True)
+            with tempfile.NamedTemporaryFile(mode="w",encoding="utf-8",dir=self.path.parent,delete=False) as f:
+                temp=Path(f.name)
+                json.dump(records,f,indent=2)
+            temp.replace(self.path)
+        return self.public(project_id)
+    def get(self,project_id):
+        if project_id=="demo":
+            return {"root":self.demo_root,"recipe":self.demo_root/"recipes/demo.json"}
+        if not isinstance(project_id,str) or not ID.fullmatch(project_id):
+            raise ValueError("Unknown project.")
+        record=self._records().get(project_id)
+        if not record:
+            raise ValueError("Unknown project.")
+        return {"root":Path(record["root"]),"recipe":Path(record["recipe"]) if record["recipe"] else None}
+    def public(self,project_id):
+        item=self.get(project_id)
+        return {"id":project_id,"name":"Built-in demo" if project_id=="demo" else project_id,
+                "can_heal":item["recipe"] is not None,"kind":"demo" if project_id=="demo" else "repository"}
+    def list(self):
+        return [self.public(p) for p in sorted(self._records())]+[self.public("demo")]
+    def inventory(self,project_id):
+        item=self.get(project_id)
+        if project_id=="demo":
+            return scan(item["root"])
+        ref=revision(item["root"])
+        key=(project_id,str(item["root"]),ref)
+        with self.lock:
+            if key not in self.cache:
+                result=inventory(item["root"],ref)
+                self.cache={k:v for k,v in self.cache.items() if k[0]!=project_id}
+                self.cache[key]=result
+            return self.cache[key]
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--registry",default=".veriops/projects.json")
+    commands=parser.add_subparsers(dest="command",required=True)
+    add=commands.add_parser("add")
+    add.add_argument("id")
+    add.add_argument("root")
+    add.add_argument("--recipe")
+    add.add_argument("--trust-execution",action="store_true")
+    commands.add_parser("list")
+    args=parser.parse_args()
+    registry=ProjectRegistry(args.registry,Path.cwd())
+    try:
+        result=registry.add(args.id,args.root,args.recipe,args.trust_execution) if args.command=="add" else registry.list()
+        print(json.dumps(result,indent=2))
+    except (ValueError,OSError,subprocess.SubprocessError) as exc:
+        parser.exit(1,"Registration failed: "+(str(exc) if isinstance(exc,ValueError) else type(exc).__name__)+"\n")
+
+if __name__=="__main__":
+    main()
