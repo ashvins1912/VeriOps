@@ -121,6 +121,19 @@ def test_real_http_provider_red_and_green(tmp_path,target,monkeypatch):
             result=heal(root,tmp_path/"patch-proposal/recipe.json",tmp_path/"verified")
             assert result["status"]=="verified"
             assert result["green"]["exit_code"]==0
+            registry=ProjectRegistry(tmp_path/"provider-projects.json",Path.cwd())
+            registry.add("actual",root,trusted=True)
+            store=AuditStore(Path.cwd(),tmp_path/"provider-runs",registry=registry)
+            body={"project_id":"actual","kind":"test","files":["src/service.py"],"finding":"Unexpected state","adapter":"pytest","expected_failures":[],"send_source":True}
+            job=store.start_proposal(body)
+            for _ in range(100):
+                detail=store.detail(job["id"])
+                if detail["status"]!="running":
+                    break
+                time.sleep(.05)
+            assert detail["status"]=="proposed", detail
+            assert detail["proposal"]["path"].endswith("test_new.py")
+            assert detail["patch"] is None
         finally:
             server.shutdown()
             thread.join(timeout=5)

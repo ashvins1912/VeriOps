@@ -1,4 +1,5 @@
 import json
+import hashlib
 import threading
 import time
 from urllib.error import HTTPError
@@ -14,7 +15,7 @@ def api(tmp_path):
         (output / "system-map.before.json").write_text('{"findings":[{"rule":"TENANT_SCOPE"}]}')
         (output / "system-map.json").write_text('{"findings":[]}')
         (output / "verified.patch").write_text("demo diff")
-        return {"status":"verified","red":{"exit_code":1,"tests":6,"failures":["a"]},"green":{"exit_code":0,"tests":10}}
+        return {"status":"verified","patch_sha256":hashlib.sha256(b"demo diff").hexdigest(),"red":{"exit_code":1,"tests":6,"failures":["a"]},"green":{"exit_code":0,"tests":10}}
     store = AuditStore(tmp_path, tmp_path / "runs", runner=runner)
     server = make_server(store, port=0)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -46,6 +47,9 @@ def test_run_lifecycle_and_persistence(api):
     assert detail["after"]["findings"] == []
     assert detail["patch"] == "demo diff"
     assert AuditStore(store.root, store.directory).list()[0]["id"] == run["id"]
+    (store.directory/run["id"]/"verified.patch").write_text("tampered")
+    detail=request(base, "/api/runs/" + run["id"])[1]
+    assert detail["patch"] is None and detail["status"]=="blocked"
 
 def test_rejects_untrusted_recipe_origin_and_path(api):
     base, _ = api

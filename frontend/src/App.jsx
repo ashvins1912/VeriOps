@@ -11,7 +11,7 @@ function report(run){
   const lines = ['# VeriOps audit report','','Project: '+clean(run.project_id||'demo'),'Run: '+clean(run.id),'Status: '+clean(run.status),'Revision: '+clean(run.baseline_ref||inventory.revision),'','## Architecture inventory','','```mermaid','flowchart LR','  R[Git revision] --> S[Source discovery]','  S --> A[API routes: '+(inventory.routes?.length||0)+']','  S --> D[Database models: '+(inventory.database_models?.length||0)+']','  S --> Q[Queue consumers: '+(inventory.consumers?.length||0)+']','  S --> F[Static review leads]','  F --> V[Verification gate]','```','','## Review leads','','| Rule | Source | Description |','|---|---|---|', ...findings.map(f=>'| '+clean(f.rule)+' | '+clean(f.file)+':'+clean(f.line)+' | '+clean(f.summary)+' |'),'','## Verification','','RED exit: '+clean(run.red?.exit_code),'GREEN exit: '+clean(run.green?.exit_code),'','### RED reproductions',...(run.red?.failures||[]).map(f=>'- '+clean(f)),'','### Verified changed files',...(run.changed_files||[]).map(f=>'- '+clean(f)),'',clean(run.diff_stat),'','Coverage: '+clean(inventory.coverage||'Python AST inventory.'),'','Static findings are review leads, not confirmed vulnerabilities. Only a successful RED/GREEN run exports a verified patch.'];
   return lines.join('\n')+'\n';
 }
-const tabs = [['overview','Overview'],['findings','Findings'],['map','System map'],['runs','Audit history'],['evidence','Evidence']];
+const tabs = [['overview','Overview'],['findings','Findings'],['map','System map'],['runs','Audit history'],['evidence','Evidence'],['proposals','AI proposals']];
 const rules = {
   LOG_SENSITIVE: ['Sensitive logging','Sensitive-named input reaches a log sink.','Omit raw principal and payload from logs.'],
   TENANT_SCOPE: ['Tenant isolation','Order reads lack a tenant predicate.','Bind the trusted principal’s tenant to the lookup.'],
@@ -40,6 +40,15 @@ export default function App(){
   const [online,setOnline] = useState(false);
   const [canRun,setCanRun] = useState(false);
   const [role,setRole] = useState('');
+  const [aiConfigured,setAiConfigured] = useState(false);
+  const [githubAvailable,setGithubAvailable] = useState(false);
+  const [kind,setKind] = useState('test');
+  const [adapter,setAdapter] = useState('pytest');
+  const [files,setFiles] = useState('');
+  const [finding,setFinding] = useState('');
+  const [expected,setExpected] = useState('');
+  const [consent,setConsent] = useState(false);
+  const lines = value => value.split('\n').map(s=>s.trim()).filter(Boolean);
   const [token,setToken] = useState('');
   const [authVersion,setAuthVersion] = useState(0);
   function saveToken(e){e.preventDefault(); if(token)sessionStorage.setItem('veriops-token',token);else sessionStorage.removeItem('veriops-token');setToken('');setOnline(false);setCanRun(false);setMap(null);setRuns([]);setSelected(null);setDetail(null);setAuthVersion(v=>v+1);}
@@ -60,8 +69,8 @@ export default function App(){
         const [history,inventory]=await Promise.all([api('/runs'+suffix),api('/system-map'+suffix)]);
         const id = selected || history[0]?.id;
         const run = id ? await api('/runs/'+id) : null;
-        if(!stopped){setOnline(health.status==='ok');setRole(health.role||'');setCanRun(health.can_run===true);setRuns(history);setMap(inventory);setDetail(run);setError('');}
-      } catch(e){if(!stopped){setOnline(false);setCanRun(false);setRole('');setError(e.message);}}
+        if(!stopped){setOnline(health.status==='ok');setRole(health.role||'');setAiConfigured(health.ai_configured===true);setGithubAvailable(health.github_cli_available===true);setCanRun(health.can_run===true);setRuns(history);setMap(inventory);setDetail(run);setError('');}
+      } catch(e){if(!stopped){setOnline(false);setCanRun(false);setRole('');setAiConfigured(false);setGithubAvailable(false);setError(e.message);}}
       finally{if(!stopped)timer=setTimeout(tick,1800);}
     }
     tick();return ()=>{stopped=true;clearTimeout(timer);};
@@ -73,13 +82,21 @@ export default function App(){
       setRuns(old=>[run,...old.filter(r=>r.id!==run.id)]);setSelected(run.id);setDetail(run);setTab('overview');
     }catch(e){setError(e.message);}finally{setStarting(false);}
   }
+  async function propose(e){
+    e.preventDefault();
+    setStarting(true);setError('');
+    try {
+      const run=await api('/proposals',{method:'POST',body:JSON.stringify({project_id:projectId,kind,adapter,files:lines(files),finding,expected_failures:kind==='patch'?lines(expected):[],send_source:consent})});
+      setRuns(old=>[run,...old.filter(r=>r.id!==run.id)]);setSelected(run.id);setDetail(run);setConsent(false);
+    } catch(e){setError(e.message);} finally{setStarting(false);}
+  }
   const inventory=detail?.mode==='scan' ? (detail?.after || map) : phase==='before' ? (detail?.before || map) : (detail?.after || map);
   const findings=(inventory?.findings || []).filter(f=>[f.rule,f.file,f.summary].join(' ').toLowerCase().includes(query.toLowerCase()));
   const active=detail?.status==='running';
   return <div className="shell">
     <aside className="sidebar">
       <div className="brand"><div className="mark">V</div><div>VeriOps<small>VERIFICATION CONSOLE</small></div></div>
-      <div className="workspace"><span>WORKSPACE</span><select aria-label="Connected repository" value={projectId||''} onChange={e=>{setProjectId(e.target.value);setSelected(null);setDetail(null);setRuns([]);setMap(null);setPhase('before');}}>{projects.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select><small>{project?.can_heal?'Trusted recipe enabled':'Read-only source scan'}</small></div>
+      <div className="workspace"><span>WORKSPACE</span><select aria-label="Connected repository" value={projectId||''} onChange={e=>{setProjectId(e.target.value);setSelected(null);setDetail(null);setRuns([]);setMap(null);setPhase('before');setConsent(false);setFiles('');setFinding('');setExpected('');}}>{projects.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select><small>{project?.can_heal?'Trusted recipe enabled':project?.can_execute?'Trusted test execution enabled':'Read-only source scan'}</small></div>
       <nav aria-label="Main navigation">{tabs.map(([id,name],i)=><button className={tab===id?'nav active':'nav'} key={id} onClick={()=>setTab(id)}><span className="nav-index">0{i+1}</span>{name}</button>)}</nav>
       <div className="side-bottom"><span className="local-dot"/> Local-only mode<p>No deployment or automatic source changes.</p></div>
     </aside>
@@ -88,7 +105,7 @@ export default function App(){
       <details className="panel"><summary>Local access {role && '· '+role}</summary><form className="actions" onSubmit={saveToken}><label htmlFor="access-token">Access token</label><input id="access-token" type="password" autoComplete="off" value={token} onChange={e=>setToken(e.target.value)} placeholder="Configured operator or viewer token"/><button type="submit">Apply token / clear if blank</button></form><p className="muted">Only required if local role authentication is configured. Token stays in this browser tab.</p></details>
       {projectId==='demo' && <div className="panel"><strong>Connect your codebase</strong><p className="muted">From the VeriOps directory, register a real local Git checkout. Refresh the repository selector automatically.</p><code>python -m veriops.projects add my-project /path/to/repo</code></div>}
       {error && <div className="alert" role="alert">{error}</div>}
-      <div className="subline">Discover. Reproduce. Remediate. Verify. <span>Only verified patches are exportable.</span></div>
+      <div className="subline">Discover. Reproduce. Remediate. Verify. <span>Candidate proposals are unverified; verified patches require GREEN evidence.</span></div>
       {tab==='overview' && <>
         <section className="hero"><div><div className="eyebrow">VERIFICATION-FIRST ENGINE</div><h2>Prove the failure.<br/>Then prove the fix.</h2><p>{projectId==='demo'?'Replay the built-in demo against its historical vulnerable commit.':'Scan committed source in your connected Git checkout. Enable a trusted recipe locally to reproduce a failure and verify a patch.'}</p></div><div className="hero-result"><small>SELECTED RUN</small><Status value={detail?.status}/><strong>{detail?.id?.slice(0,8) || 'No run yet'}</strong><small>{formatDate(detail?.created_at)}</small></div></section>
         <div className="stats"><Stat label="Service files" value={count(map,'services')} detail="Source inventory"/><Stat label="API routes" value={count(map,'routes')} detail="Declared endpoints"/><Stat label="RED findings" value={count(detail?.before,'findings')} detail="Pre-fix review leads"/><Stat label="GREEN tests" value={detail?.green?.tests ?? '—'} detail="Historical regression suite"/></div>
@@ -96,9 +113,26 @@ export default function App(){
         <div className="two"><Gate name="RED · Reproduction" stage={detail?.red} success={detail?.red?.exit_code===1 && detail?.status==='verified'}/><Gate name="GREEN · Regression" stage={detail?.green} success={detail?.green?.exit_code===0 && detail?.status==='verified'}/></div>
         {detail?.error && <div className="alert">{detail.error}</div>}
       </>}
-      {tab==='findings' && <section className="panel"><div className="section-head"><h2>Static review leads</h2><div className="actions"><select aria-label="Audit phase" value={phase} onChange={e=>setPhase(e.target.value)}><option value="before">Before patch</option><option value="after">After patch</option></select><input aria-label="Search findings" placeholder="Search findings…" value={query} onChange={e=>setQuery(e.target.value)}/></div></div><p className="muted">{detail?.[phase] ? 'Selected run snapshot' : 'Current checkout — run an audit for historical evidence'}. Findings are review leads, not a comprehensive security verdict.</p>{findings.length?findings.map((f,i)=><article className="finding" key={i}><div className="section-head"><h3>{rules[f.rule]?.[0]||f.rule}</h3><span className="tag">Review required</span></div><p>{f.summary}</p><code>{f.file}:{f.line}</code><p className="muted">{rules[f.rule]?.[2]}</p></article>):<Empty>No matching review leads.</Empty>}</section>}
+      {tab==='findings' && <section className="panel"><div className="section-head"><h2>Static review leads</h2><div className="actions"><select aria-label="Audit phase" value={phase} onChange={e=>setPhase(e.target.value)}><option value="before">Before patch</option><option value="after">After patch</option></select><input aria-label="Search findings" placeholder="Search findings…" value={query} onChange={e=>setQuery(e.target.value)}/></div></div><p className="muted">{detail?.[phase] ? 'Selected run snapshot' : 'Current checkout — run an audit for historical evidence'}. Findings are review leads, not a comprehensive security verdict.</p>{findings.length?findings.map((f,i)=><article className="finding" key={i}><div className="section-head"><h3>{rules[f.rule]?.[0]||f.rule}</h3><span className="tag">Review required</span></div><p>{f.summary}</p><code>{f.file}:{f.line}</code><p className="muted">{rules[f.rule]?.[2]}</p><button disabled={projectId==='demo'} onClick={()=>{setFiles(f.file);setFinding(f.summary);setKind('test');setConsent(false);setTab('proposals');}}>Prepare reproduction proposal</button></article>):<Empty>No matching review leads.</Empty>}</section>}
       {tab==='map' && <><div className="section-head"><h2>Current source inventory</h2><button disabled={!map} onClick={()=>download('system-map.json',pretty(map))}>Export JSON</button></div><section className="panel">{map?.revision&&<><p className="muted">Commit: <code>{map.revision}</code></p><p className="muted">{map.coverage} Scanned: {map.scanned_files}; skipped by limits: {map.skipped_files}.</p></>}<h3>Service entry points</h3><Table headers={['Source file','Entry points']} rows={map?.services?.map(s=>[<code>{s.file}</code>,s.entry_points.join(', ')||'—'])}/><h3>API routes</h3><Table headers={['Method','Path','Handler']} rows={map?.routes?.map(r=>[<span className="tag">{r.method}</span>,<code>{r.path}</code>,r.handler])}/><h3>Queue consumers</h3><Table headers={['Topic','Handler','Source']} rows={map?.consumers?.map(r=>[r.topic,r.handler,r.file])}/><h3>Database models</h3><Table headers={['Table','Source']} rows={map?.database_models?.map(r=>[r.table,r.file])}/><h3>Sensitive flow candidates</h3><Table headers={['Ingress fields','Sink','Source']} rows={map?.sensitive_flow_candidates?.map(r=>[r.ingress_names.join(', '),r.sink,r.file+':'+r.line])}/><h3>Parse errors</h3><Table headers={['Source','Error']} rows={map?.parse_errors?.map(r=>[r.file,r.error])}/></section></>}
-      {tab==='runs' && <section className="panel"><div className="section-head"><h2>Audit runs</h2><span className="muted">{runs.length} recorded</span></div><Table headers={['Run ID','Created','Status','Action']} rows={runs.map(r=>[<code>{r.id.slice(0,8)}</code>,formatDate(r.created_at),<Status value={r.status}/>,<button onClick={()=>{setSelected(r.id);setDetail(r);setTab('evidence');}}>Inspect</button>])}/></section>}
+      {tab==='runs' && <section className="panel"><div className="section-head"><h2>Audit runs</h2><span className="muted">{runs.length} recorded</span></div><Table headers={['Run ID','Created','Status','Action']} rows={runs.map(r=>[<code>{r.id.slice(0,8)}</code>,formatDate(r.created_at),<Status value={r.status}/>,<button onClick={()=>{setSelected(r.id);setDetail(r);setTab(r.mode?.startsWith('propose_')?'proposals':'evidence');}}>Inspect</button>])}/></section>}
+      {tab==='proposals' && <>
+        <section className="panel"><div className="section-head"><h2>AI-assisted remediation</h2><Status value={aiConfigured?'configured':'not configured'}/></div>
+          <p className="muted">The provider receives only the committed code files you select. Review them for secrets before consenting. Generated code is unverified until independently tested.</p>
+          {!aiConfigured&&<p className="muted">Configure VERIOPS_AI_BASE_URL, VERIOPS_AI_MODEL and optionally VERIOPS_AI_API_KEY in the server environment and restart.</p>}
+          {projectId==='demo'?<Empty>Select a registered real repository first.</Empty>:<form className="proposal-form" onSubmit={propose}>
+            <label>Proposal type<select value={kind} onChange={e=>{setKind(e.target.value);setConsent(false);}}><option value="test">Reproduction test</option><option value="patch">Candidate fix (requires RED)</option></select></label>
+            <label>Test adapter<select value={adapter} onChange={e=>{setAdapter(e.target.value);setConsent(false);}}><option value="pytest">Python / pytest</option><option value="node">Node.js native test</option><option value="maven">Java / Maven</option><option value="gradle">Java / Gradle</option></select></label>
+            <label>Committed source paths (one per line)<textarea rows={4} required value={files} onChange={e=>{setFiles(e.target.value);setConsent(false);}} placeholder="src/service.py"/></label>
+            <label>Finding and expected behavior<textarea rows={4} required maxLength={4000} value={finding} onChange={e=>{setFinding(e.target.value);setConsent(false);}}/></label>
+            {kind==='patch'&&<><label>Expected failing test IDs (one per line)<textarea rows={3} required value={expected} onChange={e=>{setExpected(e.target.value);setConsent(false);}}/></label>{!project?.can_execute&&<p className="alert">Enable trusted execution locally with --trust-execution before requesting a patch.</p>}</>}
+            <label className="consent"><input type="checkbox" checked={consent} onChange={e=>setConsent(e.target.checked)}/>I reviewed the selected source and authorize sending it to the configured AI provider. For a patch, I authorize the trusted RED test run.</label>
+            <button className="primary" disabled={!online||!canRun||!aiConfigured||running||!consent||!lines(files).length||!finding.trim()||(kind==='patch'&&(!project?.can_execute||!lines(expected).length))}>{running?'Working…':'Generate proposal'}</button>
+          </form>}
+        </section>
+        {detail?.mode?.startsWith('propose_')&&<section className="panel"><div className="section-head"><h2>Proposal result</h2><Status value={detail.status}/></div>{detail.error&&<p className="alert">{detail.error}</p>}{detail.proposal&&<><p className="muted">Unverified proposal — review before committing tests or applying any change.</p><pre className="diff">{detail.proposal.content||detail.proposal.patch}</pre><div className="actions"><button onClick={()=>download('proposal.json',pretty(detail.proposal))}>Download proposal JSON</button>{detail.proposal.content&&<button onClick={()=>download(detail.proposal.path.split('/').at(-1),detail.proposal.content,'text/plain')}>Download proposed test</button>}{detail.proposal.patch&&<button onClick={()=>download('candidate.patch',detail.proposal.patch,'text/plain')}>Download unverified candidate</button>}</div>{detail.candidate_recipe&&<><p className="muted">Candidate recipe saved locally. Review the patch, then register this recipe with trusted execution and use Verify remediation.</p><code>{'.veriops/runs/'+detail.id+'/proposal/recipe.json'}</code></>}</>}{detail.red&&<Gate name="RED reproduction evidence" stage={detail.red} success={detail.red.exit_code===1}/>}</section>}
+        <section className="panel"><h2>GitHub publication</h2><p className="muted">{githubAvailable?'GitHub CLI detected. Authentication and remote base are checked at publication.':'Install GitHub CLI to publish verified remediation pull requests.'} Use the documented local publication command after review. No automatic merge.</p><code>python -m veriops.github_publish --help</code></section>
+      </>}
       {tab==='evidence' && <>{!detail?<Empty>Start an audit or select a run from Audit history.</Empty>:<><section className="panel"><div className="section-head"><h2>Run {detail.id.slice(0,8)}</h2><Status value={detail.status}/></div><p className="muted">{detail.mode==='scan'?'Read-only snapshot:':'Baseline:'} <code>{detail.baseline_ref||'Pending'}</code></p><div className="actions"><button onClick={()=>download('run-'+detail.id+'.json',pretty(detail))}>Export evidence JSON</button><button onClick={()=>download('VERIOPS_REPORT.md',report(detail),'text/markdown')}>Export Markdown report</button><button disabled={!detail.patch||detail.status!=='verified'} onClick={()=>download('verified.patch',detail.patch,'text/plain')}>Download verified patch</button></div>{detail.error&&<p className="alert">{detail.error}</p>}</section><div className="two"><Gate name="RED evidence" stage={detail.red} success={detail.red?.exit_code===1&&detail.status==='verified'}/><Gate name="GREEN evidence" stage={detail.green} success={detail.green?.exit_code===0&&detail.status==='verified'}/></div><section className="panel"><h2>Verified source diff</h2>{detail.patch?<pre className="diff">{detail.patch}</pre>:<Empty>A patch is available only after successful verification.</Empty>}</section></>}</>}
       <footer>VeriOps · Connected Git repositories · Human-reviewed remediation recipes · No automatic deployment</footer>
     </main>

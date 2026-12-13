@@ -161,7 +161,7 @@ Register or update the project:
 python -m veriops.projects add my-project ../my-project --recipe /absolute/path/recipe.json --trust-execution
 ```
 
-Choose **Verify remediation**. VeriOps uses the actual registered repository and its historical baseline, checks exact RED failures, applies only source changes in a detached worktree, then runs the complete pytest suite. A verified patch is exported only after GREEN succeeds. The live checkout is unchanged. Install target dependencies in the VeriOps environment first; only execute trusted projects and recipes, preferably in a disposable environment without secrets. Git worktrees are not a security sandbox. Java/Node discovery is read-only; their native test adapters and automatic AI test/patch authoring are not implemented.
+Choose **Verify remediation**. VeriOps uses the actual registered repository and its historical baseline, checks exact RED failures, applies only source changes in a detached worktree, then runs the complete pytest suite. A verified patch is exported only after GREEN succeeds. The live checkout is unchanged. Install target dependencies in the VeriOps environment first; only execute trusted projects and recipes, preferably in a disposable environment without secrets. Git worktrees are not a security sandbox. Native Java and Node adapters are documented below; their discovery remains heuristic. AI proposals are reviewed, not automatically applied.
 
 Registry and audit histories live locally in ignored `.veriops/` files. The UI cannot register arbitrary paths or commands; registration is an explicit local CLI operation. API extensions: GET /api/projects; GET /api/system-map?project=ID; GET /api/runs?project=ID; POST /api/runs with {"project_id":"ID","mode":"scan"} or mode heal. No credentials are sent to the UI.
 
@@ -228,3 +228,22 @@ Trusted project tests execute local code. A Git worktree is not a security sandb
 use an isolated disposable environment without sensitive credentials. AI requests
 and actual GitHub PR creation require your configured provider and authorized
 GitHub account; CI cannot prove access to those external accounts.
+
+## Dashboard AI proposals and integrity verification
+
+Register a real checkout with `python -m veriops.projects add my-project ../my-project`.
+To authorize test execution without installing a recipe yet, add `--trust-execution`.
+Configure the provider in the VeriOps server's environment, restart, and open **AI proposals**.
+Select only reviewed committed source files, describe the finding, and authorize disclosure.
+A patch proposal requires a committed failing test and the exact expected failure IDs; the
+RED run must pass its gate before the provider is asked for a fix. Proposals are saved in
+the run's local proposal directory. Review and commit tests manually, or register a reviewed
+candidate recipe, then click **Verify remediation**. Proposal jobs appear in project history.
+Neither AI output nor its candidate patch is labeled verified. The exported verified patch
+is now bound to a SHA-256 digest; legacy runs lacking a digest need to be reverified.
+
+CI exercises the actual HTTP provider contract against a local controlled test server,
+not a real model account. Configure your own provider to validate real inference.
+GitHub dry-run verification is tested without publishing; an authenticated live PR requires
+your GitHub account and explicit approval. Browser-native OAuth and internet-facing
+multi-user authentication remain out of scope for the local console.
