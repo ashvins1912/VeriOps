@@ -7,7 +7,7 @@ import re
 import subprocess
 from .projects import git,revision
 from .policy_engine import load_packs,gate_packs
-from .blob_reader import tree_bytes,scoped_batch,BATCH_FILES,BATCH_BYTES
+from .blob_reader import tree_entries,scoped_batch,BATCH_FILES,BATCH_BYTES
 
 def digest(data):return hashlib.sha256(data).hexdigest()
 def canonical(data):return json.dumps(data,sort_keys=True,separators=(",",":"),ensure_ascii=True).encode()
@@ -26,9 +26,7 @@ def manifest(root,ref=None,packs=None,patch=None):
         for (mode,path),data in scoped_batch(root,ref,batch):
             leaves.append(digest(b"\x00"+mode+b"\0"+path+b"\0"+hashlib.sha256(data).digest()))
         batch.clear();pending=0
-    for row in tree_bytes(root,ref).split(b"\0"):
-        if not row:continue
-        meta,path=row.split(b"\t",1);mode,kind,sha,size=meta.split()
+    for mode,kind,sha,size,path in tree_entries(root,ref):
         if kind!=b"blob" or int(size)>262144 or len(leaves)+len(batch)>=1500 or total+int(size)>20*1024*1024:
             omitted+=1;continue
         length=int(size)

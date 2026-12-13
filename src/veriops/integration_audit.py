@@ -3,7 +3,8 @@ import re
 from urllib.parse import urlsplit
 from pathlib import PurePosixPath
 from .tracked import tracked
-from .projects import inventory
+from .projects import inventory,revision
+from .analysis_context import analysis_scope
 from .security import redact_data
 
 HTTP=re.compile(r'\b(fetch|axios(?:\.(?:get|post|put|delete|patch))?|(?:requests|httpx|client|HttpClient)\.(?:get|post|put|delete|patch))\s*\(\s*["\x27]([^"\x27\n]{1,500})["\x27]')
@@ -19,8 +20,10 @@ def analyze(registry,ids,snapshots=None):
         findings.append({"rule_id":rule,"severity":severity,"project":item["project"],"file":item["file"],"line":item["line"],"remediation_principle":reason,"status":"review_required"})
     for ident in ids:
         root=registry.get(ident)["root"]
-        snap=snapshots[ident] if snapshots is not None else inventory(root)
-        ref,items,skipped=tracked(root,snap["revision"],lambda p:PurePosixPath(p).suffix in {".py",".js",".jsx",".ts",".tsx",".java",".kt",".proto",".graphql"})
+        ref=snapshots[ident]["revision"] if snapshots is not None else revision(root)
+        with analysis_scope(root,ref):
+            snap=snapshots[ident] if snapshots is not None else inventory(root,ref)
+            ref,items,skipped=tracked(root,ref,lambda p:PurePosixPath(p).suffix in {".py",".js",".jsx",".ts",".tsx",".java",".kt",".proto",".graphql"})
         revisions[ident]=ref;coverage[ident]={"scanned":len(items),"skipped":skipped,"inventory_skipped":snap.get("skipped_files",0)}
         routes.extend({"project":ident,"file":r["file"],"line":r["line"],"path":route_path(r["path"]),"method":r["method"]} for r in snap["routes"])
         events.extend({"project":ident,"file":r["file"],"line":r["line"],"topic":r["topic"],"direction":"consume"} for r in snap["consumers"])

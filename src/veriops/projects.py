@@ -25,6 +25,14 @@ def revision(root):
 
 def inventory(root, ref=None, policy_rules=None, snapshot=None, policy_cache=None, cache_scope=None):
     ref = ref or revision(root)
+    # Only committed revisions may enter the shared source scope.
+    if snapshot is None and re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}",ref):
+        from .analysis_context import analysis_scope
+        with analysis_scope(root,ref):
+            return _inventory(root,ref,policy_rules,snapshot,policy_cache,cache_scope)
+    return _inventory(root,ref,policy_rules,snapshot,policy_cache,cache_scope)
+
+def _inventory(root,ref,policy_rules,snapshot,policy_cache,cache_scope):
     if snapshot is not None:
         sources,skipped=snapshot
     else:

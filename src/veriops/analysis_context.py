@@ -15,9 +15,10 @@ class AnalysisContext:
         self.blobs={}
         self.payload_bytes=0
         self.tree=None
+        self.tree_index=None
         self.asts={}
         self.ast_nodes=0
-        self.stats={"tree_reads":0,"tree_reuses":0,"blob_batches":0,"blobs_read":0,"blobs_reused":0,"ast_parses":0,"ast_reuses":0}
+        self.stats={"tree_reads":0,"tree_reuses":0,"blob_batches":0,"blobs_read":0,"blobs_reused":0,"ast_parses":0,"ast_reuses":0,"tree_index_builds":0,"tree_index_reuses":0}
     def matches(self,root,ref):
         return self.root==Path(root).resolve() and self.ref==ref
     def read_tree(self,read):
@@ -67,7 +68,7 @@ def parse_source(source):
         return ctx.asts[key]
     tree=ast.parse(source)
     ctx.stats["ast_parses"]+=1
-    if len(ctx.asts)<200:
+    if len(ctx.asts)<1500:
         count=sum(1 for _ in ast.walk(tree))
         if ctx.ast_nodes+count<=100000:
             ctx.asts[key]=tree;ctx.ast_nodes+=count
@@ -79,10 +80,14 @@ def current(root,ref):
 
 @contextmanager
 def analysis_scope(root,ref):
+    existing=current(root,ref)
+    if existing is not None:
+        yield existing
+        return
     ctx=AnalysisContext(root,ref)
     token=_current.set(ctx)
     try:
         yield ctx
     finally:
-        ctx.blobs.clear();ctx.tree=None;ctx.payload_bytes=0;ctx.asts.clear();ctx.ast_nodes=0
+        ctx.blobs.clear();ctx.tree=None;ctx.tree_index=None;ctx.payload_bytes=0;ctx.asts.clear();ctx.ast_nodes=0
         _current.reset(token)
