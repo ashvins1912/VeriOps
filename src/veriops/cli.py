@@ -89,6 +89,12 @@ def main():
     bench.add_argument("--output")
     bench.add_argument("--dataset",help="Locally labeled JSON benchmark cases")
     bench.add_argument("--acceptance",help="Explicit holdout acceptance policy JSON; requires --dataset")
+    backup=commands.add_parser("state-backup",help="Create and verify a private local metadata backup without overwriting existing files")
+    backup.add_argument("--database",required=True)
+    backup.add_argument("--destination",required=True)
+    drill=commands.add_parser("state-recovery-drill",help="Verify a backup and restore only into a temporary isolated database")
+    drill.add_argument("--backup",required=True)
+    drill.add_argument("--sha256",required=True)
     scale=commands.add_parser("scale-profile",help="Measure bounded synthetic repository scans")
     scale.add_argument("--files",type=int,default=1000)
     scale.add_argument("--output")
@@ -118,6 +124,12 @@ def main():
                 text=stream.read(100001)
             if len(text)>100000:raise ValueError("Spec exceeds limit.")
             return text
+        if args.command=="state-backup":
+            from .state_backup import backup_state
+            emit(backup_state(args.database,args.destination));return 0
+        if args.command=="state-recovery-drill":
+            from .state_backup import recovery_drill
+            emit(recovery_drill(args.backup,args.sha256));return 0
         if args.command=="semantic-index":
             from .semantic_index import index
             if args.index_cache:
