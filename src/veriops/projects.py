@@ -105,8 +105,8 @@ class ProjectRegistry:
         if Path(git(root,"rev-parse","--show-toplevel").decode().strip()).resolve()!=root:
             raise ValueError("Register the Git repository root.")
         revision(root)
-        if bool(recipe)!=bool(trusted):
-            raise ValueError("A recipe requires explicit --trust-execution, and vice versa.")
+        if recipe and not trusted:
+            raise ValueError("A recipe requires explicit --trust-execution.")
         if recipe:
             recipe=Path(recipe).resolve(strict=True)
             ref=json.loads(recipe.read_text(encoding="utf-8")).get("baseline_ref","")
@@ -117,7 +117,7 @@ class ProjectRegistry:
             records=self._records()
             if project_id in records and Path(records[project_id]['root']) != root:
                 raise ValueError('Use a new project ID for a different repository to preserve audit history.')
-            records[project_id]={"root":str(root),"recipe":str(recipe) if recipe else None}
+            records[project_id]={"root":str(root),"recipe":str(recipe) if recipe else None,"trusted":bool(trusted)}
             self.path.parent.mkdir(parents=True,exist_ok=True)
             with tempfile.NamedTemporaryFile(mode="w",encoding="utf-8",dir=self.path.parent,delete=False) as f:
                 temp=Path(f.name)
@@ -126,17 +126,17 @@ class ProjectRegistry:
         return self.public(project_id)
     def get(self,project_id):
         if project_id=="demo":
-            return {"root":self.demo_root,"recipe":self.demo_root/"recipes/demo.json"}
+            return {"root":self.demo_root,"recipe":self.demo_root/"recipes/demo.json","trusted":True}
         if not isinstance(project_id,str) or not ID.fullmatch(project_id):
             raise ValueError("Unknown project.")
         record=self._records().get(project_id)
         if not record:
             raise ValueError("Unknown project.")
-        return {"root":Path(record["root"]),"recipe":Path(record["recipe"]) if record["recipe"] else None}
+        return {"root":Path(record["root"]),"recipe":Path(record["recipe"]) if record["recipe"] else None,"trusted":record.get("trusted",bool(record["recipe"]))}
     def public(self,project_id):
         item=self.get(project_id)
         return {"id":project_id,"name":"Built-in demo" if project_id=="demo" else project_id,
-                "can_heal":item["recipe"] is not None,"kind":"demo" if project_id=="demo" else "repository"}
+                "can_heal":item["recipe"] is not None and item["trusted"],"can_execute":item["trusted"],"kind":"demo" if project_id=="demo" else "repository"}
     def list(self):
         return [self.public(p) for p in sorted(self._records())]+[self.public("demo")]
     def inventory(self,project_id):

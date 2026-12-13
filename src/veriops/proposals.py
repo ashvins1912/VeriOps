@@ -78,9 +78,40 @@ def reproduce(root,ref,adapter,expected,output):
             result=pytest_run(checkout,output,"red",["tests/veriops_audit/"]) if adapter=="pytest" else native_run(checkout,output,"red",adapter)
             if result["exit_code"]!=1 or result["errors"] or result["skipped"] or result["failures"]!=sorted(expected):
                 raise GateError("RED gate did not reproduce the expected failures.")
+            if git(checkout,"status","--porcelain","--untracked-files=all") or git(checkout,"rev-parse","HEAD")!=ref:
+                raise GateError("RED test execution modified the worktree.")
             return result
         finally:
             git(root,"worktree","remove","--force",str(checkout))
+
+def create_proposal(root, output, kind, files, finding, adapter="pytest", expected=None):
+    """Create an unverified proposal; caller must enforce source/execute consent."""
+    root, output = Path(root).resolve(), Path(output).resolve()
+    if kind not in {"test","patch"} or adapter not in ADAPTERS:
+        raise ValueError("Unsupported proposal type or adapter.")
+    if not isinstance(files,list) or not 1 <= len(files) <= 12 or any(not isinstance(f,str) for f in files) or len(set(files)) != len(files):
+        raise ValueError("Select one to twelve unique committed source files.")
+    if not isinstance(finding,str) or not 1 <= len(finding.strip()) <= 4000:
+        raise ValueError("Provide a finding description (1–4000 characters).")
+    expected = expected or []
+    if not isinstance(expected,list) or len(expected)>100 or any(not isinstance(f,str) or not f or len(f)>500 for f in expected) or len(set(expected))!=len(expected):
+        raise ValueError("Provide unique expected failure identifiers.")
+    if kind=="patch" and not expected:
+        raise ValueError("Patch proposals require expected RED failures.")
+    ref = revision(root)
+    if output.is_relative_to(root):
+        raise ValueError("Keep proposals outside the target repository.")
+    output.mkdir(parents=True,exist_ok=False)
+    context=source_context(root,ref,files)
+    red=reproduce(root,ref,adapter,expected,output) if kind=="patch" else None
+    requested='{"path":"permitted test path","content":"complete deterministic test source"}' if kind=="test" else '{"patch":"unified Git diff modifying production source only"}'
+    prompt=json.dumps({"finding":finding,"adapter":adapter,"source":context,"red_evidence":red,"requested_output":requested})
+    result=validate_proposal(model_request(prompt,os.environ.get("VERIOPS_AI_BASE_URL",""),os.environ.get("VERIOPS_AI_MODEL",""),os.environ.get("VERIOPS_AI_API_KEY")),kind)
+    (output/"proposal.json").write_text(json.dumps(result,indent=2)+"\n",encoding="utf-8")
+    if kind=="patch":
+        (output/"candidate.patch").write_text(result["patch"]+"\n",encoding="utf-8")
+        (output/"recipe.json").write_text(json.dumps({"baseline_ref":ref,"adapter":adapter,"patch":"candidate.patch","expected_failures":expected},indent=2)+"\n",encoding="utf-8")
+    return result
 
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
@@ -99,22 +130,7 @@ def main(argv=None):
     if args.kind=="patch" and not args.trust_execution:
         parser.error("Patch proposals require --trust-execution and a real RED run.")
     try:
-        root=Path(args.root).resolve()
-        ref=revision(root)
-        output=Path(args.output).resolve()
-        if output.is_relative_to(root):
-            raise ValueError("Keep proposals outside the target repository.")
-        output.mkdir(parents=True,exist_ok=False)
-        context=source_context(root,ref,args.file)
-        red=reproduce(root,ref,args.adapter,args.expected_failure,output) if args.kind=="patch" else None
-        requested='{"path":"permitted test path","content":"complete deterministic test source"}' if args.kind=="test" else '{"patch":"unified Git diff modifying production source only"}'
-        prompt=json.dumps({"finding":args.finding,"adapter":args.adapter,"source":context,"red_evidence":red,"requested_output":requested})
-        endpoint=os.environ.get("VERIOPS_AI_BASE_URL","")
-        result=validate_proposal(model_request(prompt,endpoint,os.environ.get("VERIOPS_AI_MODEL",""),os.environ.get("VERIOPS_AI_API_KEY")),args.kind)
-        (output/"proposal.json").write_text(json.dumps(result,indent=2)+"\n",encoding="utf-8")
-        if args.kind=="patch":
-            (output/"candidate.patch").write_text(result["patch"]+"\n",encoding="utf-8")
-            (output/"recipe.json").write_text(json.dumps({"baseline_ref":ref,"adapter":args.adapter,"patch":"candidate.patch","expected_failures":args.expected_failure},indent=2)+"\n",encoding="utf-8")
+        create_proposal(args.root,args.output,args.kind,args.file,args.finding,args.adapter,args.expected_failure)
         print("Unverified proposal saved. Review before committing tests or running the verification recipe.")
         return 0
     except Exception as exc:
