@@ -75,3 +75,16 @@ Merge only after all required jobs for the exact final candidate pass. Keep
 legacy native commands, local zero-configuration startup and enterprise QA
 profile operational. Review and test outstanding production boundaries before
 advertising universal accuracy or fully isolated autonomous execution.
+
+## Authorized QA deadline and measurement hardening
+
+The fixed-origin HTTP QA transport now bounds DNS waiting to three seconds,
+with at most four outstanding resolver calls; a stalled native resolver can
+retain its slot until the OS returns. Numeric socket addresses remain pinned.
+HTTP requests use a three-second total transport deadline with socket shutdown
+for trickling responses, including TLS and body reads. Load tests use a dedicated
+bounded executor, report observed peak client request concurrency and issuance
+completeness, and cannot pass the SLA if the request cap truncates measurement.
+The configured duration bounds issuance, not DNS or final request drain.
+Local synthetic regressions cover deadlines; no external target was contacted.
+These controls do not establish production throughput or network-wide deadlines.
