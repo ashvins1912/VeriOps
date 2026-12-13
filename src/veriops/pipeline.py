@@ -26,7 +26,7 @@ def pytest_run(root, output, name, paths):
     env = {k: v for k, v in os.environ.items() if k.upper() in allow}
     env["PYTHONPATH"] = str(root / "src")
     try:
-        result = run_owned([sys.executable, "-m", "pytest", "-q", *paths, f"--junitxml={xml}"], cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True, timeout=120)
+        result = run_owned([sys.executable, "-m", "pytest", "-q", *paths, f"--junitxml={xml}"], cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
     except BaseException:
         xml.unlink(missing_ok=True)
         raise

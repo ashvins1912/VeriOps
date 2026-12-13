@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from typing import Annotated
 
 from .projects import inventory, revision, git
+from .security import redact_data
 
 SHA = re.compile(r"[0-9a-f]{40}")
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
@@ -233,7 +234,7 @@ class Store:
         with self.connect() as conn:
             row=conn.execute("""UPDATE runs SET status=%s,result=%s,error=%s,finished_at=now(),lease=NULL,lease_until=NULL
                     WHERE id=%s AND tenant_id=%s AND status='running' AND lease=%s AND lease_until>now() RETURNING id""",
-                (state,Jsonb(result) if result is not None else None,error,job["id"],job["tenant_id"],job["lease"])).fetchone()
+                (state,Jsonb(redact_data(result)) if result is not None else None,error,job["id"],job["tenant_id"],job["lease"])).fetchone()
             if row:
                 self.event(conn,job["tenant_id"],"worker","run."+state,job["id"])
             return bool(row)

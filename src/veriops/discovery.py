@@ -96,5 +96,6 @@ def write_map(root, output, policy_rules=None):
     result["policy_parse_errors"]=[p["file"] for p in result["parse_errors"]]
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    from .security import redact_data
+    output.write_text(json.dumps(redact_data(result), indent=2) + "\n", encoding="utf-8")
     return result

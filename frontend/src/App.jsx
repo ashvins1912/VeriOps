@@ -55,6 +55,7 @@ export default function App(){
   const [selected,setSelected] = useState(null);
   const [detail,setDetail] = useState(null);
   const [error,setError] = useState('');
+  const [connectionError,setConnectionError]=useState('');
   const [online,setOnline] = useState(false);
   const [canRun,setCanRun] = useState(false);
   const [role,setRole] = useState('');
@@ -94,6 +95,7 @@ export default function App(){
       try{
         const [health,available,packs]=await Promise.all([api('/health'),api('/projects'),api('/policies')]);
         if(stopped) return;
+        setConnectionError('');
         setProjects(available);setPolicyPacks(packs);
         const pid=available.some(p=>p.id===projectId)?projectId:available[0]?.id;
         if(!pid){setProjectId(null);setMap(null);setRuns([]);setDetail(null);setOnline(health.status==='ok');setRole(health.role||'');setCanRun(health.can_run===true);setAiConfigured(health.ai_configured===true);setGithubAvailable(health.github_cli_available===true);setError('');return;}
@@ -103,7 +105,7 @@ export default function App(){
         const id = selected || history[0]?.id;
         const run = id ? await api('/runs/'+id) : null;
         if(!stopped){setOnline(health.status==='ok');setRole(health.role||'');setAiConfigured(health.ai_configured===true);setGithubAvailable(health.github_cli_available===true);setCanRun(health.can_run===true);setRuns(history);setMap(inventory);setDetail(run);}
-      } catch(e){if(!stopped){setOnline(false);setCanRun(false);setRole('');setAiConfigured(false);setGithubAvailable(false);setError(e.message);}}
+      } catch(e){if(!stopped){setOnline(false);setCanRun(false);setRole('');setAiConfigured(false);setGithubAvailable(false);setConnectionError(e.message);}}
       finally{if(!stopped)timer=setTimeout(tick,1800);}
     }
     tick();return ()=>{stopped=true;clearTimeout(timer);};
@@ -185,6 +187,7 @@ export default function App(){
       {connector&&<ConnectRepoModal project={connector==='sync'?project:null} onClose={()=>setConnector(null)} onConnected={connected}/>}
       {removeProject&&<section className="panel" role="dialog" aria-label="Remove project confirmation"><h2>Remove {removeProject.name}?</h2><p className="muted">Audit history remains on disk. Existing local repositories are never deleted.</p>{removeProject.connected_via==='web'&&<label><input type="checkbox" checked={deleteCheckout} onChange={e=>setDeleteCheckout(e.target.checked)}/> Also delete the managed checkout</label>}<div className="actions"><button disabled={repositoryBusy} onClick={removeSelected}>Confirm removal</button><button disabled={repositoryBusy} onClick={()=>setRemoveProject(null)}>Cancel</button></div></section>}
       {!projectId && <div className="panel"><strong>Connect your codebase</strong><p className="muted">Use Connect Codebase to clone from an approved Git host, or register a local checkout with the CLI.</p><code>python -m veriops.projects add my-project /path/to/repo</code></div>}
+      {connectionError && <div className="alert" role="alert">{connectionError}</div>}
       {error && <div className="alert" role="alert">{error}</div>}
       <div className="subline">Discover. Reproduce. Remediate. Verify. <span>Candidate proposals are unverified; verified patches require GREEN evidence.</span></div>
       {tab!=='repositories'&&<RepositorySummary item={repositoryStatuses.find(p=>p.id===projectId)} stale={statusStale} onOpen={()=>setTab('repositories')}/>}

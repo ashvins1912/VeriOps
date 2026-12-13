@@ -245,7 +245,7 @@ def main():
             result = inventory(Path(args.root),policy_rules=load_packs(args.policy_pack,args.policy_directory))
             output=Path(args.output)
             output.parent.mkdir(parents=True,exist_ok=True)
-            output.write_text(json.dumps(result,indent=2)+"\n",encoding="utf-8")
+            output.write_text(json.dumps(redact_data(result),indent=2)+"\n",encoding="utf-8")
             print(json.dumps({k: len(v) for k, v in result.items() if isinstance(v, list)}, indent=2))
             return 1 if result["parse_errors"] else 0
         result = heal(args.root, args.recipe, args.output)
