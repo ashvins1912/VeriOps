@@ -208,7 +208,7 @@ class ProjectRegistry:
         if item.get("connected_via")!="web" or not item["trusted"] or item.get("clone_mode")!="full":
             raise ValueError("Authorize current full-history checkout first.")
         root=item["root"];head=revision(root)
-        files=set(git(root,"ls-tree","-r","--name-only","-z",head).decode().split("\\0"))
+        files=set(git(root,"ls-tree","-r","--name-only","-z",head).decode().split("\0"))
         if "pom.xml" in files:
             adapter="maven"
         elif {"build.gradle","build.gradle.kts"}&files:
