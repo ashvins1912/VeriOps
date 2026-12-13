@@ -44,6 +44,11 @@ class StateStore:
             CREATE TABLE IF NOT EXISTS workspaces (namespace TEXT NOT NULL,id TEXT NOT NULL,payload TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(namespace,id));
             CREATE TABLE IF NOT EXISTS projects (namespace TEXT NOT NULL,id TEXT NOT NULL,payload TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(namespace,id));
             CREATE TABLE IF NOT EXISTS runs (namespace TEXT NOT NULL,id TEXT NOT NULL,project_id TEXT,status TEXT NOT NULL,created_at TEXT NOT NULL,payload TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(namespace,id));
+            CREATE TABLE IF NOT EXISTS local_scan_jobs (
+                namespace TEXT NOT NULL,id TEXT NOT NULL,request_key TEXT NOT NULL,status TEXT NOT NULL,created REAL NOT NULL,payload TEXT NOT NULL,digest TEXT NOT NULL,
+                PRIMARY KEY(namespace,id),UNIQUE(namespace,request_key));
+            CREATE UNIQUE INDEX IF NOT EXISTS active_local_scan ON local_scan_jobs(namespace) WHERE status='running';
+            CREATE INDEX IF NOT EXISTS local_scan_queue ON local_scan_jobs(namespace,status,created,id);
             CREATE UNIQUE INDEX IF NOT EXISTS active_run ON runs(namespace) WHERE status='running';
             CREATE INDEX IF NOT EXISTS project_runs ON runs(namespace,project_id,created_at DESC);
             CREATE INDEX IF NOT EXISTS project_run_status ON runs(namespace,project_id,status,created_at DESC,id DESC);

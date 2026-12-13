@@ -1,0 +1,52 @@
+"""Offline ranking evaluation on frozen, independently labeled tournaments."""
+import hashlib
+import json
+from pathlib import Path
+import re
+from .candidate_ranker import rank_candidates
+from .holdout_acceptance import lower_bound
+
+HEX=re.compile(r"[a-f0-9]{64}")
+def load(path,max_bytes):
+    with Path(path).open("rb") as stream:raw=stream.read(max_bytes+1)
+    if len(raw)>max_bytes:raise ValueError("Candidate benchmark input exceeds budget.")
+    return json.loads(raw),hashlib.sha256(raw).hexdigest()
+
+def evaluate_candidates(dataset,policy_path):
+    cases,digest=load(dataset,4*1024*1024)
+    policy,_=load(policy_path,16384)
+    if not isinstance(policy,dict) or set(policy)!={"dataset_sha256","min_positive_tournaments","min_negative_tournaments","min_top1_lower","min_safe_rejection_lower"}:
+        raise ValueError("Invalid candidate benchmark policy.")
+    if not isinstance(policy["dataset_sha256"],str) or not HEX.fullmatch(policy["dataset_sha256"]):raise ValueError("Invalid dataset digest.")
+    for field in ("min_positive_tournaments","min_negative_tournaments"):
+        if type(policy[field]) is not int or not 1<=policy[field]<=500:raise ValueError("Invalid sample minimum.")
+    for field in ("min_top1_lower","min_safe_rejection_lower"):
+        if type(policy[field]) not in {int,float} or not 0<policy[field]<=1:raise ValueError("Invalid acceptance threshold.")
+    if not isinstance(cases,list) or not 1<=len(cases)<=500:raise ValueError("Bounded tournament list required.")
+    positives=negatives=correct=safe=incorrect=abstained=0
+    scopes=set()
+    for case in cases:
+        if not isinstance(case,dict) or set(case)!={"candidates","acceptable_patch_sha256"}:raise ValueError("Invalid tournament schema.")
+        rows,labels=case["candidates"],case["acceptable_patch_sha256"]
+        if not isinstance(rows,list) or not 1<=len(rows)<=20 or not isinstance(labels,list) or any(not isinstance(x,str) or not HEX.fullmatch(x) for x in labels) or len(set(labels))!=len(labels):
+            raise ValueError("Invalid tournament labels or candidates.")
+        ranking=rank_candidates(rows)
+        scope=(rows[0]["revision"],rows[0]["defect_id"])
+        if scope in scopes:raise ValueError("Duplicate tournament scope.")
+        scopes.add(scope)
+        available={r["patch_sha256"] for r in rows if isinstance(r.get("patch_sha256"),str) and HEX.fullmatch(r["patch_sha256"])}
+        if not set(labels)<=available:raise ValueError("Labels refer to unknown patches.")
+        winner=ranking["winner"]
+        if labels:
+            positives+=1
+            if winner and winner["patch_sha256"] in labels:correct+=1
+            elif winner:incorrect+=1
+            else:abstained+=1
+        else:
+            negatives+=1
+            if winner:incorrect+=1
+            else:safe+=1
+    top1=lower_bound(correct,positives)
+    safe_rejection=lower_bound(safe,negatives)
+    gates={"dataset_digest":digest==policy["dataset_sha256"],"positive_sample":positives>=policy["min_positive_tournaments"],"negative_sample":negatives>=policy["min_negative_tournaments"],"top1_lower":top1>=policy["min_top1_lower"],"safe_rejection_lower":safe_rejection>=policy["min_safe_rejection_lower"]}
+    return {"passed":all(gates.values()),"gates":gates,"dataset_sha256":digest,"tournaments":len(cases),"positive_tournaments":positives,"negative_tournaments":negatives,"top1_correct":correct,"safe_rejections":safe,"incorrect_winners":incorrect,"positive_abstentions":abstained,"top1_accuracy":correct/positives if positives else None,"safe_rejection_rate":safe/negatives if negatives else None,"top1_wilson_lower":top1,"safe_rejection_wilson_lower":safe_rejection,"scope":"Ranking over operator-provided evidence and labels only; does not establish independent test quality, correctness probabilities, or general repair validity."}

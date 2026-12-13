@@ -20,6 +20,20 @@ class JavaSyntax {
             for (CompilationUnitTree unit : task.parse()) {
                 String filename = Path.of(unit.getSourceFile().toUri()).getFileName().toString();
                 String id = filename.substring(0, filename.indexOf('.'));
+                for (ImportTree entry : unit.getImports()) {
+                    String imported = entry.getQualifiedIdentifier().toString();
+                    if (!entry.isStatic() && imported.matches("[A-Za-z_$][A-Za-z0-9_$.]{0,399}") && ++count[0] <= 10000)
+                        out.println(id+"\timport\t"+imported+"\t0");
+                }
+                String pkg = unit.getPackageName() == null ? "" : unit.getPackageName().toString()+".";
+                for (Tree declaration : unit.getTypeDecls()) {
+                    if (declaration instanceof ClassTree type) {
+                        String qualified = pkg+type.getSimpleName();
+                        if (qualified.matches("[A-Za-z_$][A-Za-z0-9_$.]{0,399}") && ++count[0] <= 10000)
+                            out.println(id+"\tqualified_type\t"+qualified+"\t0");
+                    }
+                }
+                if(count[0]>10000) throw new IllegalStateException("symbol budget");
                 new TreeScanner<Void, Void>() {
                     void emit(Tree node, String kind, String name) {
                         if (!name.matches("[A-Za-z_$][A-Za-z0-9_$]{0,199}")) return;

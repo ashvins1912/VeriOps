@@ -102,9 +102,10 @@ sys.exit(0 if first is not second and first==[value] and second==[value] else 17
         finally:
             subprocess.run([*docker,"rm","-f",name],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=15,check=False)
 
-def auto_heal(root,confirm_trusted_code=False,packs=None):
+def auto_heal(root,confirm_trusted_code=False,packs=None,ref=None):
     if confirm_trusted_code is not True:raise ValueError("Explicit trusted execution consent required.")
-    root=Path(root).resolve();ref=revision(root)
+    root=Path(root).resolve();ref=ref or revision(root)
+    if not isinstance(ref,str) or not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}",ref) or git(root,"cat-file","-t",ref).strip()!=b"commit":raise ValueError("Committed revision required.")
     paths=git(root,"ls-tree","-r","--name-only","-z",ref).decode().split("\0")
     if any(re.search(r"(^|/)(?:tests?|e2e|__tests__)/|(?:^|/)test_|_test\.py$|\.test\.|\.spec\.",p,re.I) for p in paths):
         return {"status":"blocked","revision":ref,"reason":"Existing test suite detected; use the full reviewed RED/GREEN recipe."}
