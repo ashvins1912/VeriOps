@@ -3,6 +3,9 @@ import argparse
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import hashlib
+import os
+import shutil
 import mimetypes
 from pathlib import Path
 import re
@@ -14,6 +17,8 @@ from uuid import uuid4
 
 from .discovery import scan
 from .pipeline import heal
+from .proposals import create_proposal
+from .adapters import ADAPTERS
 
 
 def now():
@@ -64,12 +69,23 @@ class AuditStore:
                 if key not in result:
                     result[key] = read_json(folder / name)
             patch = folder / 'verified.patch'
-            result['patch'] = patch.read_text(encoding='utf-8') if result['status'] == 'verified' and patch.is_file() else None
+            result['patch'] = None
+            if result['status'] == 'verified' and patch.is_file():
+                data = patch.read_bytes()
+                digest = result.get('patch_sha256')
+                if digest and hashlib.sha256(data).hexdigest() == digest:
+                    result['patch'] = data.decode('utf-8')
+                elif digest:
+                    result['status'] = 'blocked'
+                    result['error'] = 'Verified patch integrity check failed.'
+            if result['status'] == 'proposed':
+                result['proposal'] = read_json(folder / 'proposal/proposal.json')
+                result['candidate_recipe'] = read_json(folder / 'proposal/recipe.json')
             return result
 
     def start(self, project_id='demo', mode='heal'):
         project = self.registry.get(project_id)
-        if mode not in ('scan','heal') or (mode == 'heal' and not project['recipe']):
+        if mode not in ('scan','heal') or (mode == 'heal' and (not project['recipe'] or not project['trusted'])):
             raise ValueError('Project is not enabled for this operation.')
         with self.lock:
             if self.active:
@@ -82,6 +98,44 @@ class AuditStore:
             self.active = run_id
             threading.Thread(target=self._run, args=(record, folder, project), daemon=True).start()
             return record
+
+    def start_proposal(self, body):
+        required = {'project_id','kind','files','finding','adapter','expected_failures','send_source'}
+        if not isinstance(body,dict) or set(body) != required or body['send_source'] is not True:
+            raise ValueError('Explicit source disclosure consent is required.')
+        project_id, kind = body['project_id'], body['kind']
+        if not isinstance(project_id,str) or project_id == 'demo' or kind not in ('test','patch') or body['adapter'] not in ADAPTERS:
+            raise ValueError('Select a real project and supported proposal type.')
+        project = self.registry.get(project_id)
+        if kind == 'patch' and not project['trusted']:
+            raise ValueError('Enable local trusted execution before reproducing tests.')
+        if not os.environ.get('VERIOPS_AI_BASE_URL') or not os.environ.get('VERIOPS_AI_MODEL'):
+            raise ValueError('Configure the AI provider locally before generating proposals.')
+        with self.lock:
+            if self.active:
+                raise RuntimeError('An audit is already running.')
+            run_id = uuid4().hex
+            folder = self.directory / run_id
+            folder.mkdir()
+            record = {'id':run_id,'project_id':project_id,'mode':'propose_'+kind,'status':'running','created_at':now(),'adapter':body['adapter']}
+            self._save(record)
+            self.active = run_id
+            threading.Thread(target=self._run_proposal,args=(record,folder,project,body),daemon=True).start()
+            return record
+
+    def _run_proposal(self, record, folder, project, body):
+        try:
+            create_proposal(project['root'],folder/'proposal',body['kind'],body['files'],body['finding'],body['adapter'],body['expected_failures'])
+            final = {**record,'status':'proposed'}
+            red = read_json(folder/'proposal/red.json')
+            if red:
+                final['red'] = red
+        except Exception:
+            final = {**record,'status':'blocked','error':'Proposal blocked. Check provider configuration, selected files, or RED evidence.'}
+        finally:
+            with self.lock:
+                self._save({**final,'finished_at':now()})
+                self.active = None
 
     def _run(self, record, folder, project):
         try:
@@ -158,7 +212,7 @@ def make_server(store, port=8000, dist=None, access=None):
             if path.startswith('/api/') and role is None:
                 return
             if path == '/api/health':
-                self.send_data(200, {'status': 'ok', 'mode': 'local-projects', 'role': role, 'can_run': access.permits(role, 'run')})
+                self.send_data(200, {'status': 'ok', 'mode': 'local-projects', 'role': role, 'can_run': access.permits(role, 'run'), 'ai_configured': bool(os.environ.get('VERIOPS_AI_BASE_URL') and os.environ.get('VERIOPS_AI_MODEL')), 'github_cli_available': bool(shutil.which('gh'))})
             elif path == '/api/projects':
                 self.send_data(200, store.registry.list())
             elif path == '/api/system-map':
@@ -194,15 +248,23 @@ def make_server(store, port=8000, dist=None, access=None):
                 return
             if self.authorized('run') is None:
                 return
-            if self.path != '/api/runs':
+            if self.path not in ('/api/runs','/api/proposals'):
                 return self.error(404, 'Not found.')
             if self.headers.get_content_type() != 'application/json':
                 return self.error(415, 'JSON required.')
             try:
                 size = int(self.headers.get('Content-Length', '0'))
-                if not 0 < size <= 1024:
+                if not 0 < size <= (16384 if self.path == '/api/proposals' else 1024):
                     raise ValueError()
                 body = json.loads(self.rfile.read(size))
+                if self.path == '/api/proposals':
+                    try:
+                        self.send_data(202,store.start_proposal(body))
+                    except (ValueError, TypeError):
+                        self.error(400, 'Proposal requires a registered project, configured provider, consent and trusted execution for patch generation.')
+                    except RuntimeError:
+                        self.error(409, 'An audit is already running.')
+                    return
                 if body == {'recipe': 'demo'}:
                     project_id, mode = 'demo', 'heal'
                 elif isinstance(body, dict) and set(body) == {'project_id', 'mode'} and isinstance(body['project_id'], str) and isinstance(body['mode'], str):
