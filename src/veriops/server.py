@@ -342,6 +342,8 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
     dist = Path(dist).resolve() if dist else None
     limiter=limiter if limiter is not None else RateLimiter()
     telemetry=RequestMetrics()
+    from .tracing import configured_trace,mark_http
+    tracing=configured_trace('veriops-local')
 
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
@@ -399,21 +401,23 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
             self._request_id=uuid4().hex
             self._status_code=None
             started=time.monotonic()
-            try:
-                handler()
-            except (BrokenPipeError,ConnectionResetError):
-                self.close_connection=True
-            except Exception as exc:
-                # Never log payloads, repository paths, credentials or exception text.
-                logging.getLogger(__name__).warning('Local API operation failed (%s)',type(exc).__name__)
-                self.close_connection=True
-                if not self._response_started:
-                    try:
-                        self.error(503,'Operation unavailable. Check local repository and state, then retry.')
-                    except OSError:
-                        pass
-            finally:
-                telemetry.observe(self._status_code,time.monotonic()-started)
+            with tracing.span("http.request") as span:
+                try:
+                    handler()
+                except (BrokenPipeError,ConnectionResetError):
+                    self.close_connection=True
+                except Exception as exc:
+                    # Never log payloads, repository paths, credentials or exception text.
+                    logging.getLogger(__name__).warning('Local API operation failed (%s)',type(exc).__name__)
+                    self.close_connection=True
+                    if not self._response_started:
+                        try:
+                            self.error(503,'Operation unavailable. Check local repository and state, then retry.')
+                        except OSError:
+                            pass
+                finally:
+                    telemetry.observe(self._status_code,time.monotonic()-started)
+                    mark_http(span,self._status_code,self._request_id)
 
         def do_GET(self):
             self.dispatch(self.get_request)
@@ -715,6 +719,9 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
         def __init__(self,*args):
             self.slots=threading.BoundedSemaphore(32)
             super().__init__(*args)
+        def server_close(self):
+            try:super().server_close()
+            finally:tracing.shutdown()
         def process_request(self,request,address):
             if not self.slots.acquire(blocking=False):
                 try:

@@ -1,0 +1,17 @@
+groups:
+  - name: veriops-operations
+    rules:
+      - alert: VeriOpsQueueDelayed
+        expr: veriops_scan_queue_oldest_seconds > 300
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "VeriOps scan queue has been delayed"
+      - alert: VeriOpsExpiredWorkerLease
+        expr: veriops_scan_queue_jobs{state="expired"} > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "VeriOps worker lease has expired"

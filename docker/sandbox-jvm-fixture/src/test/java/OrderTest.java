@@ -1,0 +1,1 @@
+import org.junit.Test; import static org.junit.Assert.*; public class OrderTest { @Test public void order(){ assertEquals("ok", new Order().status()); } @Test public void control(){ assertTrue(true); } }

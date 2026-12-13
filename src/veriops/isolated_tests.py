@@ -1,10 +1,11 @@
-"""Opt-in, offline Docker test runner for reviewed pytest and Node test suites.
+"""Opt-in, offline Docker test runner for reviewed test suites.
 
 No Docker socket, home directory, repository .git metadata or credential mounts
 inside the test container. This is defense in depth for trusted verification,
 not a claim of adversarially trustworthy JUnit output or VM isolation.
 """
 import os
+import json
 import re
 import shutil
 import stat
@@ -18,12 +19,18 @@ def enabled():
     if mode not in {"native","docker"}:raise ValueError("Unsupported execution mode.")
     return mode=="docker"
 
-def run_isolated(root,adapter,xml,paths=()):
-    if adapter not in {"pytest","node"}:raise ValueError("Docker execution supports offline pytest and Node only.")
-    image=os.environ.get("VERIOPS_TEST_SANDBOX_IMAGE","")
+def run_isolated(root,adapter,xml,paths=(),config=None):
+    if adapter not in {"pytest","node","maven","gradle","playwright"}:raise ValueError("Unsupported offline adapter.")
+    image=os.environ.get("VERIOPS_JVM_SANDBOX_IMAGE" if adapter in {"maven","gradle"} else "VERIOPS_TEST_SANDBOX_IMAGE","")
     if not re.fullmatch(r"sha256:[0-9a-f]{64}",image):raise ValueError("Configure an approved local test image ID.")
     root=Path(root).resolve()
-    if adapter=="node" and (root/"package.json").exists():raise ValueError("Offline Node sandbox does not install project dependencies.")
+    if adapter in {"node","playwright"} and (root/"package.json").exists() and not (root/"package-lock.json").is_file():
+        raise ValueError("Offline package dependencies require a reviewed lockfile.")
+    browser={}
+    if adapter=="playwright":
+        from .playwright_adapter import validate_config
+        validate_config(config or {})
+        browser={key:config[key] for key in ("base_url","prepare_cmd","app_start_cmd","playwright_cmd","health_timeout","test_timeout") if key in config}
     if any(not isinstance(p,str) or not p or p.startswith(("-","/")) or "\\" in p or ".." in Path(p).parts for p in paths):raise ValueError("Invalid test selection.")
     env={k:v for k,v in os.environ.items() if k.upper() in {"PATH","HOME","USERPROFILE","SYSTEMROOT","WINDIR","TEMP","TMP","TMPDIR","LANG"}}
     endpoint=subprocess.run(["docker","context","inspect","--format","{{.Endpoints.docker.Host}}"],env=env,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,timeout=10,check=True).stdout.strip()
@@ -49,18 +56,13 @@ def run_isolated(root,adapter,xml,paths=()):
         evidence=folder/"evidence.xml";evidence.touch();evidence.chmod(0o666)
         # Fixed launcher, never interpolates source into shell commands.
         launcher=folder/"launch.py"
-        launcher.write_text("""import os,shutil,subprocess,sys
-shutil.copytree('/input','/tmp/work')
-os.chdir('/tmp/work')
-os.environ.update(HOME='/tmp',PYTHONPATH='/tmp/work/src',PYTHONDONTWRITEBYTECODE='1')
-adapter=sys.argv[1]
-args=[sys.executable,'-m','pytest','-q',*sys.argv[2:],'--junitxml=/evidence.xml'] if adapter=='pytest' else ['node','--test','--test-reporter=junit','--test-reporter-destination=/evidence.xml']
-sys.exit(subprocess.call(args))
-""",encoding="utf-8");launcher.chmod(0o644)
+        shutil.copyfile(Path(__file__).parent/"sandbox_support"/"launcher.py",launcher);launcher.chmod(0o644)
+        settings=folder/"settings.json";settings.write_text(json.dumps(browser),encoding="utf-8");settings.chmod(0o644)
+        large=adapter in {"maven","gradle","playwright"}
         name="veriops-test-"+uuid4().hex
-        args=[*docker,"run","--rm","--name",name,"--pull","never","--network","none","--read-only","--cap-drop","ALL","--security-opt","no-new-privileges","--pids-limit","128","--memory","512m","--cpus","2","--user","65534:65534","--ulimit","fsize=8388608:8388608","--tmpfs","/tmp:rw,nosuid,nodev,size=256m","--mount",f"type=bind,source={source},target=/input,readonly","--mount",f"type=bind,source={launcher},target=/launch.py,readonly","--mount",f"type=bind,source={evidence},target=/evidence.xml","--entrypoint","python",image,"-I","-B","/launch.py",adapter,*paths]
+        args=[*docker,"run","--rm","--name",name,"--pull","never","--network","none","--read-only","--cap-drop","ALL","--security-opt","no-new-privileges","--pids-limit","256" if large else "128","--memory","1536m" if large else "512m","--cpus","2","--user","65534:65534","--ulimit","fsize=268435456:268435456" if adapter in {"maven","gradle"} else "fsize=8388608:8388608","--tmpfs","/tmp:rw,nosuid,nodev,size=1024m" if large else "/tmp:rw,nosuid,nodev,size=256m","--mount",f"type=bind,source={source},target=/input,readonly","--mount",f"type=bind,source={launcher},target=/launch.py,readonly","--mount",f"type=bind,source={settings},target=/settings.json,readonly","--mount",f"type=bind,source={evidence},target=/evidence.xml","--entrypoint","python",image,"-I","-B","/launch.py",adapter,*paths]
         try:
-            result=subprocess.run(args,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=180)
+            result=subprocess.run(args,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=900 if adapter=="playwright" else 600 if large else 180)
             if not evidence.is_file() or not 0<evidence.stat().st_size<=8*1024*1024:raise ValueError("Sandbox did not produce bounded test evidence.")
             shutil.copyfile(evidence,xml)
             return result

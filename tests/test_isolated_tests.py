@@ -10,8 +10,11 @@ def test_isolated_mode_never_falls_back(tmp_path,monkeypatch):
     assert enabled()
     with pytest.raises(ValueError,match="approved local test image"):
         run_isolated(tmp_path,"pytest",tmp_path/"out.xml",["tests/"])
-    with pytest.raises(ValueError,match="offline"):
+    monkeypatch.delenv("VERIOPS_JVM_SANDBOX_IMAGE",raising=False)
+    with pytest.raises(ValueError,match="approved local test image"):
         run_isolated(tmp_path,"maven",tmp_path/"out.xml")
+    with pytest.raises(ValueError,match="offline"):
+        run_isolated(tmp_path,"unsupported",tmp_path/"out.xml")
 
 @pytest.mark.skipif(not os.getenv("VERIOPS_TEST_SANDBOX_IMAGE"),reason="Approved local Docker image required")
 def test_actual_offline_pytest(tmp_path,monkeypatch):

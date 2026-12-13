@@ -88,6 +88,13 @@ def main():
     bench=commands.add_parser("benchmark",help="Run labeled synthetic accuracy smoke benchmark")
     bench.add_argument("--output")
     bench.add_argument("--dataset",help="Locally labeled JSON benchmark cases")
+    bench.add_argument("--acceptance",help="Explicit holdout acceptance policy JSON; requires --dataset")
+    backup=commands.add_parser("state-backup",help="Create and verify a private local metadata backup without overwriting existing files")
+    backup.add_argument("--database",required=True)
+    backup.add_argument("--destination",required=True)
+    drill=commands.add_parser("state-recovery-drill",help="Verify a backup and restore only into a temporary isolated database")
+    drill.add_argument("--backup",required=True)
+    drill.add_argument("--sha256",required=True)
     scale=commands.add_parser("scale-profile",help="Measure bounded synthetic repository scans")
     scale.add_argument("--files",type=int,default=1000)
     scale.add_argument("--output")
@@ -97,6 +104,7 @@ def main():
         cmd.add_argument("--output")
         if name in ("impact-analysis","contract-diff"):cmd.add_argument("--base",required=True)
         if name=="performance-profile":cmd.add_argument("--iterations",type=int,default=3)
+        if name in ("semantic-index","impact-analysis"):cmd.add_argument("--index-cache",help="Optional private directory outside the analyzed repository")
     declared=commands.add_parser("declared-contracts")
     declared.add_argument("--workspace",required=True)
     declared.add_argument("--output")
@@ -116,12 +124,25 @@ def main():
                 text=stream.read(100001)
             if len(text)>100000:raise ValueError("Spec exceeds limit.")
             return text
+        if args.command=="state-backup":
+            from .state_backup import backup_state
+            emit(backup_state(args.database,args.destination));return 0
+        if args.command=="state-recovery-drill":
+            from .state_backup import recovery_drill
+            emit(recovery_drill(args.backup,args.sha256));return 0
         if args.command=="semantic-index":
             from .semantic_index import index
+            if args.index_cache:
+                from .semantic_cache import SemanticCache
+                index=SemanticCache(args.index_cache).index
             emit(index(Path(args.root)),args.output);return 0
         if args.command=="impact-analysis":
             from .semantic_index import affected
-            emit(affected(Path(args.root),args.base),args.output);return 0
+            indexer=None
+            if args.index_cache:
+                from .semantic_cache import SemanticCache
+                indexer=SemanticCache(args.index_cache).index
+            emit(affected(Path(args.root),args.base,indexer=indexer),args.output);return 0
         if args.command=="contract-diff":
             from .contract_compatibility import audit
             emit(audit(Path(args.root),args.base),args.output);return 0
@@ -134,6 +155,12 @@ def main():
             emit(compare_workspace(registry,registry.workspace(args.workspace)["projects"]),args.output);return 0
         if args.command=="benchmark":
             from .accuracy_benchmark import benchmark,external_benchmark
+            if args.acceptance:
+                if not args.dataset:raise ValueError("Holdout acceptance requires --dataset.")
+                from .holdout_acceptance import evaluate_holdout
+                result=evaluate_holdout(args.dataset,args.acceptance)
+                emit(result,args.output)
+                return 0 if result["passed"] else 1
             emit(external_benchmark(args.dataset) if args.dataset else benchmark(),args.output)
             return 0
         if args.command=="scale-profile":

@@ -258,3 +258,94 @@ def test_running_cancel_fences_results_and_expired_jobs(tmp_path,monkeypatch):
         assert store.run(tenant,second)["status"]=="blocked"
         assert not store.finish(next_job,result={"revision":ref})
     assert sum(x["action"]=="run.cancel_requested" for x in store.events(tenant))==2
+
+
+def test_queue_telemetry_is_tenant_scoped(tmp_path):
+    from veriops.enterprise import Store,create_app
+    from fastapi.testclient import TestClient
+    store=Store(DSN);store.initialize()
+    tenant,other=str(uuid4()),str(uuid4())
+    token,other_token=secrets.token_urlsafe(40),secrets.token_urlsafe(40)
+    store.provision(tenant,"viewer",token);store.provision(other,"viewer",other_token)
+    root=tmp_path/"repo";root.mkdir()
+    subprocess.run(["git","init","-q",str(root)],check=True)
+    (root/"app.py").write_text("x=1\n")
+    subprocess.run(["git","-C",str(root),"add","."],check=True)
+    subprocess.run(["git","-C",str(root),"-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","fixture"],check=True)
+    ref=subprocess.check_output(["git","-C",str(root),"rev-parse","HEAD"],text=True).strip()
+    project=store.register(tenant,"Telemetry fixture",root)
+    ident=store.enqueue(tenant,project,ref,"metrics-"+uuid4().hex,"operator")["id"]
+    try:
+        with TestClient(create_app(store)) as client:
+            assert client.get("/v1/queue-telemetry").status_code==401
+            response=client.get("/v1/queue-telemetry",headers={"Authorization":"Bearer "+token})
+            assert response.status_code==200
+            assert 'veriops_scan_queue_jobs{state="queued"} 1' in response.text
+            assert ident not in response.text and tenant not in response.text
+            response=client.get("/v1/queue-telemetry",headers={"Authorization":"Bearer "+other_token})
+            assert 'veriops_scan_queue_jobs{state="queued"} 0' in response.text
+    finally:
+        store.cancel_queued(tenant,ident,"operator")
+
+
+def test_oidc_mapped_principal_is_scoped_and_revocable_by_configuration(tmp_path):
+    import time
+    import jwt
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from fastapi.testclient import TestClient
+    from veriops.enterprise import Store,create_app
+    from veriops.oidc_auth import OidcVerifier
+    tenant,other=str(uuid4()),str(uuid4())
+    key=rsa.generate_private_key(public_exponent=65537,key_size=2048)
+    jwk=json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key()))
+    jwk.update(kid="qa",alg="RS256",use="sig")
+    config={"issuer":"https://issuer.example.invalid/","audience":"veriops-api","clients":["qa-client"],"keys":[jwk],"principals":[{"subject":"qa-user","tenant_id":tenant,"role":"viewer"}]}
+    store=Store(DSN,oidc=OidcVerifier(config));store.initialize()
+    store.provision(tenant,"operator",secrets.token_urlsafe(40))
+    store.provision(other,"operator",secrets.token_urlsafe(40))
+    now=int(time.time())
+    claims={"iss":config["issuer"],"aud":config["audience"],"sub":"qa-user","client_id":"qa-client","iat":now,"exp":now+300,"jti":"qa-id","role":"operator","tenant_id":other}
+    token=jwt.encode(claims,key,algorithm="RS256",headers={"kid":"qa","typ":"at+jwt"})
+    with TestClient(create_app(store)) as client:
+        headers={"Authorization":"Bearer "+token}
+        assert client.get("/v1/me",headers=headers).json()=={"tenant_id":tenant,"role":"viewer"}
+        response=client.post("/v1/runs",headers={**headers,"Idempotency-Key":"qa"},json={"project_id":"other","revision":"a"*40})
+        assert response.status_code==403
+    store.oidc=OidcVerifier({**config,"principals":[]})
+    assert store.authenticate("Bearer "+token) is None
+
+
+def test_trace_context_crosses_durable_scan_queue_without_public_metadata(tmp_path):
+    from veriops.enterprise import Store,work_once
+    from veriops.tracing import TraceService
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+    provider=TracerProvider()
+    exporter=InMemorySpanExporter();provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracing=TraceService(provider)
+    store=Store(DSN,tracing=tracing);store.initialize()
+    tenant=str(uuid4());store.provision(tenant,"operator",secrets.token_urlsafe(40))
+    root=tmp_path/"repo";root.mkdir()
+    subprocess.run(["git","init","-q",str(root)],check=True)
+    (root/"app.py").write_text("x=1\n")
+    subprocess.run(["git","-C",str(root),"add","."],check=True)
+    subprocess.run(["git","-C",str(root),"-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","fixture"],check=True)
+    ref=subprocess.check_output(["git","-C",str(root),"rev-parse","HEAD"],text=True).strip()
+    project=store.register(tenant,"Trace fixture",root)
+    try:
+        with tracing.span("http.request"):
+            queued=store.enqueue(tenant,project,ref,"trace-"+uuid4().hex,"operator")
+        assert "traceparent" not in queued
+        # The global queue must be clean before claiming this test's job.
+        # Never silently consume another test's job or skip the worker path.
+        assert work_once(store)
+        assert store.run(tenant,queued["id"])["status"]=="scanned"
+        assert "traceparent" not in store.run(tenant,queued["id"])
+        parent,child=exporter.get_finished_spans()
+        assert child.name=="scan.execute" and child.context.trace_id==parent.context.trace_id
+        assert child.parent.span_id==parent.context.span_id
+    finally:
+        if "queued" in locals() and store.run(tenant,queued["id"])["status"]=="queued":
+            store.cancel_queued(tenant,queued["id"],"operator")
+        tracing.shutdown()
