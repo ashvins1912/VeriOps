@@ -28,6 +28,7 @@ from .doctor import diagnose
 from .metrics import scorecard
 from .exporters.sarif import export_sarif
 from .finding_context import finding_context
+from .progress import initial,advance,finish,observe,stage,repository_status
 
 
 def now():
@@ -60,7 +61,7 @@ class AuditStore:
                 try:
                     os.kill(run['owner_pid'],0)
                 except ProcessLookupError:
-                    self._save({**run,'status':'blocked','finished_at':now(),'error':'Previous audit process exited.'})
+                    self._save({**run,'status':'blocked','finished_at':now(),'error':'Previous audit process exited.',**({'progress':finish(run['progress'],'blocked')} if run.get('progress') else {})})
                 except PermissionError:
                     pass
 
@@ -72,6 +73,20 @@ class AuditStore:
 
     def is_busy(self):
         return self.active is not None or any(r["status"]=="running" for r in self.list())
+
+    def repository_status(self):
+        return repository_status(self.registry.list(),self.list())
+
+    def _progress(self,record,key):
+        with self.lock:
+            record['progress']=advance(record['progress'],key)
+            self._save(record)
+
+    def _finish_run(self,record,final):
+        with self.lock:
+            final={**final,'progress':finish(record['progress'],final['status']),'finished_at':now()}
+            self._save(final)
+            self.active=None
 
     def detail(self, run_id):
         if not re.fullmatch(r'[0-9a-f]{32}', run_id):
@@ -124,6 +139,7 @@ class AuditStore:
             folder = self.directory / run_id
             folder.mkdir()
             record = {'id': run_id, 'recipe': project_id, 'project_id': project_id, 'mode': mode, 'status': 'running', 'created_at': now(), 'owner_pid':os.getpid()}
+            record['progress']=initial(record['mode'])
             try:
                 self._save(record,operation)
             except Exception:
@@ -159,6 +175,7 @@ class AuditStore:
             folder = self.directory / run_id
             folder.mkdir()
             record = {'id':run_id,'project_id':project_id,'mode':'propose_'+kind,'status':'running','created_at':now(),'owner_pid':os.getpid(),'adapter':body['adapter']}
+            record['progress']=initial(record['mode'])
             try:
                 self._save(record)
             except Exception:
@@ -202,6 +219,10 @@ class AuditStore:
                 self.lock.release()
 
     def _run_proposal(self, record, folder, project, body):
+        with observe(lambda key:self._progress(record,key)):
+            self._execute_proposal(record,folder,project,body)
+
+    def _execute_proposal(self, record, folder, project, body):
         try:
             if body['kind']=='qa-plan':
                 config=read_json(project['recipe'],{}) if project['recipe'] else {}
@@ -227,14 +248,18 @@ class AuditStore:
         except Exception:
             final = {**record,'status':'blocked','error':'Proposal blocked. Check provider configuration, selected files, or RED evidence.'}
         finally:
-            with self.lock:
-                self._save({**final,'finished_at':now()})
-                self.active = None
+            self._finish_run(record,final)
 
     def _run(self, record, folder, project):
+        with observe(lambda key:self._progress(record,key)):
+            self._execute_run(record,folder,project)
+
+    def _execute_run(self, record, folder, project):
         try:
             if record['mode'] == 'scan':
+                stage('discovery')
                 result = self.registry.inventory(record['project_id'])
+                stage('report')
                 (folder / 'system-map.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
                 final = {**record, 'status': 'scanned', 'baseline_ref': result.get('revision')}
                 return
@@ -252,9 +277,7 @@ class AuditStore:
             if str(summary.get('error','')).startswith(('RED gate:','GREEN gate:','GREEN policy gate:')):
                 final['gate_blocked']=True
         finally:
-            with self.lock:
-                self._save({**final, 'finished_at': now()})
-                self.active = None
+            self._finish_run(record,final)
 
 
 def make_server(store, port=8000, dist=None, access=None, limiter=None):
@@ -361,6 +384,8 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
                     self.error(400,'Repository export unavailable.')
             elif path == '/api/policies':
                 self.send_data(200, pack_catalog())
+            elif path == '/api/repository-status':
+                self.send_data(200,store.repository_status())
             elif path == '/api/projects':
                 self.send_data(200, store.registry.list())
             elif path == '/api/system-map':

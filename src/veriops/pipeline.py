@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 from .discovery import write_map
+from .progress import stage
 from .security import assert_within_base,evidence_path,redact_secrets
 from .policy_engine import load_packs,new_high
 from .adapters import native_run, source_allowed, parse_reports, ADAPTERS
@@ -35,6 +36,7 @@ def pytest_run(root, output, name, paths):
     return evidence
 
 def heal(root, recipe, output):
+    stage("prepare")
     root, recipe, output = map(lambda p: Path(p).resolve(), (root, recipe, output))
     output.mkdir(parents=True, exist_ok=True)
     for name in ("verified.patch","summary.json","system-map.before.json","system-map.json","red.json","green.json","red.xml","green.xml"):
@@ -69,9 +71,11 @@ def heal(root, recipe, output):
             patch.write_bytes(patch_bytes)
             git(root, "worktree", "add", "--detach", str(checkout), ref)
             try:
+                stage("discovery")
                 before = write_map(checkout, output / "system-map.before.json",policy_rules)
                 if before["parse_errors"] or before["policy_parse_errors"] or before["policy_skipped_files"]:
                     raise GateError("discovery encountered parse errors")
+                stage("red")
                 red = pytest_run(checkout, output, "red", ["tests/veriops_audit/"]) if adapter == "pytest" else native_run(checkout, output, "red", adapter,config)
                 summary["red"] = red
                 if red["exit_code"] != 1 or red["errors"] or red["skipped"] or red["failures"] != expected:
@@ -79,6 +83,7 @@ def heal(root, recipe, output):
                 if git(checkout, "status", "--porcelain", "--untracked-files=all") or git(checkout, "rev-parse", "HEAD") != ref:
                     raise GateError("RED test execution modified the worktree")
                 # Validate the patch footprint before applying it. No changes to tests or CI.
+                stage("patch")
                 stats = git(checkout, "apply", "--numstat", str(patch)).splitlines()
                 if not stats or any(len(line.split("\t")) != 3 or not source_allowed(line.split("\t")[2], adapter) for line in stats):
                     raise GateError("candidate patch must modify src/ only")
@@ -93,18 +98,21 @@ def heal(root, recipe, output):
                     if len(modes) != 2 or any(mode.lstrip(":") not in {"000000", "100644", "100755"} for mode in modes) or (modes[1] == "100755" and modes[0] != ":100755"):
                         raise GateError("unexpected patch file mode")
                 candidate_diff = git(checkout, "diff", "--cached", "--binary")
+                stage("policy")
                 after = write_map(checkout, output / "system-map.json",policy_rules)
                 if after["parse_errors"] or after["policy_parse_errors"] or after["policy_skipped_files"]:
                     raise GateError("patched source has parse errors")
                 summary["new_policy_violations"]=new_high(before["policy_violations"],after["policy_violations"])
                 if summary["new_policy_violations"]:
                     raise GateError("GREEN policy gate: new HIGH or BLOCKER violation")
+                stage("green")
                 green = pytest_run(checkout, output, "green", []) if adapter == "pytest" else native_run(checkout, output, "green", adapter,config)
                 summary["green"] = green
                 if green["exit_code"] != 0 or green["errors"] or green["failures"] or green["skipped"] or not set(red["test_ids"]).issubset(green["test_ids"]):
                     raise GateError("GREEN gate: complete suite must pass without skips")
                 if git(checkout, "rev-parse", "HEAD") != ref or git(checkout, "diff", "--cached", "--binary") != candidate_diff or git(checkout, "diff", "--name-only") or git(checkout, "ls-files", "--others", "--exclude-standard"):
                     raise GateError("test execution unexpectedly modified the worktree")
+                stage("export")
                 summary.update(status="verified", changed_files=changed, diff_stat=git(checkout, "diff", "--cached", "--stat"))
                 verified = (candidate_diff + "\n").encode("utf-8")
                 if redact_secrets(verified.decode("utf-8"))!=verified.decode("utf-8"):

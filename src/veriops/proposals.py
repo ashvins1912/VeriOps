@@ -11,6 +11,7 @@ from urllib.request import Request, build_opener, HTTPRedirectHandler
 from .adapters import ADAPTERS, native_run
 from .pipeline import pytest_run, git, GateError, heal
 from .projects import revision
+from .progress import stage
 from .security import redact_data
 
 class NoRedirect(HTTPRedirectHandler):
@@ -106,11 +107,16 @@ def create_proposal(root, output, kind, files, finding, adapter="pytest", expect
     if output.is_relative_to(root):
         raise ValueError("Keep proposals outside the target repository.")
     output.mkdir(parents=True,exist_ok=False)
+    stage('context')
     context=source_context(root,ref,files)
+    if kind=='patch':
+        stage('reproduce')
     red=reproduce(root,ref,adapter,expected,output) if kind=="patch" else None
     requested='{"path":"permitted test path","content":"complete deterministic test source"}' if kind=="test" else '{"patch":"unified Git diff modifying production source only"}'
     prompt=json.dumps({"finding":finding,"adapter":adapter,"source":context,"red_evidence":red,"requested_output":requested})
+    stage('generate')
     result=validate_proposal(model_request(prompt,os.environ.get("VERIOPS_AI_BASE_URL",""),os.environ.get("VERIOPS_AI_MODEL",""),os.environ.get("VERIOPS_AI_API_KEY")),kind)
+    stage('proposal')
     (output/"proposal.json").write_text(json.dumps(result,indent=2)+"\n",encoding="utf-8")
     if kind=="patch":
         (output/"candidate.patch").write_text(result["patch"]+"\n",encoding="utf-8")
@@ -149,19 +155,24 @@ def create_qa_plan(root,output,files,finding,adapter="pytest",expected=None,conf
     if output.is_relative_to(root):
         raise ValueError("Keep proposal output outside the target checkout.")
     output.mkdir(parents=True,exist_ok=False)
+    stage('context')
     context=source_context(root,ref,files)
+    stage('reproduce')
     red=reproduce(root,ref,adapter,expected,output,config)
     prompt=json.dumps({"finding":finding,"adapter":adapter,"source":context,"red_evidence":red,"requested_output":{"root_cause":"concise explanation","remediation_steps":[{"step_number":1,"target_file":"selected source path","action":"minimal engineering change","verification_hint":"how to verify"}],"candidate_patch":"minimal unified Git diff restricted to selected production paths"}})
+    stage('generate')
     plan=validate_qa_plan(model_request(prompt,os.environ.get("VERIOPS_AI_BASE_URL",""),os.environ.get("VERIOPS_AI_MODEL",""),os.environ.get("VERIOPS_AI_API_KEY")),files)
     plan["status"]="BLOCKED"
     plan["baseline_ref"]=ref
     try:
+        stage('candidate_check')
         static=audit_diff(root,plan["candidate_patch"])
         if not static["allowed"] or static["revision"]!=ref or not set(static["blast_radius"]["changed_files"]).issubset(files):
             raise GateError("Candidate rejected by static scope or policy gate.")
         (output/"candidate.patch").write_text(plan["candidate_patch"].rstrip("\n")+"\n",encoding="utf-8")
         (output/"recipe.json").write_text(json.dumps({**config,"baseline_ref":ref,"adapter":adapter,"patch":"candidate.patch","expected_failures":expected},indent=2)+"\n",encoding="utf-8")
         summary=heal(root,output/"recipe.json",output/"verification")
+        stage("proposal")
         plan.update(status="VERIFIED",patch_sha256=summary["patch_sha256"],verification=summary)
     except Exception as exc:
         plan["reason"]="Candidate failed scope, policy or RED/GREEN verification."
