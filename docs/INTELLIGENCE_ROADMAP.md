@@ -27,3 +27,15 @@ This P0 increment retains existing contracts and all mandatory security and veri
 A shared semantic index must version parser, policy, schema and source inputs; cross-file rules need dependency-aware invalidation. Current cache is file-local only. Do not cache raw private source, secrets or prompts on disk. Use explicit tenant/project scopes and resource bounds. Parallel workers require isolated environments and independently measured resource budgets. Model routing must never send the global provider key to an arbitrary selected origin. Retain human review and fail closed on missing mandatory evidence.
 
 The current tournament cannot assert broad semantic equivalence, performance improvement or calibrated confidence. Its ranking is lexicographic because all eligible alternatives have equal scoped evidence. Weighted quality ranking requires actual independent measurements.
+
+## P1/P2 implementation increment
+
+| Area | Implemented scope | Outstanding |
+|---|---|---|
+| Semantic index | Revision-bound Python top-level symbols, imports, direct call candidates, old/new dependency impact | Compiler-backed Java/TS, full CFG, cross-language dataflow, shared incremental parse index |
+| Contract compatibility | Direct OpenAPI operation and schema changes; explicit flat producer/consumer workspace declarations | Native Kafka schema, protobuf and GraphQL compatibility, gateway inference, runtime proof |
+| AI routing | Separate operator-owned endpoint/key configuration for provider overrides; comparable offline model evaluation recommendation | Independent live model benchmark and automatic task-aware context routing |
+| Verification | Local maximum two scoped candidate workers; fixed negative controls | General mutation testing, distributed resource scheduler and full regression test optimization |
+| Performance | Measured cold/warm static scan wall time, process CPU time, cache payload | Large-repository benchmarks, peak RSS, enterprise capacity and independent validation |
+
+Impacted-test suggestions never waive a mandatory full regression gate. No external service is contacted by the new static audits. All new claims require exact-head CI and recorded measurements. No general accuracy or production readiness claim is made.
