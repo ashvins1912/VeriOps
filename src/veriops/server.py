@@ -90,13 +90,12 @@ class AuditStore:
             return result
 
     def start(self, project_id, mode='heal'):
-        project = self.registry.get(project_id)
-        if mode not in ('scan','heal') or (mode == 'heal' and (not project['recipe'] or not project['trusted'])):
-            raise ValueError('Project is not enabled for this operation.')
         with self.lock:
             if self.active:
                 raise RuntimeError('An audit is already running.')
             project=self.registry.get(project_id)
+            if mode not in ('scan','heal') or (mode == 'heal' and (not project['recipe'] or not project['trusted'])):
+                raise ValueError('Project is not enabled for this operation.')
             run_id = uuid4().hex
             folder = self.directory / run_id
             folder.mkdir()

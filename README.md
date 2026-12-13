@@ -190,3 +190,65 @@ The local dashboard adds Compliance, Diff Guardrail Sandbox and structured QA pl
 viewing. GET /api/policies and POST /api/guardrail/audit-diff use the existing
 Host/Origin checks and optional role tokens. The diff endpoint accepts a registered
 project ID and a bounded unified diff; it cannot execute arbitrary commands.
+
+## Connect a Codebase via Web UI
+
+Open the local VeriOps dashboard at http://127.0.0.1:8000 and select **Connect Codebase**.
+Paste the repository's canonical HTTPS clone URL (not a browser tree/blob URL).
+Choose Quick Audit (shallow) for read-only scans or Full Remediation (complete history).
+A full clone does not grant execution trust; explicitly acknowledge trusted test execution.
+A reviewed local recipe is still needed for the existing heal command. No Git token is
+needed for public repositories; use the private-repository authentication fields otherwise.
+
+| Provider | Minimum credential |
+|---|---|
+| GitHub / allowlisted GitHub Enterprise | Fine-grained PAT restricted to selected repositories, Contents: Read |
+| GitLab / self-managed | Project access token with read_repository; oauth2 or the applicable Git username |
+| Bitbucket Cloud | Repository access token with repository read; x-token-auth (default). For Atlassian API tokens use the documented appropriate username, such as x-bitbucket-api-token-auth. |
+| Custom HTTPS Git | Read-only Git credential and provider-appropriate username |
+
+Bitbucket legacy app passwords are not assumed to remain available; consult the provider's
+current authentication documentation. Tokens are injected in memory into Git subprocess
+configuration, never embedded in remote URLs or saved in the registry or Git config.
+Private sync requires re-entry of the token. The dashboard does not store repository
+credentials in localStorage or sessionStorage. This is not a guarantee of memory
+zeroization, protection from OS-level debugging, swap, or a compromised local machine.
+
+Default hosts are github.com, gitlab.com, bitbucket.org. To extend them, configure exact
+DNS names before starting the server:
+
+~~~bash
+export VERIOPS_ALLOWED_GIT_HOSTS="gitlab.example.com,git.example.com"
+python3 scripts/start.py
+~~~
+
+No wildcard allowlist, embedded credentials, query strings, local paths, SSH, git://,
+IP literals or redirects. Every DNS answer must be globally routable. A per-operation
+loopback proxy connects only to the validated numeric addresses for that origin, and
+Git retains normal TLS certificate/hostname checks. Inherited Git config, proxies,
+credential helpers, tracing, hooks and submodule recursion are disabled for connector
+operations. VERIOPS_ALLOW_INSECURE_HTTP_GIT=1 enables public HTTP origins for development
+only; it does not allow private/loopback addresses or tokens over HTTP. Custom private
+network hosts need a separate approved connectivity architecture, not an SSRF bypass.
+
+Sync / Pull Latest fetches the registered branch and fast-forwards only a clean managed
+checkout. A shallow clone can be upgraded to full history without enabling execution.
+The branch field accepts branch names (including slash-separated names); detached tags
+or arbitrary commit SHAs are not supported by this onboarding flow. Remove Project
+unregisters the project and optionally deletes only the managed checkout. If you keep
+the checkout, the directory is retained and can be registered through the CLI; reconnect
+with the same ID requires resolving that existing directory. CLI-registered paths
+cannot be deleted by the web API. Existing audit evidence is retained.
+
+The API endpoints are GET /api/git/providers, POST /api/projects/connect,
+POST /api/projects/{id}/sync and DELETE /api/projects/{id} (JSON body:
+{"delete_checkout":false}). Connect defaults to shallow, untrusted, auto_scan=true.
+The loopback-only Host/Origin checks and configured viewer/operator roles apply.
+Configure VERIOPS_OPERATOR_TOKEN and optionally VERIOPS_VIEWER_TOKEN for access control.
+Do not expose this server publicly. Managed clones contain the remote source on local
+disk; restrict OS access and use an encrypted volume when appropriate. No repository
+test/build commands run during onboarding. A Git worktree is not a malicious-code sandbox.
+
+QA uses a disposable bare repository served by a real authenticated HTTPS Git backend,
+with a test-only DNS/CA override; production has no private-IP bypass. Provider-specific
+live account authentication is not covered by those tests.

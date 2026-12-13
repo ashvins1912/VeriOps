@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import select
+import signal
 import shutil
 import socket
 import socketserver
@@ -82,7 +83,9 @@ def validate_remote(value,provider="auto",resolver=None):
     try:
         p=urlsplit(value)
         host=p.hostname
-        port=p.port or (443 if p.scheme=="https" else 80)
+        port=p.port if p.port is not None else (443 if p.scheme=="https" else 80)
+        if not port:
+            raise ValueError('Invalid port.')
     except ValueError:
         raise ValueError("Invalid Git URL.") from None
     if p.scheme!="https" and not (p.scheme=="http" and os.environ.get("VERIOPS_ALLOW_INSECURE_HTTP_GIT")=="1"):
@@ -226,14 +229,25 @@ def settings(env,values):
 HARDEN=[("protocol.file.allow","never"),("protocol.ext.allow","never"),("core.symlinks","false"),("core.hooksPath",os.devnull),("credential.helper",""),("http.followRedirects","false"),("http.sslVerify","true"),("http.saveCookies","false"),("fetch.recurseSubmodules","false"),("submodule.recurse","false"),("gc.auto","0"),("maintenance.auto","false")]
 
 def git_call(args,env=None,cwd=None,timeout=180):
+    process=None
     try:
-        res=subprocess.run(["git",*args],cwd=cwd,env=env or settings(clean_env(),HARDEN),stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,check=False,timeout=timeout)
+        process=subprocess.Popen(["git",*args],cwd=cwd,env=env or settings(clean_env(),HARDEN),stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,start_new_session=os.name=="posix")
+        stdout,_=process.communicate(timeout=timeout)
     except (OSError,subprocess.SubprocessError):
+        if process is not None:
+            try:
+                if os.name=="posix":
+                    os.killpg(process.pid,signal.SIGKILL)
+                else:
+                    process.kill()
+                process.communicate(timeout=5)
+            except (OSError,subprocess.SubprocessError):
+                pass
         raise GitFailure("Git operation unavailable or timed out.") from None
-    if res.returncode:
+    if process.returncode:
         # Deliberately never expose remote-controlled stderr, even after scrubbing.
         raise GitFailure("Git operation failed. Check repository access, branch, token scope and connectivity.")
-    return res.stdout.decode("utf-8",errors="replace").strip()
+    return stdout.decode("utf-8",errors="replace").strip()
 
 def credentials(remote,token,username):
     if token is None or token=="":
@@ -244,6 +258,8 @@ def credentials(remote,token,username):
         raise ValueError("Credentials are not permitted over insecure HTTP.")
     if not isinstance(token,str) or not 1<=len(token)<=4096 or not token.isascii() or any(c.isspace() or ord(c)<33 or ord(c)==127 for c in token):
         raise ValueError("Invalid access token.")
+    if token in remote.url:
+        raise ValueError("Do not embed credentials in repository URLs.")
     user=PROVIDERS[remote.provider][1] if username in (None,"") else username
     if not isinstance(user,str) or not re.fullmatch(r"[A-Za-z0-9_.@+-]{1,200}",user):
         raise ValueError("Invalid Git username.")
