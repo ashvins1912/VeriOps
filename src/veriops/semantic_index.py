@@ -33,6 +33,7 @@ def index(root,ref=None):
         return matches[0] if len(matches)==1 else None
     for path,tree in trees.items():
         bindings={};local={}
+        rebound={x.id for n in tree.body if isinstance(n,(ast.Assign,ast.AnnAssign,ast.AugAssign)) for x in ast.walk(n) if isinstance(x,ast.Name) and isinstance(x.ctx,ast.Store)}
         for n in tree.body:
             if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)):
                 local.setdefault(n.name,[]).append(n)
@@ -42,7 +43,9 @@ def index(root,ref=None):
             elif isinstance(n,ast.Import):
                 for alias in n.names:
                     target=resolve(alias.name)
-                    if target:edges.add((path,target));bindings[alias.asname or alias.name]=(target,None)
+                    if target:
+                        edges.add((path,target))
+                        if alias.asname or "." not in alias.name:bindings[alias.asname or alias.name]=(target,None)
             elif isinstance(n,ast.ImportFrom):
                 pkg=module_name(path).split(".")
                 if not path.endswith("/__init__.py") and path!="__init__.py":pkg=pkg[:-1]
@@ -61,6 +64,8 @@ def index(root,ref=None):
             # Ignore nested scopes, and shadowed names. Still not a full CFG.
             shadow={a.arg for a in ast.walk(fn.args) if isinstance(a,ast.arg)}
             shadow|={n.id for n in ast.walk(fn) if isinstance(n,ast.Name) and isinstance(n.ctx,ast.Store)}
+            shadow|={a.asname or a.name.split(".")[0] for n in ast.walk(fn) if isinstance(n,(ast.Import,ast.ImportFrom)) for a in n.names}
+            shadow|=rebound
             shadow|={n.name for n in ast.walk(fn) if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)) and n is not fn}
             nodes=list(fn.body)
             while nodes:

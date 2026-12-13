@@ -24,6 +24,11 @@ def audit(registry,kind,body):
         if set(body)!={"workspace_id"} or not isinstance(body["workspace_id"],str):raise ValueError("Select one workspace.")
         registry.delete_workspace(body["workspace_id"])
         return {"removed":True}
+    if kind=="declared-contracts":
+        from .service_contracts import compare_workspace
+        if set(body)=={"workspace_id"}:return compare_workspace(registry,registry.workspace(body["workspace_id"])["projects"])
+        if set(body)=={"project_id"}:return compare_workspace(registry,[body["project_id"]])
+        raise ValueError("Select project or workspace.")
     if kind=="integration-gaps":
         from .integration_audit import analyze
         from .topology import workspace_map
@@ -33,16 +38,30 @@ def audit(registry,kind,body):
             return analyze(registry,[body["project_id"]])
         raise ValueError("Select one project or workspace.")
     fields={"project_id"}
+    if kind in {"impact-analysis","contract-diff"}:fields|={"base"}
+    if kind=="performance-profile":fields|={"iterations"}
     if kind=="auto-heal":fields|={"confirm_trusted_code"}
     if kind=="jira-verify":fields|={"spec","issue"}
     if kind=="incident-guard":fields|={"incident"}
     if kind=="supply-chain":fields|={"base","verify_registries"}
     if kind=="aibom":fields|={"approved"}
     if kind=="compliance":fields|={"policy_packs"}
-    if kind not in {"jira-verify","incident-guard","supply-chain","aibom","migrations","topology","compliance","defects","runtime-shield","auto-heal"} or set(body)-fields or "project_id" not in body:
+    if kind not in {"jira-verify","incident-guard","supply-chain","aibom","migrations","topology","compliance","defects","runtime-shield","auto-heal","semantic-index","impact-analysis","contract-diff","performance-profile"} or set(body)-fields or "project_id" not in body:
         raise ValueError("Invalid audit parameters.")
     project=registry.get(body["project_id"])
     root=project["root"]
+    if kind=="semantic-index":
+        from .semantic_index import index
+        return index(root)
+    if kind=="impact-analysis":
+        from .semantic_index import affected
+        return affected(root,body.get("base"))
+    if kind=="contract-diff":
+        from .contract_compatibility import audit as diff
+        return diff(root,body.get("base"))
+    if kind=="performance-profile":
+        from .performance_profile import profile
+        return profile(root,body.get("iterations",3))
     if kind=="defects":
         from .defect_analyzer import defect_audit
         return defect_audit(root)
@@ -81,4 +100,4 @@ def audit(registry,kind,body):
     ref,items,skipped=tracked(root)
     return {"revision":ref,"topology":detect_topology([p for p,_ in items]),"skipped":skipped,"confidence":"heuristic"}
 
-KINDS=("project-profile","remove-workspace","integration-gaps","jira-verify","pentest","load-test","chaos-test","aibom","supply-chain","migrations","incident-guard","topology","compliance","defects","runtime-shield","auto-heal")
+KINDS=("project-profile","remove-workspace","integration-gaps","jira-verify","pentest","load-test","chaos-test","aibom","supply-chain","migrations","incident-guard","topology","compliance","defects","runtime-shield","auto-heal","semantic-index","impact-analysis","contract-diff","performance-profile","declared-contracts")

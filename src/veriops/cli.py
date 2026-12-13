@@ -87,6 +87,15 @@ def main():
             cmd.add_argument("--patch")
     bench=commands.add_parser("benchmark",help="Run labeled synthetic accuracy smoke benchmark")
     bench.add_argument("--output")
+    for name in ("semantic-index","impact-analysis","contract-diff","performance-profile"):
+        cmd=commands.add_parser(name)
+        cmd.add_argument("--root",default=".")
+        cmd.add_argument("--output")
+        if name in ("impact-analysis","contract-diff"):cmd.add_argument("--base",required=True)
+        if name=="performance-profile":cmd.add_argument("--iterations",type=int,default=3)
+    declared=commands.add_parser("declared-contracts")
+    declared.add_argument("--workspace",required=True)
+    declared.add_argument("--output")
     args = parser.parse_args()
     try:
         from .projects import ProjectRegistry
@@ -103,6 +112,22 @@ def main():
                 text=stream.read(100001)
             if len(text)>100000:raise ValueError("Spec exceeds limit.")
             return text
+        if args.command=="semantic-index":
+            from .semantic_index import index
+            emit(index(Path(args.root)),args.output);return 0
+        if args.command=="impact-analysis":
+            from .semantic_index import affected
+            emit(affected(Path(args.root),args.base),args.output);return 0
+        if args.command=="contract-diff":
+            from .contract_compatibility import audit
+            emit(audit(Path(args.root),args.base),args.output);return 0
+        if args.command=="performance-profile":
+            from .performance_profile import profile
+            emit(profile(Path(args.root),args.iterations),args.output);return 0
+        if args.command=="declared-contracts":
+            from .service_contracts import compare_workspace
+            registry=ProjectRegistry(args.registry)
+            emit(compare_workspace(registry,registry.workspace(args.workspace)["projects"]),args.output);return 0
         if args.command=="benchmark":
             from .accuracy_benchmark import benchmark
             emit(benchmark(),args.output)

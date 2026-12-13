@@ -57,6 +57,12 @@ def configuration(profile=None):
     profile=validate_profile(profile) if profile is not None else _profile.get()
     model=profile["model"] if profile else os.environ.get("VERIOPS_AI_MODEL","")
     driver=resolve_driver(profile["driver"] if profile else os.environ.get("VERIOPS_AI_PROVIDER","openai_compatible"),endpoint,model)
+    if profile:
+        from .model_router import bind_profile
+        try:
+            endpoint,model,_,driver=bind_profile(profile,endpoint,os.environ.get("VERIOPS_AI_MODEL",""),None,os.environ.get("VERIOPS_AI_PROVIDER","openai_compatible"),resolve_driver)
+        except ValueError:
+            return {"driver":driver,"configured":False,"live_verified":False,"note":"Provider override requires separately approved server configuration."}
     ready=bool(model and (importlib.util.find_spec("boto3") if driver=="bedrock" else endpoint))
     return {"driver":driver,"configured":ready,"live_verified":False,"note":"Configuration only. No provider call or model inference has been tested."}
 
