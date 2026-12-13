@@ -7,6 +7,7 @@ import subprocess
 import xml.etree.ElementTree as ET
 from .security import redact_secrets
 from .process_tree import run_owned
+from .isolated_tests import enabled as isolated_enabled,run_isolated
 
 ADAPTERS = {"pytest","node","maven","gradle","playwright"}
 EXT = {"pytest":{".py"},"node":{".js",".mjs",".cjs",".ts",".tsx",".jsx"},"maven":{".java",".kt"},"gradle":{".java",".kt"},"playwright":{".py",".js",".mjs",".cjs",".ts",".tsx",".jsx",".html",".css",".java",".kt"}}
@@ -44,6 +45,19 @@ def parse_reports(paths, exit_code):
     return {"exit_code":exit_code,"tests":len(cases),"test_ids":sorted(names),"failures":marked("failure"),"errors":marked("error"),"skipped":marked("skipped")}
 
 def native_run(root, output, name, adapter, config=None):
+    if isolated_enabled():
+        if adapter!="node":raise ValueError("Selected adapter is unavailable in offline Docker execution mode; no native fallback.")
+        root,output=Path(root).resolve(),Path(output).resolve()
+        output.mkdir(parents=True,exist_ok=True)
+        xml=output/f"{name}.xml"
+        xml.unlink(missing_ok=True)
+        try:
+            result=run_isolated(root,adapter,xml)
+            evidence=parse_reports([xml],result.returncode)
+        finally:
+            xml.unlink(missing_ok=True)
+        (output/f"{name}.json").write_text(json.dumps(evidence,indent=2)+"\n")
+        return evidence
     if adapter=="playwright":
         from .playwright_adapter import playwright_run
         return playwright_run(root,output,name,config or {})
