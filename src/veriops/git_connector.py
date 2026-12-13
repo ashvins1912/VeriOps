@@ -373,13 +373,16 @@ class GitConnector:
             if shallow and upgrade_to_full_history:
                 args.append("--unshallow")
             # Preserve old ancestry during ordinary shallow sync; never force a non-FF checkout.
-            network_git(remote,[*args,"--",remote.url,"refs/heads/"+branch+":refs/remotes/origin/"+branch],auth_token,username,cwd=target)
-            new=git_call(["rev-parse","refs/remotes/origin/"+branch],cwd=target)
+            # Fetch into FETCH_HEAD first. A rewritten remote must not advance the
+            # managed checkout or its accepted remote-tracking reference.
+            network_git(remote,[*args,"--",remote.url,"refs/heads/"+branch],auth_token,username,cwd=target)
+            new=git_call(["rev-parse","--verify","FETCH_HEAD^{commit}"],cwd=target)
             try:
                 git_call(["merge-base","--is-ancestor",old,new],cwd=target)
             except GitFailure:
                 raise GitConflict("Remote branch is not a fast-forward; checkout left unchanged.") from None
             git_call(["merge","--ff-only","--no-edit","--",new],cwd=target)
+            git_call(["update-ref","refs/remotes/origin/"+branch,new],cwd=target)
             mode="shallow" if git_call(["rev-parse","--is-shallow-repository"],cwd=target)=="true" else "full"
             self.registry.update_managed(project_id,{"clone_mode":mode,"last_synced_at":timestamp()})
             return self.registry.public(project_id)

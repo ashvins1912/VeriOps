@@ -95,6 +95,7 @@ def test_actual_https_clone_sync_and_removal(tmp_path,monkeypatch):
         assert (checkout/"untracked.txt").exists()
         (checkout/"untracked.txt").unlink()
         current=git(checkout,"rev-parse","HEAD")
+        tracking=git(checkout,"rev-parse","refs/remotes/origin/main")
         git(data["source"],"reset","--hard","HEAD~1")
         (data["source"]/"src/route.js").write_text('router.get("/rewritten", handler);\n')
         git(data["source"],"add",".")
@@ -103,6 +104,7 @@ def test_actual_https_clone_sync_and_removal(tmp_path,monkeypatch):
         with pytest.raises(GitConflict,match="fast-forward"):
             connector.sync_repository("Private",auth_token=data["token"])
         assert git(checkout,"rev-parse","HEAD")==current
+        assert git(checkout,"rev-parse","refs/remotes/origin/main")==tracking
         connector.remove("Private",delete_checkout=True)
         assert not checkout.exists() and registry.list()==[]
 
