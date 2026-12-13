@@ -9,6 +9,7 @@ import time
 import urllib.request
 from urllib.parse import urlsplit
 import socket
+from .process_tree import spawn_process,terminate_process_tree
 import xml.etree.ElementTree as ET
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -35,22 +36,7 @@ def validate_config(config):
     return parsed
 
 def terminate(proc):
-    if proc is None:
-        return
-    # POSIX process group includes browser descendants and app subprocesses.
-    try:
-        os.killpg(proc.pid,signal.SIGTERM)
-    except ProcessLookupError:
-        pass
-    try:
-        proc.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        pass
-    try:
-        os.killpg(proc.pid,signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    proc.wait(timeout=5)
+    terminate_process_tree(proc)
 
 def wait_ready(url,app,timeout):
     opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
@@ -69,8 +55,6 @@ def wait_ready(url,app,timeout):
 
 def playwright_run(root,output,name,config):
     from .adapters import parse_reports
-    if os.name!="posix":
-        raise RuntimeError("Playwright process-tree isolation currently requires POSIX.")
     root,output=Path(root).resolve(),Path(output).resolve()
     parsed=validate_config(config)
     output.mkdir(parents=True,exist_ok=True)
@@ -89,7 +73,7 @@ def playwright_run(root,output,name,config):
         env["VERIOPS_PLAYWRIGHT_DIAGNOSTICS"]=str(Path(__file__).parent/"playwright_support"/"diagnostics.cjs")
         try:
             if config.get("prepare_cmd"):
-                prepare=subprocess.Popen(config["prepare_cmd"],cwd=root,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
+                prepare=spawn_process(config["prepare_cmd"],cwd=root,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
                 if prepare.wait(timeout=300)!=0:
                     raise RuntimeError("Reviewed QA dependency preparation failed.")
             if config.get("app_start_cmd"):
@@ -97,14 +81,14 @@ def playwright_run(root,output,name,config):
                 with socket.socket() as probe:
                     probe.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
                     probe.bind(("127.0.0.1",parsed.port))
-                app=subprocess.Popen(config["app_start_cmd"],cwd=root,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
+                app=spawn_process(config["app_start_cmd"],cwd=root,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
                 wait_ready(config["base_url"],app,config.get("health_timeout",30))
             else:
                 # No implicit external application: allow a Playwright config's own webServer.
                 # A caller must explicitly configure app_start_cmd to use our readiness polling.
                 pass
             cmd=[*config["playwright_cmd"],"--reporter=junit","--output",str(tmp/"artifacts")]
-            test=subprocess.Popen(cmd,cwd=root,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
+            test=spawn_process(cmd,cwd=root,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             code=test.wait(timeout=config.get("test_timeout",120))
             if not xml.is_file():
                 raise RuntimeError("Playwright did not produce JUnit evidence.")
