@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 import re
 import subprocess
+from contextvars import ContextVar
+from contextlib import contextmanager
 
 import yaml
 
@@ -18,8 +20,23 @@ MAX_FILES=1500
 MAX_FILE=262144
 MAX_BYTES=20*1024*1024
 
+_scope=ContextVar("veriops_policy_scope",default=None)
+
+def gate_packs(selection=None):
+    if selection is not None and (not isinstance(selection,(tuple,list)) or any(not isinstance(p,str) or p not in (*DEFAULT_PACKS,*OPTIONAL_PACKS) for p in selection)):
+        raise ValueError("Select installed policy packs.")
+    return list(dict.fromkeys([*DEFAULT_PACKS,*(selection or [])]))
+
+@contextmanager
+def policy_scope(selection):
+    token=_scope.set(gate_packs(selection))
+    try:
+        yield
+    finally:
+        _scope.reset(token)
+
 def load_packs(selection=None, directory=None):
-    names=DEFAULT_PACKS if selection is None else (selection.split(",") if isinstance(selection,str) else selection)
+    names=(_scope.get() or DEFAULT_PACKS) if selection is None else (selection.split(",") if isinstance(selection,str) else selection)
     directory=Path(directory) if directory else Path(__file__).parent/"policies"
     result=[]
     ids=set()

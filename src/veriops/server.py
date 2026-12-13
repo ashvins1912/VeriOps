@@ -30,7 +30,8 @@ from .exporters.sarif import export_sarif
 from .finding_context import finding_context
 from .progress import initial,advance,finish,observe,stage,repository_status
 from .universal import audit as universal_audit,KINDS
-from .ai_providers import provider_catalog,configuration
+from .ai_providers import provider_catalog,configuration,profile_scope
+from .policy_engine import policy_scope,gate_packs,load_packs
 
 
 def now():
@@ -156,7 +157,7 @@ class AuditStore:
 
     def start_proposal(self, body):
         required = {'project_id','kind','files','finding','adapter','expected_failures','send_source'}
-        if not isinstance(body,dict) or set(body) != required or body['send_source'] is not True:
+        if not isinstance(body,dict) or not required<=set(body) or set(body)-required-{'workspace_id'} or body['send_source'] is not True:
             raise ValueError('Explicit source disclosure consent is required.')
         project_id, kind = body['project_id'], body['kind']
         if not isinstance(project_id,str) or kind not in ('test','patch','qa-plan') or body['adapter'] not in ADAPTERS:
@@ -166,8 +167,6 @@ class AuditStore:
             raise ValueError('Enable local trusted execution before reproducing tests.')
         if body['adapter']=='playwright' and kind=='qa-plan' and not project['recipe']:
             raise ValueError('Register a reviewed Playwright recipe first.')
-        if not os.environ.get('VERIOPS_AI_BASE_URL') or not os.environ.get('VERIOPS_AI_MODEL'):
-            raise ValueError('Configure the AI provider locally before generating proposals.')
         with self.lock:
             if self.is_busy():
                 raise RuntimeError('An audit is already running.')
@@ -176,6 +175,14 @@ class AuditStore:
                 raise ValueError('Enable local trusted execution before reproducing tests.')
             if body['adapter']=='playwright' and kind=='qa-plan' and not project['recipe']:
                 raise ValueError('Register a reviewed Playwright recipe first.')
+            workspace=None
+            if body.get('workspace_id'):
+                workspace=self.registry.workspace(body['workspace_id'])
+                if project_id not in workspace['projects']:
+                    raise ValueError('Project is not a workspace member.')
+            project={**project,'effective_ai_profile':project.get('ai_profile') or (workspace or {}).get('ai_profile'),'effective_policy_packs':gate_packs([*(project.get('policy_packs') or []),*((workspace or {}).get('policy_packs') or [])])}
+            if not configuration(project['effective_ai_profile'])['configured']:
+                raise ValueError('Configure the AI provider locally before generating proposals.')
             run_id = uuid4().hex
             folder = self.directory / run_id
             folder.mkdir()
@@ -230,7 +237,7 @@ class AuditStore:
                 self.lock.release()
 
     def _run_proposal(self, record, folder, project, body):
-        with observe(lambda key:self._progress(record,key)):
+        with observe(lambda key:self._progress(record,key)), profile_scope(project.get('effective_ai_profile')), policy_scope(project.get('effective_policy_packs')):
             self._execute_proposal(record,folder,project,body)
 
     def _execute_proposal(self, record, folder, project, body):
@@ -262,7 +269,7 @@ class AuditStore:
             self._finish_run(record,final)
 
     def _run(self, record, folder, project):
-        with observe(lambda key:self._progress(record,key)):
+        with observe(lambda key:self._progress(record,key)), policy_scope(project.get('policy_packs')):
             self._execute_run(record,folder,project)
 
     def _execute_run(self, record, folder, project):
@@ -354,7 +361,7 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
             if path.startswith('/api/') and role is None:
                 return
             if path == '/api/health':
-                self.send_data(200, {'status': 'ok', 'mode': 'local-projects', 'role': role, 'can_run': access.permits(role, 'run'), 'ai_configured': bool(os.environ.get('VERIOPS_AI_BASE_URL') and os.environ.get('VERIOPS_AI_MODEL')), 'github_cli_available': bool(shutil.which('gh'))})
+                self.send_data(200, {'status': 'ok', 'mode': 'local-projects', 'role': role, 'can_run': access.permits(role, 'run'), 'ai_configured': configuration()['configured'], 'github_cli_available': bool(shutil.which('gh'))})
             elif path in {'/api/ai/providers','/api/ai/health'}:
                 try:
                     self.send_data(200,provider_catalog() if path.endswith('providers') else configuration())
@@ -538,7 +545,7 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
                         if store.is_busy():
                             return self.error(409,'An audit is already running.')
                         project=store.registry.get(body['project_id'])
-                        self.send_data(200,audit_diff(project['root'],body['diff']))
+                        self.send_data(200,audit_diff(project['root'],body['diff'],rules=load_packs(gate_packs(project.get('policy_packs')))))
                     return
                 if self.path == '/api/proposals':
                     try:

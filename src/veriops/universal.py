@@ -17,6 +17,9 @@ def audit(registry,kind,body):
         if set(body)-fields or not {"target","confirm_authorized_target"}<=set(body):
             raise ValueError("Invalid active QA parameters.")
         return fn(**body)
+    if kind=="project-profile":
+        if set(body)!={"project_id","policy_packs","ai_profile"}:raise ValueError("Invalid project profile.")
+        return registry.save_profile(body["project_id"],{"policy_packs":body["policy_packs"],"ai_profile":body["ai_profile"]})
     if kind=="remove-workspace":
         if set(body)!={"workspace_id"} or not isinstance(body["workspace_id"],str):raise ValueError("Select one workspace.")
         registry.delete_workspace(body["workspace_id"])
@@ -65,4 +68,4 @@ def audit(registry,kind,body):
     ref,items,skipped=tracked(root)
     return {"revision":ref,"topology":detect_topology([p for p,_ in items]),"skipped":skipped,"confidence":"heuristic"}
 
-KINDS=("remove-workspace","integration-gaps","jira-verify","pentest","load-test","chaos-test","aibom","supply-chain","migrations","incident-guard","topology","compliance")
+KINDS=("project-profile","remove-workspace","integration-gaps","jira-verify","pentest","load-test","chaos-test","aibom","supply-chain","migrations","incident-guard","topology","compliance")

@@ -182,7 +182,7 @@ class ProjectRegistry:
         return {**record,"root":Path(record["root"]),"recipe":Path(record["recipe"]) if record["recipe"] else None,"trusted":trusted}
     def public(self,project_id):
         item=self.get(project_id)
-        metadata={k:item[k] for k in ("provider","remote_url","default_branch","clone_mode","last_synced_at","ref_type","checked_out_ref","head_sha","pinned_immutable_ref","trusted_at","trusted_head_sha","starter_recipe") if k in item}
+        metadata={k:item[k] for k in ("provider","remote_url","default_branch","clone_mode","last_synced_at","ref_type","checked_out_ref","head_sha","pinned_immutable_ref","trusted_at","trusted_head_sha","starter_recipe","policy_packs","ai_profile") if k in item}
         return {"id":project_id,"name":project_id,
                 "can_heal":item["recipe"] is not None and item["trusted"],"can_execute":item["trusted"],"kind":"repository","connected_via":item.get("connected_via","cli"),"trust_execution":item["trusted"],**metadata}
     def list(self):
@@ -245,6 +245,20 @@ class ProjectRegistry:
         result=validate_workspace(self,body)
         self.state.save_workspace(self.namespace,result)
         return result
+    def save_profile(self,project_id,body):
+        from .policy_engine import gate_packs
+        from .ai_providers import validate_profile
+        if not isinstance(body,dict) or set(body)!={"policy_packs","ai_profile"}:
+            raise ValueError("Invalid project profile.")
+        packs=gate_packs(body["policy_packs"])
+        profile=validate_profile(body["ai_profile"])
+        with self.lock,self.state.edit_projects(self.namespace) as records:
+            if project_id not in records:
+                raise ValueError("Unknown project.")
+            records[project_id].update(policy_packs=packs,ai_profile=profile)
+            self.cache={k:v for k,v in self.cache.items() if k[0]!=project_id}
+        return self.public(project_id)
+
     def delete_workspace(self,ident):
         self.state.delete_workspace(self.namespace,ident)
     def workspaces(self):
@@ -257,10 +271,12 @@ class ProjectRegistry:
     def inventory(self,project_id):
         item=self.get(project_id)
         ref=revision(item["root"])
-        key=(project_id,str(item["root"]),ref)
+        from .policy_engine import load_packs,gate_packs
+        packs=gate_packs(item.get("policy_packs"))
+        key=(project_id,str(item["root"]),ref,tuple(packs))
         with self.lock:
             if key not in self.cache:
-                result=inventory(item["root"],ref)
+                result=inventory(item["root"],ref,policy_rules=load_packs(packs))
                 self.cache={k:v for k,v in self.cache.items() if k[0]!=project_id}
                 self.cache[key]=result
             return self.cache[key]

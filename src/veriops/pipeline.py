@@ -9,7 +9,7 @@ import tempfile
 from .discovery import write_map
 from .progress import stage
 from .security import assert_within_base,evidence_path,redact_secrets
-from .policy_engine import load_packs,new_high
+from .policy_engine import load_packs,new_high,gate_packs
 from .adapters import native_run, source_allowed, parse_reports, ADAPTERS
 
 class GateError(RuntimeError):
@@ -63,7 +63,8 @@ def heal(root, recipe, output):
         if patch.stat().st_size > 2 * 1024 * 1024:
             raise GateError("candidate patch exceeds size limit")
         patch_bytes = patch.read_bytes()
-        policy_rules=load_packs()
+        configured=config.get("policy_packs")
+        policy_rules=load_packs(gate_packs([*(r["pack"] for r in load_packs()),*(configured or [])]))
         summary.update(baseline_ref=ref, adapter=adapter)
         with tempfile.TemporaryDirectory(prefix="veriops-") as temp:
             checkout = Path(temp) / "checkout"

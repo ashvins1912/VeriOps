@@ -22,11 +22,8 @@ def validate_workspace(registry,body):
         if not isinstance(packs,list) or not packs or any(p not in (*DEFAULT_PACKS,*OPTIONAL_PACKS) for p in packs) or len(set(packs))!=len(packs):
             raise ValueError("Invalid policy pack selection.")
         load_packs(packs)
-    profile=body.get("ai_profile")
-    if profile is not None:
-        from .ai_providers import DRIVERS
-        if not isinstance(profile,dict) or set(profile)!={"driver","model"} or profile["driver"] not in DRIVERS or not isinstance(profile["model"],str) or not re.fullmatch(r"[A-Za-z0-9._:/-]{1,300}",profile["model"]):
-            raise ValueError("AI profile permits driver/model only; credentials are operator environment configuration.")
+    from .ai_providers import validate_profile
+    profile=validate_profile(body.get("ai_profile"))
     return {"id":ident,"projects":projects,"topology":kind,"policy_packs":packs,"ai_profile":profile}
 
 def detect_topology(paths):
