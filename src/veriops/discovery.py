@@ -1,0 +1,69 @@
+"""Conservative static inventory and review leads; not a proof of exploitability."""
+import ast
+import json
+import re
+from pathlib import Path
+
+SENSITIVE = re.compile(r'tenant|user|token|secret|password|health|diagnos|financial|card|payload|principal', re.I)
+
+def scan(root):
+    root = Path(root).resolve()
+    out = {"schema_version": 1, "services": [], "routes": [], "consumers": [], "database_models": [], "sensitive_flow_candidates": [], "findings": [], "parse_errors": []}
+    for path in sorted((root / "src").rglob("*.py")):
+        if path.is_symlink():
+            continue
+        rel = path.relative_to(root).as_posix()
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except (SyntaxError, UnicodeError) as exc:
+            out["parse_errors"].append({"file": rel, "error": type(exc).__name__})
+            continue
+        if rel.startswith("src/veriops/"):
+            continue
+        functions = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        out["services"].append({"file": rel, "entry_points": [n.name for n in functions if not n.name.startswith("_")]})
+        def finding(rule, node, summary):
+            out["findings"].append({"rule": rule, "file": rel, "line": node.lineno, "status": "review_required", "summary": summary})
+        for fn in functions:
+            for d in fn.decorator_list:
+                if not isinstance(d, ast.Call):
+                    continue
+                name = ast.unparse(d.func).split(".")[-1]
+                args = [a.value for a in d.args if isinstance(a, ast.Constant) and isinstance(a.value, str)]
+                item = {"file": rel, "line": fn.lineno, "handler": fn.name}
+                if name == "route" and len(args) == 2:
+                    out["routes"].append({**item, "method": args[0], "path": args[1]})
+                elif name in {"get", "post", "put", "patch", "delete"} and args:
+                    out["routes"].append({**item, "method": name.upper(), "path": args[0]})
+                elif name == "consumer" and args:
+                    out["consumers"].append({**item, "topic": args[0]})
+            fields = [a.arg for a in fn.args.posonlyargs + fn.args.args + fn.args.kwonlyargs if SENSITIVE.search(a.arg)]
+            for call in (n for n in ast.walk(fn) if isinstance(n, ast.Call)):
+                name = ast.unparse(call.func)
+                tail = name.split(".")[-1]
+                if tail in {"info", "debug", "warning", "error", "exception", "critical", "execute", "executemany", "set", "setex", "put"}:
+                    refs = sorted({n.id for n in ast.walk(call) if isinstance(n, ast.Name) and n.id in fields} | {ast.unparse(n) for n in ast.walk(call) if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id in fields})
+                    if refs:
+                        out["sensitive_flow_candidates"].append({"file": rel, "line": call.lineno, "handler": fn.name, "ingress_names": refs, "sink": tail})
+                    if refs and tail in {"info", "debug", "warning", "error", "exception", "critical"}:
+                        finding("LOG_SENSITIVE", call, "Sensitive-named input referenced directly by log call")
+                if tail == "execute" and call.args and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str):
+                    sql = call.args[0].value.lower()
+                    if "select" in sql and "from orders" in sql and "tenant_id" not in sql.partition("where")[2]:
+                        finding("TENANT_SCOPE", call, "Order lookup lacks tenant predicate")
+            if any(isinstance(d, ast.Call) and ast.unparse(d.func).split(".")[-1] == "consumer" for d in fn.decorator_list):
+                strings = [n.value.lower() for n in ast.walk(fn) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+                if any("update " in s for s in strings) and not any("insert into processed_events" in s for s in strings):
+                    finding("IDEMPOTENCY", fn, "Consumer mutates state without recognized event ledger write")
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                for table in re.findall(r'CREATE TABLE(?: IF NOT EXISTS)?\s+(\w+)', node.value, re.I):
+                    out["database_models"].append({"file": rel, "line": node.lineno, "table": table})
+    return out
+
+def write_map(root, output):
+    result = scan(root)
+    output = Path(output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    return result

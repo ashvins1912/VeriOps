@@ -1,0 +1,129 @@
+{
+  "schema_version": 1,
+  "services": [
+    {
+      "file": "src/services/__init__.py",
+      "entry_points": []
+    },
+    {
+      "file": "src/services/contracts.py",
+      "entry_points": [
+        "route",
+        "consumer",
+        "decorate",
+        "decorate"
+      ]
+    },
+    {
+      "file": "src/services/db.py",
+      "entry_points": [
+        "connect",
+        "initialize"
+      ]
+    },
+    {
+      "file": "src/services/gateway.py",
+      "entry_points": [
+        "audit_session"
+      ]
+    },
+    {
+      "file": "src/services/inventory.py",
+      "entry_points": [
+        "reserve"
+      ]
+    },
+    {
+      "file": "src/services/orders.py",
+      "entry_points": [
+        "get_order"
+      ]
+    }
+  ],
+  "routes": [
+    {
+      "file": "src/services/gateway.py",
+      "line": 7,
+      "handler": "audit_session",
+      "method": "POST",
+      "path": "/session/audit"
+    },
+    {
+      "file": "src/services/orders.py",
+      "line": 5,
+      "handler": "get_order",
+      "method": "GET",
+      "path": "/orders/{order_id}"
+    }
+  ],
+  "consumers": [
+    {
+      "file": "src/services/inventory.py",
+      "line": 5,
+      "handler": "reserve",
+      "topic": "inventory.reserve"
+    }
+  ],
+  "database_models": [
+    {
+      "file": "src/services/db.py",
+      "line": 4,
+      "table": "orders"
+    },
+    {
+      "file": "src/services/db.py",
+      "line": 4,
+      "table": "inventory"
+    },
+    {
+      "file": "src/services/db.py",
+      "line": 4,
+      "table": "processed_events"
+    }
+  ],
+  "sensitive_flow_candidates": [
+    {
+      "file": "src/services/gateway.py",
+      "line": 8,
+      "handler": "audit_session",
+      "ingress_names": [
+        "payload",
+        "principal"
+      ],
+      "sink": "info"
+    },
+    {
+      "file": "src/services/inventory.py",
+      "line": 9,
+      "handler": "reserve",
+      "ingress_names": [
+        "tenant_id"
+      ],
+      "sink": "execute"
+    }
+  ],
+  "findings": [
+    {
+      "rule": "LOG_SENSITIVE",
+      "file": "src/services/gateway.py",
+      "line": 8,
+      "status": "review_required",
+      "summary": "Sensitive-named input referenced directly by log call"
+    },
+    {
+      "rule": "IDEMPOTENCY",
+      "file": "src/services/inventory.py",
+      "line": 5,
+      "status": "review_required",
+      "summary": "Consumer mutates state without recognized event ledger write"
+    },
+    {
+      "rule": "TENANT_SCOPE",
+      "file": "src/services/orders.py",
+      "line": 7,
+      "status": "review_required",
+      "summary": "Order lookup lacks tenant predicate"
+    }
+  ],
+  "parse_errors": []
+}
