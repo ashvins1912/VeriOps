@@ -2,7 +2,7 @@ import React,{useEffect,useState} from 'react';
 import {api,download} from '../api.js';
 const basePacks=['hipaa_phi','tenant_isolation','change_guardrails','ai_security'];
 const post=(path,body)=>api(path,{method:'POST',body:JSON.stringify(body)});
-const labels={profile:'Repository profile','integration-gaps':'Integration audit',compliance:'Compliance scan',aibom:'AI bill of materials','supply-chain':'Supply chain review',migrations:'DB migration audit',topology:'Detect topology','jira-verify':'Requirement traceability','incident-guard':'Incident regression plan',pentest:'HTTP security posture','load-test':'Load test','chaos-test':'Chaos simulation'};
+const labels={defects:'Static defect diagnosis','auto-heal':'Scoped zero-test repair','runtime-shield':'Runtime security templates',profile:'Repository profile','integration-gaps':'Integration audit',compliance:'Compliance scan',aibom:'AI bill of materials','supply-chain':'Supply chain review',migrations:'DB migration audit',topology:'Detect topology','jira-verify':'Requirement traceability','incident-guard':'Incident regression plan',pentest:'HTTP security posture','load-test':'Load test','chaos-test':'Chaos simulation'};
 export default function UniversalLab({projects,projectId,canRun,running}){
  const [workspaces,setWorkspaces]=useState([]),[catalog,setCatalog]=useState([]),[ai,setAI]=useState(null);
  const [id,setId]=useState(''),[members,setMembers]=useState([]),[topology,setTopology]=useState('microservices'),[packs,setPacks]=useState(projects.find(p=>p.id===projectId)?.policy_packs||basePacks);
@@ -10,9 +10,10 @@ export default function UniversalLab({projects,projectId,canRun,running}){
  const [driver,setDriver]=useState(selectedProject?.ai_profile?.driver||''),[model,setModel]=useState(selectedProject?.ai_profile?.model||'');
  const [workspace,setWorkspace]=useState(''),[kind,setKind]=useState('integration-gaps'),[spec,setSpec]=useState(''),[issue,setIssue]=useState(''),[liveJira,setLiveJira]=useState(false);
  const [target,setTarget]=useState(''),[consent,setConsent]=useState(false),[vus,setVus]=useState(2),[duration,setDuration]=useState(5),[latency,setLatency]=useState(500),[faultRate,setFaultRate]=useState(20);
+ const [healConsent,setHealConsent]=useState(false);
  const [busy,setBusy]=useState(false),[result,setResult]=useState(null),[error,setError]=useState('');
  useEffect(()=>{let active=true;Promise.all([api('/workspaces'),api('/policies'),api('/ai/providers')]).then(([w,p,a])=>{if(active){setWorkspaces(w);setCatalog(p);setAI(a)}}).catch(e=>{if(active)setError(e.message)});return()=>{active=false}},[]);
- const change=(setter,value)=>{setter(value);setResult(null);setError('');setConsent(false)};
+ const change=(setter,value)=>{setter(value);setResult(null);setError('');setConsent(false);setHealConsent(false)};
  const active=['pentest','load-test','chaos-test'].includes(kind);
  async function execute(){
   setBusy(true);setError('');setResult(null);
@@ -20,6 +21,7 @@ export default function UniversalLab({projects,projectId,canRun,running}){
    let body={project_id:projectId};
    if(kind==='integration-gaps'&&workspace)body={workspace_id:workspace};
    if(kind==='compliance')body.policy_packs=packs;
+   if(kind==='auto-heal'){body.confirm_trusted_code=healConsent;setHealConsent(false)}
    if(kind==='jira-verify')body[liveJira?'issue':'spec']=liveJira?issue:spec;
    if(kind==='incident-guard')body.incident=spec;
    if(active){
@@ -63,17 +65,20 @@ export default function UniversalLab({projects,projectId,canRun,running}){
   {!active&&<p>Repository: {projectId||'Not selected'}</p>}
   {kind==='jira-verify'&&<><label className="consent"><input type="checkbox" checked={liveJira} onChange={e=>setLiveJira(e.target.checked)}/>Read issue from locally configured Jira</label>{liveJira?<label>Issue key<input value={issue} onChange={e=>setIssue(e.target.value)} placeholder="PROJ-123"/></label>:<label>Acceptance criteria<textarea value={spec} onChange={e=>setSpec(e.target.value)} maxLength={100000} placeholder="AC-1: ..."/></label>}</>}
   {kind==='incident-guard'&&<label>Redacted incident description<textarea value={spec} onChange={e=>setSpec(e.target.value)} maxLength={100000}/></label>}
+  {kind==='auto-heal'&&<><p>Requires a trusted repository, a locally approved Docker sandbox image and a supported zero-test Python defect. This is scoped reproduction, not full regression verification. No host execution fallback.</p><label className="consent"><input type="checkbox" checked={healConsent} onChange={e=>setHealConsent(e.target.checked)}/>I authorize isolated testing of the current reviewed source.</label></>}
   {active&&<><label>Authorized endpoint<input value={target} onChange={e=>change(setTarget,e.target.value)} placeholder="http://127.0.0.1:3000/health"/></label>
     <p className="muted">Use a disposable service you own. Public targets, credentials in URLs, redirects and arbitrary paths are refused. GET-only traffic can still affect a poorly designed service.</p>
     {kind==='load-test'&&<><label>Virtual users<input type="number" min="1" max="20" value={vus} onChange={e=>setVus(Number(e.target.value))}/></label><label>Duration seconds<input type="number" min="1" max="30" value={duration} onChange={e=>setDuration(Number(e.target.value))}/></label></>}
     {kind==='chaos-test'&&<><label>Added latency ms<input type="number" min="0" max="2000" value={latency} onChange={e=>setLatency(Number(e.target.value))}/></label><label>Injected error rate %<input type="number" min="0" max="100" value={faultRate} onChange={e=>setFaultRate(Number(e.target.value))}/></label></>}
     <label className="consent"><input type="checkbox" checked={consent} onChange={e=>setConsent(e.target.checked)}/>I own or am explicitly authorized to test this endpoint.</label></>}
-  <button className="primary" disabled={unavailable||(active?(!consent||!target):(!projectId&&!(kind==='integration-gaps'&&workspace)))} onClick={execute}>Run {labels[kind]}</button>
+  <button className="primary" disabled={unavailable||(kind==='auto-heal'&&(!selectedProject?.can_execute||!healConsent))||(active?(!consent||!target):(!projectId&&!(kind==='integration-gaps'&&workspace)))} onClick={execute}>Run {labels[kind]}</button>
   <p role="status" aria-live="polite">{busy?'Audit running…':result?'Audit evidence received.':''}</p>
   {data&&<section className="panel"><div className="section-head"><h3>{labels[result.kind]} results</h3><button onClick={()=>download(result.kind+'.json',JSON.stringify(data,null,2))}>Download report</button></div>
     {data.coverage&&typeof data.coverage==='string'&&<p>{data.coverage}</p>}
     {data.components&&<p>{data.components.length} discovered asset references</p>}
-    {data.requests!==undefined&&<p>{data.requests} requests · p95 {data.p95_ms??'Not measured'} ms · {data.rps} RPS · SLA {data.sla_passed?'passed':'not passed'}</p>}
+    {data.requests!==undefined&&<div className="stats">{[['Requests',data.requests],['p50 ms',data.p50_ms],['p95 ms',data.p95_ms],['p99 ms',data.p99_ms],['RPS',data.rps],['SLA',data.sla_passed?'Passed':'Not passed']].map(([k,v])=><article className="stat" key={k}><span>{k}</span><strong>{v??'Not measured'}</strong></article>)}</div>}
+    {result.kind==='auto-heal'&&<><p role="status">{data.status}: {data.reason||data.coverage}</p>{data.status==='verified_scoped'&&<button onClick={()=>download('scoped-candidate.patch',data.patch,'text/plain')}>Download scoped candidate patch</button>}</>}
+    {result.kind==='runtime-shield'&&<><p>Review required: these restrictive scaffolds must not be deployed as-is.</p><div className="actions"><button onClick={()=>download('network-policy.yaml',JSON.stringify(data.network_policy,null,2),'application/yaml')}>NetworkPolicy template</button><button onClick={()=>download('seccomp-profile.json',JSON.stringify(data.seccomp_profile,null,2))}>Seccomp template</button><button onClick={()=>download('SECURITY_HARDENING_CHECKLIST.md','# Review required\n'+data.checklist.map(v=>'- '+v).join('\n'),'text/markdown')}>Security checklist</button></div></>}
     {data.findings?.length>0&&data.findings.map((f,i)=><article className="finding" key={i}><strong>{f.rule_id} {f.severity}</strong><p>{f.remediation_principle||f.description}</p>{f.file&&<code>{f.file}:{f.line}</code>}</article>)}
     <details><summary>Full structured evidence</summary><pre className="diff">{JSON.stringify(data,null,2)}</pre></details>
   </section>}

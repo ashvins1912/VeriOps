@@ -113,7 +113,7 @@ def test_local_policy_and_diff_api_preserve_rbac(tmp_path,red_target):
             with urlopen(req,timeout=30) as response:
                 return json.load(response)
         try:
-            assert {p["name"] for p in call("/api/policies","v"*40)}=={"hipaa_phi","tenant_isolation","change_guardrails","ai_security","dpdp_india","gdpr_privacy","pci_dss","fintech_integrity","owasp_llm_2026"}
+            assert {p["name"] for p in call("/api/policies","v"*40)}=={"hipaa_phi","tenant_isolation","change_guardrails","ai_security","dpdp_india","gdpr_privacy","pci_dss","fintech_integrity","owasp_llm_2026","pqc_and_zero_trust"}
             assert "policy_violations" in call("/api/system-map?project=actual","v"*40)
             path="/api/guardrail/audit-diff"
             for token,extra in (("v"*40,{}),("o"*40,{"Origin":"https://evil.invalid"})):

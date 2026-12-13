@@ -23,7 +23,7 @@ export function CommandPalette({actions,onClose}){
     {!items.length&&<p>No matching commands.</p>}
   </Dialog>
 }
-export function Triage({finding,onClose,onPlan,canPlan,revision,onPreview}){
+export function Triage({finding,onClose,onPlan,canPlan,revision,onPreview,onExport}){
   const [copied,setCopied]=useState('');
   const [preview,setPreview]=useState(null);
   const [previewError,setPreviewError]=useState('');
@@ -37,7 +37,7 @@ export function Triage({finding,onClose,onPlan,canPlan,revision,onPreview}){
     {finding.taint_chain?.length>0&&<><h3>Observed static taint chain</h3><ol>{finding.taint_chain.map((step,i)=><li key={i}><code>{step.file}:{step.line}</code> · {step.message}</li>)}</ol></>}
     <p>Confirm the lead before calling it a vulnerability. A verified fix requires committed RED reproduction, execution trust and source-disclosure consent.</p>
     <div className="actions"><button className="primary" disabled={!canPlan} onClick={()=>onPlan(finding)}>Generate verified fix plan</button><button onClick={async()=>{try{await navigator.clipboard.writeText(prompt);setCopied('Prompt copied.')}catch{setCopied('Clipboard unavailable; select the prompt below.')}}}>Copy MCP Prompt</button></div>
-    <p role="status">{copied}</p><details><summary>View MCP prompt</summary><pre className="diff">{prompt}</pre></details>
+    {onExport&&<div className="actions">{['md','json','xlsx'].map(f=><button key={f} onClick={()=>onExport(f)}>Export report {f.toUpperCase()}</button>)}</div>}<p role="status">{copied}</p><details><summary>View MCP prompt</summary><pre className="diff">{prompt}</pre></details>
   </Dialog>
 }
 export function Onboarding({project,scanned,canRun,running,onConnect,onScan,onPlan}){
