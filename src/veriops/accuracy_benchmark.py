@@ -45,3 +45,32 @@ def benchmark():
         hits=analyze_sources([(path,source)]) if rule.startswith("DEF-") else evaluate([(path,source)],rules)
         outcomes.append({"case_id":name,"rule_id":rule,"expected":expected,"detected":any(h["rule_id"]==rule for h in hits)})
     return redact_data({"dataset":"synthetic-smoke-v1","dataset_sha256":hashlib.sha256(json.dumps(CASES,separators=(",",":")).encode()).hexdigest(),"policy_sha256":hashlib.sha256(json.dumps(rules,sort_keys=True,separators=(",",":")).encode()).hexdigest(),"cases":len(CASES),"metrics":summarize(outcomes),"by_rule":{rule:summarize([o for o in outcomes if o["rule_id"]==rule]) for rule in sorted({c[3] for c in CASES})},"outcomes":outcomes,"scope":"Authored positive/negative smoke cases, target rule presence only. No held-out corpus, real repository accuracy, or patch correctness estimate."})
+
+
+def external_benchmark(path):
+    """Evaluate a locally supplied labeled corpus without executing or exporting its source."""
+    from pathlib import Path
+    import ast,re
+    with Path(path).open("rb") as stream:raw=stream.read(4*1024*1024+1)
+    if len(raw)>4*1024*1024:raise ValueError("Dataset exceeds budget.")
+    cases=json.loads(raw)
+    if not isinstance(cases,list) or not 1<=len(cases)<=500:raise ValueError("Dataset must contain 1–500 cases.")
+    rules=load_packs(PACKS);supported={r["id"] for r in rules}|{f"DEF-{i:03d}" for i in range(1,6)}
+    outcomes=[];seen=set()
+    for row in cases:
+        if not isinstance(row,dict) or set(row)!={"language","source","rule_id","expected"}:raise ValueError("Invalid benchmark case.")
+        language,source,rule,expected=(row[k] for k in ("language","source","rule_id","expected"))
+        if language not in {"py","js","ts","java","sql"} or not isinstance(source,str) or len(source.encode())>65536 or not isinstance(rule,str) or rule not in supported or type(expected) is not bool:raise ValueError("Unsupported case or rule.")
+        key=hashlib.sha256(json.dumps([language,source,rule],separators=(",",":")).encode()).hexdigest()
+        if key in seen:raise ValueError("Duplicate or contradictory benchmark case.")
+        seen.add(key)
+        case={"case_id":key,"language":language,"rule_id":rule,"expected":expected}
+        try:
+            if language=="py":ast.parse(source)
+            if rule.startswith("DEF-") and language=="sql":raise ValueError()
+            hits=analyze_sources([("src/fixture."+language,source)]) if rule.startswith("DEF-") else evaluate([("src/fixture."+language,source)],rules)
+            outcomes.append({**case,"detected":any(x["rule_id"]==rule for x in hits),"status":"evaluated"})
+        except (SyntaxError,ValueError,RecursionError):
+            outcomes.append({**case,"detected":None,"status":"abstained"})
+    evaluated=[o for o in outcomes if o["status"]=="evaluated"]
+    return {"dataset":"operator_supplied","dataset_sha256":hashlib.sha256(raw).hexdigest(),"cases":len(cases),"evaluated":len(evaluated),"abstained":len(cases)-len(evaluated),"metrics":summarize(evaluated),"by_rule":{rule:summarize([o for o in evaluated if o["rule_id"]==rule]) for rule in sorted({o["rule_id"] for o in outcomes})},"outcomes":outcomes,"scope":"Target-rule presence on operator labels, source not exported. Independence, correctness and representativeness of labels are not established by VeriOps; abstentions excluded from confusion matrix and reported separately."}

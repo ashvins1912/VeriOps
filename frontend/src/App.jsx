@@ -1,4 +1,4 @@
-import React, {useEffect, useState} from 'react';
+import React, {useEffect, useState, useRef} from 'react';
 import {api, download, exportProjectReport} from './api.js';
 import UniversalLab from './components/UniversalLab.jsx';
 import ConnectRepoModal from './components/ConnectRepoModal.tsx';
@@ -77,6 +77,8 @@ export default function App(){
   const lines = value => value.split('\n').map(s=>s.trim()).filter(Boolean);
   const [token,setToken] = useState('');
   const [authVersion,setAuthVersion] = useState(0);
+  const historyScope=useRef('');
+  historyScope.current=String(projectId)+':'+authVersion;
   function saveToken(e){e.preventDefault(); if(token)sessionStorage.setItem('veriops-token',token);else sessionStorage.removeItem('veriops-token');setToken('');setRepositoryStatuses([]);setStatusStale(true);setCandidate('');setGuardResult(null);setTriage(null);setMetrics(null);setDiagnostics(null);setProjects([]);setProjectId(null);setProposalWorkspaces([]);setProposalWorkspace('');setProfileReady(false);setStarter(null);setConsent(false);setOnline(false);setCanRun(false);setMap(null);setRuns([]);setSelected(null);setDetail(null);setAuthVersion(v=>v+1);}
   const [starting,setStarting] = useState(false);
   const [query,setQuery] = useState('');
@@ -117,12 +119,14 @@ export default function App(){
   },[selected,projectId,authVersion,olderRuns]);
   async function loadOlder(){
     if(historyBusy||historyEnd||!projectId||!historyRows.length)return;
+    const scope=historyScope.current;
     setHistoryBusy(true);
     try{
       const page=await api('/runs?'+new URLSearchParams({project:projectId,limit:'100',before:historyRows.at(-1).id}));
+      if(historyScope.current!==scope)return;
       setOlderRuns(old=>[...old,...page.filter(r=>!old.some(x=>x.id===r.id))]);
       setHistoryEnd(page.length<100);
-    }catch(e){setError(e.message)}finally{setHistoryBusy(false)}
+    }catch(e){if(historyScope.current===scope)setError(e.message)}finally{if(historyScope.current===scope)setHistoryBusy(false)}
   }
   async function runDoctor(probe=false){
     setTab('doctor');setDoctorBusy(true);

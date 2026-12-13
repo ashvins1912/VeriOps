@@ -26,6 +26,7 @@ jobs:
         run: |
           veriops semantic-index --output .veriops/ci/semantic.json
           veriops performance-profile --iterations 3 --output .veriops/ci/performance.json
+          veriops scale-profile --files 1000 --output .veriops/ci/scale.json
       - run: python -m veriops.doctor --json
       - run: python -m veriops.doctor
       - run: veriops export --format sarif --output .veriops/ci/veriops.sarif
