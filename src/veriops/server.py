@@ -7,7 +7,8 @@ import mimetypes
 from pathlib import Path
 import re
 import threading
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, parse_qs
+from .projects import ProjectRegistry
 from uuid import uuid4
 
 from .discovery import scan
@@ -26,11 +27,12 @@ def read_json(path, default=None):
 
 
 class AuditStore:
-    def __init__(self, root, directory, runner=heal):
+    def __init__(self, root, directory, runner=heal, registry=None):
         self.root = Path(root).resolve()
         self.directory = Path(directory).resolve()
         self.directory.mkdir(parents=True, exist_ok=True)
         self.runner = runner
+        self.registry = registry or ProjectRegistry(self.root / '.veriops/projects.json', self.root)
         self.lock = threading.RLock()
         self.active = None
         for run in self.list():
@@ -43,10 +45,10 @@ class AuditStore:
         temp.write_text(json.dumps(record), encoding='utf-8')
         temp.replace(path)
 
-    def list(self):
+    def list(self, project_id=None):
         with self.lock:
             records = [read_json(p) for p in self.directory.glob('*/run.json')]
-            return sorted((r for r in records if isinstance(r, dict) and 'created_at' in r), key=lambda r: r['created_at'], reverse=True)
+            return sorted((r for r in records if isinstance(r, dict) and 'created_at' in r and (project_id is None or r.get('project_id','demo') == project_id)), key=lambda r: r['created_at'], reverse=True)
 
     def detail(self, run_id):
         if not re.fullmatch(r'[0-9a-f]{32}', run_id):
@@ -64,22 +66,30 @@ class AuditStore:
             result['patch'] = patch.read_text(encoding='utf-8') if result['status'] == 'verified' and patch.is_file() else None
             return result
 
-    def start(self):
+    def start(self, project_id='demo', mode='heal'):
+        project = self.registry.get(project_id)
+        if mode not in ('scan','heal') or (mode == 'heal' and not project['recipe']):
+            raise ValueError('Project is not enabled for this operation.')
         with self.lock:
             if self.active:
                 raise RuntimeError('An audit is already running.')
             run_id = uuid4().hex
             folder = self.directory / run_id
             folder.mkdir()
-            record = {'id': run_id, 'recipe': 'demo', 'status': 'running', 'created_at': now()}
+            record = {'id': run_id, 'recipe': project_id, 'project_id': project_id, 'mode': mode, 'status': 'running', 'created_at': now()}
             self._save(record)
             self.active = run_id
-            threading.Thread(target=self._run, args=(record, folder), daemon=True).start()
+            threading.Thread(target=self._run, args=(record, folder, project), daemon=True).start()
             return record
 
-    def _run(self, record, folder):
+    def _run(self, record, folder, project):
         try:
-            result = self.runner(self.root, self.root / 'recipes/demo.json', folder)
+            if record['mode'] == 'scan':
+                result = self.registry.inventory(record['project_id'])
+                (folder / 'system-map.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
+                final = {**record, 'status': 'scanned', 'baseline_ref': result.get('revision')}
+                return
+            result = self.runner(project['root'], project['recipe'], folder)
             final = {**record, 'status': 'verified' if result.get('status') == 'verified' else 'blocked'}
             for key in ('red', 'green', 'changed_files', 'diff_stat', 'baseline_ref'):
                 if key in result:
@@ -129,13 +139,26 @@ def make_server(store, port=8000, dist=None):
         def do_GET(self):
             if not self.allowed():
                 return
-            path = urlsplit(self.path).path
+            parsed = urlsplit(self.path)
+            path = parsed.path
+            project_id = parse_qs(parsed.query).get('project', ['demo'])[0]
             if path == '/api/health':
-                self.send_data(200, {'status': 'ok', 'mode': 'local-demo'})
+                self.send_data(200, {'status': 'ok', 'mode': 'local-projects'})
+            elif path == '/api/projects':
+                self.send_data(200, store.registry.list())
             elif path == '/api/system-map':
-                self.send_data(200, scan(store.root))
+                try:
+                    self.send_data(200, store.registry.inventory(project_id))
+                except ValueError:
+                    self.error(400, 'Unknown project.')
+                except Exception:
+                    self.error(503, 'Repository scan unavailable. Check the registered Git checkout.')
             elif path == '/api/runs':
-                self.send_data(200, store.list())
+                try:
+                    store.registry.get(project_id)
+                    self.send_data(200, store.list(project_id))
+                except ValueError:
+                    self.error(400, 'Unknown project.')
             elif path.startswith('/api/runs/'):
                 detail = store.detail(path.removeprefix('/api/runs/'))
                 if detail is None:
@@ -163,12 +186,18 @@ def make_server(store, port=8000, dist=None):
                 if not 0 < size <= 1024:
                     raise ValueError()
                 body = json.loads(self.rfile.read(size))
-                if body != {'recipe': 'demo'}:
+                if body == {'recipe': 'demo'}:
+                    project_id, mode = 'demo', 'heal'
+                elif isinstance(body, dict) and set(body) == {'project_id', 'mode'} and isinstance(body['project_id'], str) and isinstance(body['mode'], str):
+                    project_id, mode = body['project_id'], body['mode']
+                else:
                     raise ValueError()
             except (ValueError, UnicodeError):
-                return self.error(400, 'Only the trusted demo recipe is supported.')
+                return self.error(400, 'Choose a registered project and scan or heal mode.')
             try:
-                self.send_data(202, store.start())
+                self.send_data(202, store.start(project_id, mode))
+            except ValueError:
+                self.error(400, 'Unknown project or operation not enabled.')
             except RuntimeError:
                 self.error(409, 'An audit is already running.')
 
