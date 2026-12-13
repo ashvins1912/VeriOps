@@ -9,7 +9,7 @@ import tempfile
 import threading
 from .discovery import scan, SENSITIVE
 
-ID = re.compile(r"[a-z][a-z0-9_-]{0,47}")
+ID = re.compile(r"(?:[a-zA-Z0-9][a-zA-Z0-9._-]{1,62}|[a-z])")
 SOURCE = {".py":"Python", ".java":"Java", ".js":"JavaScript", ".jsx":"JavaScript", ".mjs":"JavaScript", ".cjs":"JavaScript", ".ts":"TypeScript", ".tsx":"TypeScript", ".sql":"SQL"}
 EXCLUDED = {"node_modules", "vendor", "dist", "build", "target", ".venv", "venv", ".git", "__pycache__", ".veriops"}
 
@@ -103,6 +103,52 @@ class ProjectRegistry:
         if not self.path.exists():
             return {}
         return json.loads(self.path.read_text(encoding="utf-8"))
+    def _write(self,records):
+        self.path.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w",encoding="utf-8",dir=self.path.parent,delete=False) as f:
+            temp=Path(f.name)
+            json.dump(records,f,indent=2)
+        try:
+            temp.replace(self.path)
+        finally:
+            temp.unlink(missing_ok=True)
+
+    def add_managed(self,project_id,root,metadata):
+        from .git_connector import validate_project_id
+        validate_project_id(project_id)
+        root=Path(root).resolve(strict=True)
+        fields={"provider","remote_url","default_branch","clone_mode","connected_via","last_synced_at","trust_execution"}
+        if set(metadata)!=fields:
+            raise ValueError("Invalid managed metadata.")
+        revision(root)
+        with self.lock:
+            records=self._records()
+            if any(k.casefold()==project_id.casefold() for k in records):
+                raise ValueError("Project already exists.")
+            records[project_id]={"id":project_id,"root":str(root),"path":str(root),"recipe":None,"trusted":metadata["trust_execution"],**metadata}
+            self._write(records)
+        return self.public(project_id)
+
+    def update_managed(self,project_id,metadata):
+        if set(metadata)-{"clone_mode","last_synced_at"}:
+            raise ValueError("Invalid update.")
+        with self.lock:
+            records=self._records()
+            if project_id not in records or records[project_id].get("connected_via")!="web":
+                raise ValueError("Unknown managed project.")
+            records[project_id].update(metadata)
+            self._write(records)
+            self.cache={k:v for k,v in self.cache.items() if k[0]!=project_id}
+
+    def remove(self,project_id):
+        with self.lock:
+            records=self._records()
+            if project_id not in records:
+                raise ValueError("Unknown project.")
+            del records[project_id]
+            self._write(records)
+            self.cache={k:v for k,v in self.cache.items() if k[0]!=project_id}
+
     def add(self,project_id,root,recipe=None,trusted=False):
         if not ID.fullmatch(project_id):
             raise ValueError("Use a unique lowercase project ID.")
@@ -122,12 +168,13 @@ class ProjectRegistry:
             records=self._records()
             if project_id in records and Path(records[project_id]['root']) != root:
                 raise ValueError('Use a new project ID for a different repository to preserve audit history.')
-            records[project_id]={"root":str(root),"recipe":str(recipe) if recipe else None,"trusted":bool(trusted)}
-            self.path.parent.mkdir(parents=True,exist_ok=True)
-            with tempfile.NamedTemporaryFile(mode="w",encoding="utf-8",dir=self.path.parent,delete=False) as f:
-                temp=Path(f.name)
-                json.dump(records,f,indent=2)
-            temp.replace(self.path)
+            if any(k!=project_id and k.casefold()==project_id.casefold() for k in records):
+                raise ValueError("Project ID already exists.")
+            previous=records.get(project_id,{})
+            if previous.get("connected_via")=="web" and previous.get("clone_mode")=="shallow" and trusted:
+                raise ValueError("Upgrade managed repository to full history before trusting execution.")
+            records[project_id]={**previous,"id":project_id,"root":str(root),"path":str(root),"recipe":str(recipe) if recipe else None,"trusted":bool(trusted),"trust_execution":bool(trusted),"connected_via":previous.get("connected_via","cli")}
+            self._write(records)
         return self.public(project_id)
     def get(self,project_id):
         if not isinstance(project_id,str) or not ID.fullmatch(project_id):
@@ -135,11 +182,12 @@ class ProjectRegistry:
         record=self._records().get(project_id)
         if not record:
             raise ValueError("Unknown project.")
-        return {"root":Path(record["root"]),"recipe":Path(record["recipe"]) if record["recipe"] else None,"trusted":record.get("trusted",bool(record["recipe"]))}
+        return {**record,"root":Path(record["root"]),"recipe":Path(record["recipe"]) if record["recipe"] else None,"trusted":record.get("trusted",bool(record["recipe"]))}
     def public(self,project_id):
         item=self.get(project_id)
+        metadata={k:item[k] for k in ("provider","remote_url","default_branch","clone_mode","last_synced_at") if k in item}
         return {"id":project_id,"name":project_id,
-                "can_heal":item["recipe"] is not None and item["trusted"],"can_execute":item["trusted"],"kind":"repository"}
+                "can_heal":item["recipe"] is not None and item["trusted"],"can_execute":item["trusted"],"kind":"repository","connected_via":item.get("connected_via","cli"),"trust_execution":item["trusted"],**metadata}
     def list(self):
         return [self.public(p) for p in sorted(self._records())]
     def inventory(self,project_id):

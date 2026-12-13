@@ -21,6 +21,7 @@ from .proposals import create_proposal, create_qa_plan
 from .policy_engine import pack_catalog
 from .guardrails import audit_diff, MAX_DIFF
 from .adapters import ADAPTERS
+from .git_connector import GitConnector,GitFailure,GitConflict,providers
 
 
 def now():
@@ -42,6 +43,7 @@ class AuditStore:
         self.runner = runner
         self.registry = registry or ProjectRegistry(self.root / '.veriops/projects.json')
         self.lock = threading.RLock()
+        self.connector=GitConnector(self.registry)
         self.active = None
         for run in self.list():
             if run['status'] == 'running':
@@ -94,6 +96,7 @@ class AuditStore:
         with self.lock:
             if self.active:
                 raise RuntimeError('An audit is already running.')
+            project=self.registry.get(project_id)
             run_id = uuid4().hex
             folder = self.directory / run_id
             folder.mkdir()
@@ -128,6 +131,26 @@ class AuditStore:
             self.active = run_id
             threading.Thread(target=self._run_proposal,args=(record,folder,project,body),daemon=True).start()
             return record
+
+    def git_operation(self,operation,project_id=None,body=None):
+        # Serialize against scans/heals and all managed checkout mutations.
+        if not self.lock.acquire(blocking=False):
+            raise GitConflict("Another repository operation is active.")
+        try:
+            if self.active:
+                raise GitConflict("Wait until the active audit completes.")
+            if operation=="connect":
+                result=self.connector.connect(**body)
+                if body.get("auto_scan",True):
+                    result={"project":result,"run":self.start(result["id"],"scan")}
+                else:
+                    result={"project":result,"run":None}
+                return result
+            if operation=="sync":
+                return {"project":self.connector.sync_repository(project_id,**body)}
+            return self.connector.remove(project_id,**body)
+        finally:
+            self.lock.release()
 
     def _run_proposal(self, record, folder, project, body):
         try:
@@ -233,6 +256,11 @@ def make_server(store, port=8000, dist=None, access=None):
                 return
             if path == '/api/health':
                 self.send_data(200, {'status': 'ok', 'mode': 'local-projects', 'role': role, 'can_run': access.permits(role, 'run'), 'ai_configured': bool(os.environ.get('VERIOPS_AI_BASE_URL') and os.environ.get('VERIOPS_AI_MODEL')), 'github_cli_available': bool(shutil.which('gh'))})
+            elif path == '/api/git/providers':
+                try:
+                    self.send_data(200,providers())
+                except ValueError:
+                    self.error(503,'Invalid Git host configuration.')
             elif path == '/api/policies':
                 self.send_data(200, pack_catalog())
             elif path == '/api/projects':
@@ -265,11 +293,53 @@ def make_server(store, port=8000, dist=None, access=None):
             else:
                 self.error(404, 'Not found. Start Vite or build the frontend.')
 
+        def git_request(self,operation,project_id=None):
+            if self.headers.get_content_type()!='application/json':
+                return self.error(415,'JSON required.')
+            try:
+                size=int(self.headers.get('Content-Length','0'))
+                if not 0<size<=16384 or self.headers.get('Transfer-Encoding'):
+                    raise ValueError()
+                self.connection.settimeout(15)
+                body=json.loads(self.rfile.read(size))
+                if not isinstance(body,dict):
+                    raise ValueError()
+                permitted={"connect":{"project_id","repo_url","provider","branch","clone_mode","auth_token","username","trust_execution","auto_scan"},"sync":{"auth_token","username","upgrade_to_full_history"},"delete":{"delete_checkout"}}[operation]
+                if set(body)-permitted or (operation=="connect" and not {"project_id","repo_url"}<=set(body)):
+                    raise ValueError()
+                result=store.git_operation(operation,project_id,body)
+                self.send_data(201 if operation=="connect" else 200,result)
+            except GitConflict as exc:
+                self.error(409,str(exc))
+            except GitFailure as exc:
+                self.error(502,str(exc))
+            except (ValueError,TypeError,UnicodeError):
+                self.error(400,'Invalid repository URL, host, branch, project ID, credentials or operation options.')
+            except Exception:
+                self.error(503,'Repository operation unavailable.')
+            finally:
+                if isinstance(locals().get('body'),dict):
+                    body.pop('auth_token',None)
+                self.close_connection=True
+
+        def do_DELETE(self):
+            if not self.allowed() or self.authorized('run') is None:
+                return
+            match=re.fullmatch(r'/api/projects/([A-Za-z0-9][A-Za-z0-9._-]{0,62})',self.path)
+            if not match:
+                return self.error(404,'Not found.')
+            self.git_request('delete',match[1])
+
         def do_POST(self):
             if not self.allowed():
                 return
             if self.authorized('run') is None:
                 return
+            if self.path=='/api/projects/connect':
+                return self.git_request('connect')
+            match=re.fullmatch(r'/api/projects/([A-Za-z0-9][A-Za-z0-9._-]{0,62})/sync',self.path)
+            if match:
+                return self.git_request('sync',match[1])
             if self.path not in ('/api/runs','/api/proposals','/api/guardrail/audit-diff'):
                 return self.error(404, 'Not found.')
             if self.headers.get_content_type() != 'application/json':
@@ -283,7 +353,11 @@ def make_server(store, port=8000, dist=None, access=None):
                     if not isinstance(body,dict) or set(body)!={'project_id','diff'} or not isinstance(body['project_id'],str) or not isinstance(body['diff'],str) or len(body['diff'].encode())>MAX_DIFF:
                         raise ValueError()
                     project=store.registry.get(body['project_id'])
-                    self.send_data(200,audit_diff(project['root'],body['diff']))
+                    with store.lock:
+                        if store.active:
+                            return self.error(409,'An audit is already running.')
+                        project=store.registry.get(body['project_id'])
+                        self.send_data(200,audit_diff(project['root'],body['diff']))
                     return
                 if self.path == '/api/proposals':
                     try:

@@ -306,7 +306,11 @@ class GitConnector:
                     raise GitFailure("Remote must have a valid default branch.")
                 if git_call(["config","--local","--get","remote.origin.url"],cwd=staging)!=remote.url:
                     raise GitFailure("Unexpected cloned origin.")
-                git_call(["-c","core.symlinks=false","reset","--hard","HEAD","--"],cwd=staging)
+                git_call(["config","--local","core.symlinks","false"],cwd=staging)
+                git_call(["config","--local","core.hooksPath",os.devnull],cwd=staging)
+                git_call(["reset","--hard","HEAD"],cwd=staging)
+                if clone_mode=="full" and git_call(["rev-parse","--is-shallow-repository"],cwd=staging)=="true":
+                    raise GitFailure("Remote did not provide full history.")
                 staging.rename(target)
                 try:
                     self.registry.add_managed(project_id,target,{"provider":remote.provider,"remote_url":remote.url,"default_branch":actual,"clone_mode":clone_mode,"connected_via":"web","last_synced_at":timestamp(),"trust_execution":trust_execution})
