@@ -4,6 +4,7 @@ import subprocess
 import pytest
 from veriops.discovery import scan
 from veriops.pipeline import heal, GateError
+from veriops.progress import observe,HEAL
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -25,7 +26,10 @@ def demo_recipe(tmp_path):
 
 def test_verified_replay(demo_recipe, tmp_path):
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT)
-    result = heal(ROOT, demo_recipe, tmp_path / "output")
+    milestones=[]
+    with observe(milestones.append):
+        result = heal(ROOT, demo_recipe, tmp_path / "output")
+    assert tuple(milestones)==HEAL
     assert result["red"]["exit_code"] == 1
     assert result["green"]["exit_code"] == 0
     assert result["status"] == "verified"
@@ -39,8 +43,10 @@ def test_wrong_red_expectation_blocks(demo_recipe, tmp_path):
     output = tmp_path / "output"
     output.mkdir()
     (output / "verified.patch").write_text("stale")
-    with pytest.raises(GateError, match="RED gate"):
+    milestones=[]
+    with observe(milestones.append),pytest.raises(GateError, match="RED gate"):
         heal(ROOT, demo_recipe, output)
+    assert milestones==["prepare","discovery","red"]
     assert not (output / "verified.patch").exists()
     assert json.loads((output / "summary.json").read_text())["status"] == "blocked"
 

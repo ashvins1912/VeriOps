@@ -28,7 +28,7 @@ test('guided onboarding, keyboard palette, actual triage and measured scorecard'
     await expect(page.getByLabel('Connected repository')).toHaveValue('ux-qa');
     await page.getByRole('button',{name:'Start compliance scan'}).click();
     await expect(page.locator('.hero-result .status')).toHaveText('scanned');
-    await page.getByRole('button',{name:'Compliance',exact:false}).filter({hasText:'Compliance'}).first().click();
+    await page.getByRole('navigation',{name:'Main navigation'}).getByRole('button',{name:/Compliance$/}).click();
     await expect(page.getByText('PHI_LOG',{exact:true})).toBeVisible();
     const contrast=await page.locator('.severity.HIGH').first().evaluate(el=>{const css=getComputedStyle(el);const lum=s=>{const rgb=s.match(/[\d.]+/g).slice(0,3).map(Number).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);return .2126*rgb[0]+.7152*rgb[1]+.0722*rgb[2]};const a=lum(css.color),b=lum(css.backgroundColor);return (Math.max(a,b)+.05)/(Math.min(a,b)+.05)});
     expect(contrast).toBeGreaterThanOrEqual(4.5);
@@ -57,5 +57,12 @@ test('guided onboarding, keyboard palette, actual triage and measured scorecard'
     await dialog.getByLabel('Search commands').fill('Run Environment Doctor');
     await dialog.getByRole('button',{name:'Run Environment Doctor'}).click();
     await expect(page.getByRole('heading',{name:'python',exact:true})).toBeVisible();
+    await page.getByRole('navigation',{name:'Main navigation'}).getByRole('button',{name:'Workspace & QA Lab'}).click();
+    await expect(page.getByRole('heading',{name:'Workspace & QA Lab'})).toBeVisible();
+    await page.getByLabel('Audit type').selectOption('aibom');
+    await page.getByRole('button',{name:'Run AI bill of materials'}).click();
+    await expect(page.getByRole('heading',{name:'AI bill of materials results'})).toBeVisible();
+    await page.getByLabel('Audit type').selectOption('load-test');
+    await expect(page.getByRole('button',{name:'Run Load test'})).toBeDisabled();
   }finally{rmSync(root,{recursive:true,force:true})}
 });

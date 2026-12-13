@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "name": "dpdp_india",
+  "rules": [
+    {
+      "id": "DPDP_LOG",
+      "kind": "phi_sink",
+      "severity": "HIGH",
+      "identifiers": [
+        "aadhaar",
+        "pan_card",
+        "passport_no",
+        "voter_id",
+        "mobile_number"
+      ],
+      "sinks": [
+        "print",
+        "log",
+        "info",
+        "error",
+        "write",
+        "save"
+      ],
+      "safeguards": [
+        "mask",
+        "redact",
+        "encrypt"
+      ],
+      "principle": "Minimize and protect personal identifiers."
+    },
+    {
+      "id": "DPDP_PURPOSE",
+      "kind": "tenant_route",
+      "severity": "MEDIUM",
+      "identifiers": [
+        "consent_id",
+        "purpose"
+      ],
+      "sinks": [],
+      "safeguards": [],
+      "principle": "Review lawful purpose and consent where applicable; identifier presence is not proof."
+    }
+  ]
+}

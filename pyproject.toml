@@ -11,6 +11,7 @@ dependencies = ["PyYAML>=6,<7"]
 test = ["pytest>=8,<10", "mcp>=1.12,<2"]
 enterprise = ["fastapi>=0.115,<1", "uvicorn>=0.34,<1", "psycopg[binary]>=3.2,<4", "httpx>=0.28,<1"]
 mcp = ["mcp>=1.12,<2"]
+bedrock = ["boto3>=1.35,<2"]
 [project.scripts]
 veriops = "veriops.cli:main"
 [tool.setuptools.packages.find]
@@ -21,3 +22,4 @@ veriops = ["policies/*.yaml", "playwright_support/*.cjs"]
 pythonpath = ["src", "tests/fixtures/legacy/src"]
 testpaths = ["tests"]
 addopts = "-ra"
+markers = ["live_git: opt-in real provider authentication and checkout"]

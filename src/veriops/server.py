@@ -21,13 +21,16 @@ from .proposals import create_proposal, create_qa_plan
 from .policy_engine import pack_catalog
 from .guardrails import audit_diff, MAX_DIFF
 from .adapters import ADAPTERS
-from .git_connector import GitConnector,GitFailure,GitConflict,providers
+from .git_connector import GitConnector,GitFailure,GitConflict,providers,test_remote_connection
 from .store import StateStore
 from .security import evidence_path,redact_data,redact_secrets,RateLimiter
 from .doctor import diagnose
 from .metrics import scorecard
 from .exporters.sarif import export_sarif
 from .finding_context import finding_context
+from .progress import initial,advance,finish,observe,stage,repository_status
+from .universal import audit as universal_audit,KINDS
+from .ai_providers import provider_catalog,configuration
 
 
 def now():
@@ -60,7 +63,7 @@ class AuditStore:
                 try:
                     os.kill(run['owner_pid'],0)
                 except ProcessLookupError:
-                    self._save({**run,'status':'blocked','finished_at':now(),'error':'Previous audit process exited.'})
+                    self._save({**run,'status':'blocked','finished_at':now(),'error':'Previous audit process exited.',**({'progress':finish(run['progress'],'blocked')} if run.get('progress') else {})})
                 except PermissionError:
                     pass
 
@@ -72,6 +75,23 @@ class AuditStore:
 
     def is_busy(self):
         return self.active is not None or any(r["status"]=="running" for r in self.list())
+
+    def repository_status(self):
+        # Read transactional metadata directly: do not wait for the registry's
+        # inventory or clone lock just to display active progress.
+        projects=[{"id":ident,"can_execute":bool(item.get("trusted",item.get("recipe"))),"can_heal":bool(item.get("recipe") and item.get("trusted",True))} for ident,item in sorted(self.registry._records().items())]
+        return repository_status(projects,self.list())
+
+    def _progress(self,record,key):
+        with self.lock:
+            record['progress']=advance(record['progress'],key)
+            self._save(record)
+
+    def _finish_run(self,record,final):
+        with self.lock:
+            final={**final,'progress':finish(record['progress'],final['status']),'finished_at':now()}
+            self._save(final)
+            self.active=None
 
     def detail(self, run_id):
         if not re.fullmatch(r'[0-9a-f]{32}', run_id):
@@ -124,6 +144,7 @@ class AuditStore:
             folder = self.directory / run_id
             folder.mkdir()
             record = {'id': run_id, 'recipe': project_id, 'project_id': project_id, 'mode': mode, 'status': 'running', 'created_at': now(), 'owner_pid':os.getpid()}
+            record['progress']=initial(record['mode'])
             try:
                 self._save(record,operation)
             except Exception:
@@ -159,6 +180,7 @@ class AuditStore:
             folder = self.directory / run_id
             folder.mkdir()
             record = {'id':run_id,'project_id':project_id,'mode':'propose_'+kind,'status':'running','created_at':now(),'owner_pid':os.getpid(),'adapter':body['adapter']}
+            record['progress']=initial(record['mode'])
             try:
                 self._save(record)
             except Exception:
@@ -191,6 +213,12 @@ class AuditStore:
                 else:
                     result={"project":result,"run":None}
                 return result
+            if operation=="test":
+                return test_remote_connection(**body)
+            if operation=="authorize-execution":
+                return self.registry.authorize_execution(project_id,**body)
+            if operation=="scaffold-recipe":
+                return self.registry.scaffold_recipe(project_id)
             if operation=="sync":
                 return {"project":self.connector.sync_repository(project_id,**body)}
             return self.connector.remove(project_id,**body)
@@ -202,6 +230,10 @@ class AuditStore:
                 self.lock.release()
 
     def _run_proposal(self, record, folder, project, body):
+        with observe(lambda key:self._progress(record,key)):
+            self._execute_proposal(record,folder,project,body)
+
+    def _execute_proposal(self, record, folder, project, body):
         try:
             if body['kind']=='qa-plan':
                 config=read_json(project['recipe'],{}) if project['recipe'] else {}
@@ -227,14 +259,18 @@ class AuditStore:
         except Exception:
             final = {**record,'status':'blocked','error':'Proposal blocked. Check provider configuration, selected files, or RED evidence.'}
         finally:
-            with self.lock:
-                self._save({**final,'finished_at':now()})
-                self.active = None
+            self._finish_run(record,final)
 
     def _run(self, record, folder, project):
+        with observe(lambda key:self._progress(record,key)):
+            self._execute_run(record,folder,project)
+
+    def _execute_run(self, record, folder, project):
         try:
             if record['mode'] == 'scan':
+                stage('discovery')
                 result = self.registry.inventory(record['project_id'])
+                stage('report')
                 (folder / 'system-map.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
                 final = {**record, 'status': 'scanned', 'baseline_ref': result.get('revision')}
                 return
@@ -252,9 +288,7 @@ class AuditStore:
             if str(summary.get('error','')).startswith(('RED gate:','GREEN gate:','GREEN policy gate:')):
                 final['gate_blocked']=True
         finally:
-            with self.lock:
-                self._save({**final, 'finished_at': now()})
-                self.active = None
+            self._finish_run(record,final)
 
 
 def make_server(store, port=8000, dist=None, access=None, limiter=None):
@@ -321,6 +355,23 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
                 return
             if path == '/api/health':
                 self.send_data(200, {'status': 'ok', 'mode': 'local-projects', 'role': role, 'can_run': access.permits(role, 'run'), 'ai_configured': bool(os.environ.get('VERIOPS_AI_BASE_URL') and os.environ.get('VERIOPS_AI_MODEL')), 'github_cli_available': bool(shutil.which('gh'))})
+            elif path in {'/api/ai/providers','/api/ai/health'}:
+                try:
+                    self.send_data(200,provider_catalog() if path.endswith('providers') else configuration())
+                except ValueError:
+                    self.error(503,'Invalid AI configuration.')
+            elif path == '/api/workspaces':
+                self.send_data(200,store.registry.workspaces())
+            elif path.startswith('/api/workspaces/'):
+                try:
+                    self.send_data(200,store.registry.workspace(path.removeprefix('/api/workspaces/')))
+                except ValueError:
+                    self.error(404,'Unknown workspace.')
+            elif re.fullmatch(r'/api/projects/[A-Za-z0-9][A-Za-z0-9._-]{0,62}/aibom',path):
+                try:
+                    self.send_data(200,universal_audit(store.registry,'aibom',{'project_id':path.split('/')[3]}))
+                except Exception:
+                    self.error(400,'AIBOM unavailable.')
             elif path == '/api/git/providers':
                 try:
                     self.send_data(200,providers())
@@ -361,6 +412,8 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
                     self.error(400,'Repository export unavailable.')
             elif path == '/api/policies':
                 self.send_data(200, pack_catalog())
+            elif path == '/api/repository-status':
+                self.send_data(200,store.repository_status())
             elif path == '/api/projects':
                 self.send_data(200, store.registry.list())
             elif path == '/api/system-map':
@@ -402,7 +455,7 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
                 body=json.loads(self.rfile.read(size))
                 if not isinstance(body,dict):
                     raise ValueError()
-                permitted={"connect":{"project_id","repo_url","provider","branch","clone_mode","auth_token","username","trust_execution","auto_scan"},"sync":{"auth_token","username","upgrade_to_full_history"},"delete":{"delete_checkout"}}[operation]
+                permitted={"connect":{"project_id","repo_url","provider","branch","clone_mode","auth_token","username","trust_execution","auto_scan","ref","ref_type"},"sync":{"auth_token","username","upgrade_to_full_history","new_ref","ref_type"},"delete":{"delete_checkout"},"test":{"repo_url","provider","auth_token","username"},"authorize-execution":{"confirm_trusted_code","operator_note"},"scaffold-recipe":set()}[operation]
                 if set(body)-permitted or (operation=="connect" and not {"project_id","repo_url"}<=set(body)):
                     raise ValueError()
                 result=store.git_operation(operation,project_id,body)
@@ -428,16 +481,46 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
                 return self.error(404,'Not found.')
             self.git_request('delete',match[1])
 
+        def universal_request(self,kind):
+            if self.headers.get_content_type()!='application/json':
+                return self.error(415,'JSON required.')
+            owner=uuid4().hex;reserved=False
+            try:
+                size=int(self.headers.get('Content-Length','0'))
+                if len(self.headers.get_all('Content-Length',[]))!=1 or self.headers.get('Transfer-Encoding') or not 0<size<=128*1024:
+                    raise ValueError()
+                body=json.loads(self.rfile.read(size))
+                store.state.begin_operation(store.namespace,owner)
+                reserved=True
+                if kind=='workspace':
+                    result=store.registry.save_workspace(body)
+                else:
+                    result=universal_audit(store.registry,kind,body)
+                self.send_data(201 if kind=='workspace' else 200,result)
+            except RuntimeError:
+                self.error(409,'An audit or repository operation is already active.')
+            except Exception:
+                self.error(400,'Audit unavailable. Check selection, authorized target, configured tools and input limits.')
+            finally:
+                if reserved:
+                    store.state.end_operation(store.namespace,owner)
+
         def do_POST(self):
             if not self.allowed():
                 return
             if self.authorized('run') is None:
                 return
+            if self.path=='/api/workspaces':
+                return self.universal_request('workspace')
+            if self.path.startswith('/api/audit/') and self.path.removeprefix('/api/audit/') in KINDS:
+                return self.universal_request(self.path.removeprefix('/api/audit/'))
             if self.path=='/api/projects/connect':
                 return self.git_request('connect')
-            match=re.fullmatch(r'/api/projects/([A-Za-z0-9][A-Za-z0-9._-]{0,62})/sync',self.path)
+            if self.path=='/api/git/test-connection':
+                return self.git_request('test')
+            match=re.fullmatch(r'/api/projects/([A-Za-z0-9][A-Za-z0-9._-]{0,62})/(sync|authorize-execution|scaffold-recipe)',self.path)
             if match:
-                return self.git_request('sync',match[1])
+                return self.git_request(match[2],match[1])
             if self.path not in ('/api/runs','/api/proposals','/api/guardrail/audit-diff'):
                 return self.error(404, 'Not found.')
             if self.headers.get_content_type() != 'application/json':

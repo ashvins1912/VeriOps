@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "name": "owasp_llm_2026",
+  "rules": [
+    {
+      "id": "LLM_INPUT",
+      "kind": "ai_prompt",
+      "severity": "BLOCKER",
+      "identifiers": [
+        "patient_id",
+        "ssn",
+        "password",
+        "token",
+        "user_input"
+      ],
+      "sinks": [
+        "invoke",
+        "generate",
+        "generateContent",
+        "generateText"
+      ],
+      "safeguards": [
+        "redact",
+        "mask",
+        "anonymize"
+      ],
+      "principle": "Review prompt trust boundaries and sensitive-data minimization."
+    },
+    {
+      "id": "LLM_OUTPUT",
+      "kind": "ai_output",
+      "severity": "BLOCKER",
+      "identifiers": [
+        "model_output",
+        "agent_output",
+        "completion",
+        "response"
+      ],
+      "sinks": [
+        "eval",
+        "exec",
+        "execute",
+        "system"
+      ],
+      "safeguards": [
+        "validate",
+        "parse_schema"
+      ],
+      "principle": "Do not directly execute model output."
+    },
+    {
+      "id": "LLM_AGENCY",
+      "kind": "ai_tool",
+      "severity": "HIGH",
+      "identifiers": [],
+      "sinks": [],
+      "safeguards": [],
+      "principle": "Require authorization and approval for mutating tools."
+    },
+    {
+      "id": "LLM_VECTOR",
+      "kind": "ai_rag",
+      "severity": "HIGH",
+      "identifiers": [],
+      "sinks": [],
+      "safeguards": [],
+      "principle": "Enforce principal-scoped retrieval."
+    }
+  ]
+}

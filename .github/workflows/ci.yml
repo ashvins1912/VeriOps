@@ -138,3 +138,20 @@ jobs:
         run: docker build --target enterprise -t veriops:enterprise .
       - name: Verify enterprise image entrypoint
         run: docker run --rm veriops:enterprise --help
+
+  process-tree-platforms:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install -e '.[test]'
+      - run: python -m pytest -q tests/test_process_tree.py tests/test_playwright_adapter.py

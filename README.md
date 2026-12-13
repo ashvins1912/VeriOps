@@ -356,7 +356,7 @@ python3 scripts/start.py
 ~~~
 
 No wildcard allowlist, embedded credentials, query strings, local paths, SSH, git://,
-IP literals or redirects. Every DNS answer must be globally routable. A per-operation
+IP literals or redirects. By default every DNS answer must be globally routable. A per-operation
 loopback proxy connects only to the validated numeric addresses for that origin, and
 Git retains normal TLS certificate/hostname checks. Inherited Git config, proxies,
 credential helpers, tracing, hooks and submodule recursion are disabled for connector
@@ -494,3 +494,27 @@ Legacy backup JSON files are retained for rollback and may contain historical ma
 ### Docker acceptance verification
 
 The GitHub Actions docker-local job builds the default image, runs scripts/smoke_docker.py against the real container, and builds the separate enterprise target. The smoke test checks clean startup, non-root execution, installed dependencies, Chromium launch, a real committed-source scan, Host/Origin rejection and persistence with RBAC after container recreation. It creates and removes a disposable repository and volume. Run locally with `docker build -t veriops:local . && python3 scripts/smoke_docker.py veriops:local` (Python is needed only on the host for this test driver, not for application startup).
+
+## Connector boundary upgrades
+
+Start with `python3 scripts/start.py` (installs the Python package and PyYAML in .venv, builds the frontend). For manual setup: `python3 -m venv .venv`, activate it, then `python -m pip install -e '.[test,mcp]'` before starting the server. PYTHONPATH alone does not install dependencies.
+
+Use Test Connection to inspect remote branches/tags, then re-enter a private credential to clone. POST /api/git/test-connection uses the same pinned proxy; credentials must never be sent via GET or URL parameters. A failed Git operation cannot always distinguish invalid auth from transport failure. A successful operation without a credential challenge is reported public (not proof of valid token).
+
+Private network access requires BOTH explicit hostnames in VERIOPS_ALLOWED_GIT_HOSTS and RFC1918 CIDRs in VERIOPS_PRIVATE_GIT_CIDRS. Mixed public/private DNS answers, link-local, metadata, IPv4-mapped and other special-use addresses remain blocked. VERIOPS_ALLOW_LOOPBACK_GIT=1 additionally permits explicitly listed DNS names resolving only to loopback for local testing. Do not enable this on a shared server. HTTPS certificate verification remains mandatory; HTTP cannot carry credentials.
+
+Branches track fast-forward updates. Tags and commit SHAs pin the resolved commit; sync does not follow moved tags. Explicit ref switches stage a fresh checkout and revoke trust. Full SHA fetch falls back to advertised history; abbreviated SHA resolution fetches full advertised histories and rejects ambiguous matches. A full clone provides complete ancestry of the selected commit, not necessarily every branch. Unadvertised unreachable objects may be refused by the remote.
+
+All web clones start read-only. Authorize the exact current full-history revision with a non-sensitive operator note, then scaffold a starter recipe outside the repository. Fill the actual expected RED identifiers and candidate patch path; register the reviewed recipe using the existing CLI with --trust-execution. An empty starter cannot heal. Branch advancement revokes trust. Authorization receipts are append-only application records and included in the local audit hash chain, not externally signed.
+
+Askpass uses a one-time-per-field, short-lived local broker and a random capability. Helpers contain no credentials. Python/browser string copies, OS swap, same-user process inspection, and storage media erasure cannot be guaranteed. Use a dedicated OS account, encrypted storage and restricted processes. Windows process trees use Job Objects; use native executables (node.exe plus the Playwright JS entrypoint) rather than .cmd wrappers for browser recipe commands.
+
+Opt-in live verification: set VERIOPS_RUN_LIVE_GIT=1 and VERIOPS_TEST_GITHUB_URL/TOKEN, VERIOPS_TEST_GITLAB_URL/TOKEN, or VERIOPS_TEST_BITBUCKET_URL/TOKEN (optional matching _USERNAME), then run `python -m pytest -q -m live_git`. Use private disposable test repositories with a branch and tag, least-privilege credentials, and no production PHI. Normal CI skips these tests; never put tokens in a command argument, committed config, or shell history.
+
+### Repository status and live milestones
+
+Open Repository status from the sidebar or command palette to see every connected repository, its readiness, latest/active audit, last completed scan, and next action. Audit stages are persisted in SQLite by the worker when actual milestones start and finish. A read-only scan has discovery and report stages only; RED/PATCH/GREEN are not applicable. A blocked run marks its current stage blocked and later stages not run. The milestone bar counts completed stages, not elapsed-time percentage or ETA. Historical runs predating this feature do not have fabricated timelines. Live status refreshes approximately every two seconds. Git clone/sync byte-level progress and external enterprise workers are not tracked by this local audit timeline.
+
+## Universal VeriOps 4.0
+
+See [Universal workspace, AI security, AIBOM, migration, requirements and QA Lab guide](docs/UNIVERSAL_4.md) for supported commands, setup and limitations.
