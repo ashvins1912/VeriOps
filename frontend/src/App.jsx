@@ -72,7 +72,7 @@ export default function App(){
   const lines = value => value.split('\n').map(s=>s.trim()).filter(Boolean);
   const [token,setToken] = useState('');
   const [authVersion,setAuthVersion] = useState(0);
-  function saveToken(e){e.preventDefault(); if(token)sessionStorage.setItem('veriops-token',token);else sessionStorage.removeItem('veriops-token');setToken('');setRepositoryStatuses([]);setStatusStale(true);setCandidate('');setGuardResult(null);setOnline(false);setCanRun(false);setMap(null);setRuns([]);setSelected(null);setDetail(null);setAuthVersion(v=>v+1);}
+  function saveToken(e){e.preventDefault(); if(token)sessionStorage.setItem('veriops-token',token);else sessionStorage.removeItem('veriops-token');setToken('');setRepositoryStatuses([]);setStatusStale(true);setCandidate('');setGuardResult(null);setTriage(null);setMetrics(null);setDiagnostics(null);setProjects([]);setProjectId(null);setProposalWorkspaces([]);setProposalWorkspace('');setProfileReady(false);setStarter(null);setConsent(false);setOnline(false);setCanRun(false);setMap(null);setRuns([]);setSelected(null);setDetail(null);setAuthVersion(v=>v+1);}
   const [starting,setStarting] = useState(false);
   const [query,setQuery] = useState('');
   const [severity,setSeverity]=useState('ALL');
@@ -82,14 +82,14 @@ export default function App(){
   const [guardBusy,setGuardBusy]=useState(false);
   const [phase,setPhase] = useState('before');
   const running = runs.some(r=>r.status==='running') || repositoryStatuses.some(p=>p.latest_run?.status==='running') || starting;
-  useEffect(()=>{let stopped=false,timer;async function tick(){try{const data=await api('/repository-status');if(!stopped){setRepositoryStatuses(data);setStatusStale(false)}}catch(e){if(!stopped)setStatusStale(true)}finally{if(!stopped)timer=setTimeout(tick,2000)}}tick();return()=>{stopped=true;clearTimeout(timer)}},[authVersion]);
+  useEffect(()=>{let stopped=false,timer;async function tick(){try{const data=await api('/repository-status');if(!stopped){setRepositoryStatuses(data);setStatusStale(false)}}catch(e){if(!stopped)setStatusStale(true)}finally{if(!stopped)timer=setTimeout(tick,document.hidden?15000:2000)}}tick();return()=>{stopped=true;clearTimeout(timer)}},[authVersion]);
   useEffect(()=>{const listener=e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();if(!connector&&!triage)setPalette(v=>!v)}};window.addEventListener('keydown',listener);return()=>window.removeEventListener('keydown',listener)},[connector,triage]);
   useEffect(()=>{if(tab!=='proposals'||!projectId)return;let live=true;api('/workspaces').then(ws=>{if(live)setProposalWorkspaces(ws.filter(w=>w.projects.includes(projectId)))}).catch(()=>{});return()=>{live=false}},[tab,projectId,authVersion]);
   useEffect(()=>{if(tab!=='proposals'||!projectId)return;let live=true;setProfileReady(false);api('/ai/health?'+new URLSearchParams({project:projectId,...(proposalWorkspace?{workspace:proposalWorkspace}:{})})).then(v=>{if(live)setProfileReady(v.configured===true)}).catch(()=>{});return()=>{live=false}},[tab,projectId,proposalWorkspace,authVersion,project?.ai_profile?.model,project?.ai_profile?.driver]);
   useEffect(()=>{setProposalWorkspace('')},[projectId]);
   useEffect(()=>{if(tab!=='metrics')return;let live=true;api('/metrics').then(v=>{if(live)setMetrics(v)}).catch(e=>{if(live)setError(e.message)});return()=>{live=false}},[tab,detail?.status,projectId,authVersion]);
   useEffect(()=>{
-    let stopped=false; let timer;
+    let stopped=false; let timer; let active=false;
     async function tick(){
       try{
         const [health,available,packs]=await Promise.all([api('/health'),api('/projects'),api('/policies')]);
@@ -100,11 +100,12 @@ export default function App(){
         if(pid!==projectId){setProjectId(pid);setSelected(null);return;}
         const suffix='?project='+encodeURIComponent(pid);
         const [history,inventory]=await Promise.all([api('/runs'+suffix),api('/system-map'+suffix)]);
-        const id = selected || history[0]?.id;
+        const id = history.some(r=>r.id===selected)?selected:history[0]?.id;
+        active=history.some(r=>r.status==='running');
         const run = id ? await api('/runs/'+id) : null;
-        if(!stopped){setOnline(health.status==='ok');setRole(health.role||'');setAiConfigured(health.ai_configured===true);setGithubAvailable(health.github_cli_available===true);setCanRun(health.can_run===true);setRuns(history);setMap(inventory);setDetail(run);}
+        if(!stopped){setOnline(health.status==='ok');setRole(health.role||'');setAiConfigured(health.ai_configured===true);setGithubAvailable(health.github_cli_available===true);setCanRun(health.can_run===true);setRuns(history);setMap(inventory);setDetail(run);setError(old=>old.startsWith('API unavailable')?'':old);}
       } catch(e){if(!stopped){setOnline(false);setCanRun(false);setRole('');setAiConfigured(false);setGithubAvailable(false);setError(e.message);}}
-      finally{if(!stopped)timer=setTimeout(tick,1800);}
+      finally{if(!stopped)timer=setTimeout(tick,document.hidden?15000:active?1800:5000);}
     }
     tick();return ()=>{stopped=true;clearTimeout(timer);};
   },[selected,projectId,authVersion]);
@@ -170,7 +171,7 @@ export default function App(){
   return <div className="shell">
     <a className="skip-link" href="#main-content">Skip to main content</a><aside className="sidebar">
       <div className="brand"><div className="mark">V</div><div>VeriOps<small>VERIFICATION CONSOLE</small></div></div>
-      <div className="workspace"><span>WORKSPACE</span><select aria-label="Connected repository" value={projectId||''} onChange={e=>{setProjectId(e.target.value);setSelected(null);setDetail(null);setRuns([]);setMap(null);setPhase('before');setConsent(false);setFiles('');setFinding('');setExpected('');setCandidate('');setGuardResult(null);}}>{projects.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select><small>{project?.can_heal?'Trusted recipe enabled':project?.can_execute?'Trusted test execution enabled':'Read-only source scan'}</small>{project?.provider&&<small>{({github:'GitHub',gitlab:'GitLab',bitbucket:'Bitbucket',generic_git:'Git'})[project.provider]} · {project.clone_mode} · {project.can_execute?'Execution Trusted':'Read-Only Scan'}</small>}<div className="repo-controls"><button disabled={!canRun||running} onClick={()=>setConnector('connect')}>Connect Codebase</button>{project?.connected_via==='web'&&<button disabled={!canRun||running} onClick={()=>setConnector('sync')}>Sync / Pull Latest</button>}{project&&<button disabled={!canRun||running} onClick={()=>{setRemoveProject(project);setDeleteCheckout(false)}}>Remove Project</button>}</div></div>
+      <div className="workspace"><span>WORKSPACE</span><select aria-label="Connected repository" value={projectId||''} onChange={e=>chooseProject(e.target.value)}>{projects.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select><small>{project?.can_heal?'Trusted recipe enabled':project?.can_execute?'Trusted test execution enabled':'Read-only source scan'}</small>{project?.provider&&<small>{({github:'GitHub',gitlab:'GitLab',bitbucket:'Bitbucket',generic_git:'Git'})[project.provider]} · {project.clone_mode} · {project.can_execute?'Execution Trusted':'Read-Only Scan'}</small>}<div className="repo-controls"><button disabled={!canRun||running} onClick={()=>setConnector('connect')}>Connect Codebase</button>{project?.connected_via==='web'&&<button disabled={!canRun||running} onClick={()=>setConnector('sync')}>Sync / Pull Latest</button>}{project&&<button disabled={!canRun||running} onClick={()=>{setRemoveProject(project);setDeleteCheckout(false)}}>Remove Project</button>}</div></div>
       <nav aria-label="Main navigation">{tabs.map(([id,name],i)=><button className={tab===id?'nav active':'nav'} key={id} aria-current={tab===id?'page':undefined} onClick={()=>{setTab(id);if(id==='doctor')runDoctor()}}><span className="nav-index">0{i+1}</span>{name}</button>)}</nav>
       <div className="side-bottom"><span className="local-dot"/> Local-only mode<p>No deployment or automatic source changes.</p></div>
     </aside>
@@ -188,7 +189,7 @@ export default function App(){
       <div className="subline">Discover. Reproduce. Remediate. Verify. <span>Candidate proposals are unverified; verified patches require GREEN evidence.</span></div>
       {tab!=='repositories'&&<RepositorySummary item={repositoryStatuses.find(p=>p.id===projectId)} stale={statusStale} onOpen={()=>setTab('repositories')}/>}
       {tab==='repositories'&&<RepositoryProgress items={repositoryStatuses} stale={statusStale} onInspect={p=>{if(p.id!==projectId)chooseProject(p.id);setSelected(p.latest_run?.id||null);setTab('overview')}}/>}
-      {tab==='universal'&&<UniversalLab key={projectId||'workspace'} projects={projects} projectId={projectId} canRun={canRun} running={running}/>}
+      {tab==='universal'&&<UniversalLab key={authVersion+':'+(projectId||'workspace')} projects={projects} projectId={projectId} canRun={canRun} running={running}/>}
       {tab==='metrics'&&<Scorecard data={metrics}/>}
       {tab==='doctor'&&<Doctor data={diagnostics} busy={doctorBusy} onRefresh={()=>runDoctor()} onProbe={canRun?()=>runDoctor(true):null}/>}
       {tab==='overview' && <>

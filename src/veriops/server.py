@@ -142,8 +142,10 @@ class AuditStore:
             if result.get('mode','').startswith('propose_') and result['status'] != 'running':
                 result['proposal'] = read_json(folder / 'proposal/proposal.json')
                 result['candidate_recipe'] = read_json(folder / 'proposal/recipe.json')
-            result['policy_violations'] = (result.get('after') or result.get('before') or {}).get('policy_violations', [])
-            result['remediation_steps'] = (result.get('proposal') or {}).get('remediation_steps', [])
+            snapshot=result.get('after') or result.get('before') or {}
+            result['policy_violations'] = snapshot.get('policy_violations', []) if isinstance(snapshot,dict) else []
+            proposal=result.get('proposal') or {}
+            result['remediation_steps'] = proposal.get('remediation_steps', []) if isinstance(proposal,dict) else []
             return redact_data(result)
 
     def start(self, project_id, mode='heal', operation=None):
