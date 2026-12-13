@@ -163,8 +163,10 @@ def create_qa_plan(root,output,files,finding,adapter="pytest",expected=None,conf
         (output/"recipe.json").write_text(json.dumps({**config,"baseline_ref":ref,"adapter":adapter,"patch":"candidate.patch","expected_failures":expected},indent=2)+"\n",encoding="utf-8")
         summary=heal(root,output/"recipe.json",output/"verification")
         plan.update(status="VERIFIED",patch_sha256=summary["patch_sha256"],verification=summary)
-    except Exception:
+    except Exception as exc:
         plan["reason"]="Candidate failed scope, policy or RED/GREEN verification."
+        if isinstance(exc,GateError):
+            plan["gate_blocked"]=True
     (output/"proposal.json").write_text(json.dumps(plan,indent=2)+"\n",encoding="utf-8")
     return plan
 

@@ -52,3 +52,53 @@ def test_security_paths_redaction_and_rate_limit(tmp_path):
     assert limiter.allow("write") and not limiter.allow("write")
     clock[0]=60
     assert limiter.allow("write")
+
+
+def test_operation_reservation_and_run_fencing(tmp_path):
+    one=StateStore(tmp_path/"veriops.db")
+    two=StateStore(tmp_path/"veriops.db")
+    one.begin_operation("runs","owner")
+    with pytest.raises(RuntimeError):
+        two.begin_operation("runs","other")
+    run={"id":"c"*32,"status":"running","created_at":"2026-01-01"}
+    with pytest.raises(RuntimeError):
+        two.save_run("runs",run)
+    one.save_run("runs",run,operation="owner")
+    two.end_operation("runs","other")
+    with pytest.raises(RuntimeError):
+        two.begin_operation("runs","other")
+    one.end_operation("runs","owner")
+    with pytest.raises(RuntimeError):
+        two.begin_operation("runs","other")
+    one.save_run("runs",{**run,"status":"verified"})
+    two.begin_operation("runs","other")
+    two.end_operation("runs","other")
+
+def test_legacy_run_migration(tmp_path):
+    directory=tmp_path/"runs";folder=directory/("a"*32);folder.mkdir(parents=True)
+    run={"id":folder.name,"created_at":"2026-01-01","project_id":"actual","status":"running"}
+    (folder/"run.json").write_text(json.dumps(run))
+    store=StateStore(tmp_path/"veriops.db")
+    store.migrate_runs(directory)
+    assert store.run(str(directory),folder.name)["status"]=="blocked"
+    (folder/"run.json").write_text(json.dumps({**run,"status":"verified"}))
+    store.migrate_runs(directory)
+    assert store.run(str(directory),folder.name)["status"]=="blocked"
+
+def test_http_rate_limit(tmp_path):
+    import threading
+    from urllib.request import urlopen
+    from urllib.error import HTTPError
+    from veriops.server import AuditStore,make_server
+    store=AuditStore(tmp_path,tmp_path/"runs")
+    with make_server(store,port=0,limiter=RateLimiter(read=1,write=1,clock=lambda:0)) as server:
+        thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+        try:
+            base=f"http://127.0.0.1:{server.server_port}"
+            with urlopen(base+"/api/health") as response:
+                assert response.status==200
+            with pytest.raises(HTTPError) as err:
+                urlopen(base+"/api/health")
+            assert err.value.code==429
+        finally:
+            server.shutdown();thread.join(timeout=5)

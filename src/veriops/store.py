@@ -33,6 +33,7 @@ class StateStore:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript("""
             CREATE TABLE IF NOT EXISTS migrations (key TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS operations (namespace TEXT PRIMARY KEY, owner TEXT NOT NULL, pid INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS projects (namespace TEXT NOT NULL,id TEXT NOT NULL,payload TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(namespace,id));
             CREATE TABLE IF NOT EXISTS runs (namespace TEXT NOT NULL,id TEXT NOT NULL,project_id TEXT,status TEXT NOT NULL,created_at TEXT NOT NULL,payload TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(namespace,id));
             CREATE UNIQUE INDEX IF NOT EXISTS active_run ON runs(namespace) WHERE status='running';
@@ -89,9 +90,31 @@ class StateStore:
     def _save_run(self,conn,namespace,record):
         payload,digest=pack(record)
         conn.execute("INSERT INTO runs VALUES(?,?,?,?,?,?,?) ON CONFLICT(namespace,id) DO UPDATE SET project_id=excluded.project_id,status=excluded.status,created_at=excluded.created_at,payload=excluded.payload,digest=excluded.digest",(namespace,record["id"],record.get("project_id"),record["status"],record["created_at"],payload,digest))
-    def save_run(self,namespace,record):
+    def begin_operation(self,namespace,owner):
+        with self.transaction() as conn:
+            current=conn.execute("SELECT pid FROM operations WHERE namespace=?",(namespace,)).fetchone()
+            if current:
+                try:
+                    os.kill(current[0],0)
+                except ProcessLookupError:
+                    conn.execute("DELETE FROM operations WHERE namespace=?",(namespace,))
+                except PermissionError:
+                    pass
+            if conn.execute("SELECT 1 FROM operations WHERE namespace=?",(namespace,)).fetchone() or conn.execute("SELECT 1 FROM runs WHERE namespace=? AND status='running'",(namespace,)).fetchone():
+                raise RuntimeError("An audit or repository operation is already running.")
+            conn.execute("INSERT INTO operations VALUES(?,?,?)",(namespace,owner,os.getpid()))
+
+    def end_operation(self,namespace,owner):
+        with self.transaction() as conn:
+            conn.execute("DELETE FROM operations WHERE namespace=? AND owner=?",(namespace,owner))
+
+    def save_run(self,namespace,record,operation=None):
         try:
             with self.transaction() as conn:
+                if record['status']=='running':
+                    current=conn.execute('SELECT owner FROM operations WHERE namespace=?',(namespace,)).fetchone()
+                    if current and current[0]!=operation:
+                        raise RuntimeError('A repository operation is already running.')
                 self._save_run(conn,namespace,record)
         except sqlite3.IntegrityError:
             raise RuntimeError("An audit is already running.") from None
