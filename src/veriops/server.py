@@ -75,7 +75,10 @@ class AuditStore:
         return self.active is not None or any(r["status"]=="running" for r in self.list())
 
     def repository_status(self):
-        return repository_status(self.registry.list(),self.list())
+        # Read transactional metadata directly: do not wait for the registry's
+        # inventory or clone lock just to display active progress.
+        projects=[{"id":ident,"can_execute":bool(item.get("trusted",item.get("recipe"))),"can_heal":bool(item.get("recipe") and item.get("trusted",True))} for ident,item in sorted(self.registry._records().items())]
+        return repository_status(projects,self.list())
 
     def _progress(self,record,key):
         with self.lock:

@@ -357,3 +357,7 @@ See docs/ARCHITECTURE_AND_GAP_AUDIT.md for prioritized findings and outstanding
 enterprise, accessibility and sandbox gates.
 
 Legacy backup JSON files are retained for rollback and may contain historical material; inspect and securely archive them. Stop old servers before migration. POSIX dead-process recovery uses PID checks; on Windows or PID reuse, stale reservations may need explicit offline recovery. The SQLite reservations coordinate local API instances using the same state namespace, not arbitrary external Git clients or untrusted test processes.
+
+### Repository status and live milestones
+
+Open Repository status from the sidebar or command palette to see every connected repository, its readiness, latest/active audit, last completed scan, and next action. Audit stages are persisted in SQLite by the worker when actual milestones start and finish. A read-only scan has discovery and report stages only; RED/PATCH/GREEN are not applicable. A blocked run marks its current stage blocked and later stages not run. The milestone bar counts completed stages, not elapsed-time percentage or ETA. Historical runs predating this feature do not have fabricated timelines. Live status refreshes approximately every two seconds. Git clone/sync byte-level progress and external enterprise workers are not tracked by this local audit timeline.
