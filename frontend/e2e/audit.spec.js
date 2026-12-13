@@ -1,0 +1,33 @@
+import { test, expect } from '@playwright/test';
+
+test('start a real audit, inspect history and export verified evidence', async ({page}) => {
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto('/');
+  await expect(page.getByRole('heading', {name:'Overview', exact:true})).toBeVisible();
+  const run = page.getByRole('button', {name:'Run demo audit'});
+  await expect(run).toBeEnabled();
+  const response = page.waitForResponse(r => r.url().endsWith('/api/runs') && r.request().method() === 'POST');
+  await run.click();
+  const started = await response;
+  expect(started.status()).toBe(202);
+  const record = await started.json();
+  await expect(page.locator('.hero-result .status')).toHaveText('verified');
+  await page.getByRole('button', {name:/Findings/}).click();
+  await expect(page.getByRole('heading', {name:'Static review leads'})).toBeVisible();
+  await expect(page.locator('.finding')).toHaveCount(3);
+  await page.getByLabel('Audit phase').selectOption('after');
+  await expect(page.locator('.finding')).toHaveCount(0);
+  await page.getByRole('button', {name:/System map/}).click();
+  await expect(page.getByRole('heading', {name:'API routes', exact:true})).toBeVisible();
+  await expect(page.getByText('/orders/{order_id}', {exact:true})).toBeVisible();
+  await page.getByRole('button', {name:/Audit history/}).click();
+  await page.getByRole('row').filter({hasText:record.id.slice(0,8)}).getByRole('button', {name:'Inspect'}).click();
+  await expect(page.getByRole('heading', {name:'Verified source diff'})).toBeVisible();
+  const patch = page.getByRole('button', {name:'Download verified patch'});
+  await expect(patch).toBeEnabled();
+  const [download] = await Promise.all([page.waitForEvent('download'), patch.click()]);
+  expect(download.suggestedFilename()).toBe('verified.patch');
+  expect(await download.failure()).toBeNull();
+  expect(errors).toEqual([]);
+});

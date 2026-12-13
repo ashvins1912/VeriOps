@@ -45,3 +45,12 @@ jobs:
         working-directory: frontend
       - run: python -m pip install -e '.[test]'
       - run: python scripts/smoke_dashboard.py
+      - run: npx playwright install --with-deps chromium
+        working-directory: frontend
+      - run: npm run test:e2e
+        working-directory: frontend
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: browser-test-results
+          path: frontend/test-results/

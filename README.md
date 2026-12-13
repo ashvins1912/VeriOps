@@ -106,3 +106,26 @@ python scripts/smoke_dashboard.py
 ```
 
 The smoke test exercises the built index, inventory API, a real RED/GREEN audit and patch evidence via HTTP. The CI workflow checks backend tests on Python 3.11–3.13 and builds/smoke-tests the frontend on Node 22. Local recorded verification evidence in the original report refers to the original commit IDs; the published replay recipe uses the restored reachable RED commit.
+
+## One-command quick start (recommended)
+
+Install Git, Python 3.11+ and Node.js 22.12+ with npm. Clone the **full** repository (the historical RED commit is required).
+
+```bash
+git clone https://github.com/ashvins1912/VeriOps.git
+cd VeriOps
+python3 scripts/start.py
+```
+
+On Windows use `py -3 scripts/start.py` instead. The launcher creates the virtual environment, installs Python and frontend dependencies, builds Vite and starts the same-origin API/dashboard. Open http://127.0.0.1:8000 and click **Run demo audit**. Stop with Ctrl+C. Use `--port 8080` if 8000 is occupied.
+
+For subsequent launches, with the installed virtual environment activated, run `python scripts/start.py --reuse` to skip installation and build. Use `--prepare-only` to prepare without starting the server. The initial install requires access to Python and npm package registries.
+
+Browser verification (with the virtual environment active, from the repository root):
+
+```bash
+npm --prefix frontend exec -- playwright install chromium
+npm --prefix frontend run test:e2e
+```
+
+This browser test starts the actual application via the launcher, runs the historical audit, compares findings, inspects the service map and downloads the verified patch. No mock responses are used. Keep port 8000 free for this test. The application is local-only and does not provide remote multi-user authentication.
