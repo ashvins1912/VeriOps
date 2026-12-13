@@ -89,7 +89,9 @@ def inventory(root, ref=None, policy_rules=None, snapshot=None):
         for m in re.finditer(r'\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z_][\w.]*)',source,re.I):
             out["database_models"].append({"file":path,"line":source.count("\n",0,m.start())+1,"table":m[1]})
     from .policy_engine import evaluate,load_packs
-    out["policy_violations"]=evaluate(sources,policy_rules if policy_rules is not None else load_packs())
+    rules=policy_rules if policy_rules is not None else load_packs()
+    out["policy_violations"]=evaluate(sources,rules)
+    out["policy_packs"]=sorted({r["pack"] for r in rules})
     out["policy_skipped_files"]=skipped
     out.update(revision=ref,languages=languages,scanned_files=len(sources),skipped_files=skipped,
                coverage="Committed tracked sources; Python AST, bounded same-module direct-call PHI traces, and Java/JS/TS/SQL heuristics. Review leads are not confirmed vulnerabilities.")

@@ -30,9 +30,16 @@ def audit(registry,kind,body):
     if kind=="incident-guard":fields|={"incident"}
     if kind=="supply-chain":fields|={"base"}
     if kind=="aibom":fields|={"approved"}
-    if kind not in {"jira-verify","incident-guard","supply-chain","aibom","migrations","topology"} or set(body)-fields or "project_id" not in body:
+    if kind=="compliance":fields|={"policy_packs"}
+    if kind not in {"jira-verify","incident-guard","supply-chain","aibom","migrations","topology","compliance"} or set(body)-fields or "project_id" not in body:
         raise ValueError("Invalid audit parameters.")
     root=registry.get(body["project_id"])["root"]
+    if kind=="compliance":
+        from .projects import inventory
+        from .policy_engine import load_packs,DEFAULT_PACKS,OPTIONAL_PACKS
+        packs=body.get("policy_packs")
+        if not isinstance(packs,list) or not packs or any(p not in (*DEFAULT_PACKS,*OPTIONAL_PACKS) for p in packs) or len(set(packs))!=len(packs):raise ValueError("Select installed policy packs.")
+        return inventory(root,policy_rules=load_packs(packs))
     if kind=="jira-verify":
         from .jira_verifier import jira_spec,verify_requirements
         if ("spec" in body)==("issue" in body):raise ValueError("Choose one requirements source.")
@@ -54,4 +61,4 @@ def audit(registry,kind,body):
     ref,items,skipped=tracked(root)
     return {"revision":ref,"topology":detect_topology([p for p,_ in items]),"skipped":skipped,"confidence":"heuristic"}
 
-KINDS=("integration-gaps","jira-verify","pentest","load-test","chaos-test","aibom","supply-chain","migrations","incident-guard","topology")
+KINDS=("integration-gaps","jira-verify","pentest","load-test","chaos-test","aibom","supply-chain","migrations","incident-guard","topology","compliance")

@@ -3,7 +3,7 @@ import re
 from pathlib import PurePosixPath
 from .tracked import tracked
 from .projects import inventory
-from .policy_engine import load_packs
+from .policy_engine import load_packs,DEFAULT_PACKS,OPTIONAL_PACKS
 
 PROFILES={"monolith","modular_monolith","microservices","fullstack_pair"}
 ID=re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}")
@@ -19,7 +19,7 @@ def validate_workspace(registry,body):
     for p in projects: registry.get(p)
     packs=body.get("policy_packs")
     if packs is not None:
-        if not isinstance(packs,list) or not packs or len(set(packs))!=len(packs):
+        if not isinstance(packs,list) or not packs or any(p not in (*DEFAULT_PACKS,*OPTIONAL_PACKS) for p in packs) or len(set(packs))!=len(packs):
             raise ValueError("Invalid policy pack selection.")
         load_packs(packs)
     profile=body.get("ai_profile")

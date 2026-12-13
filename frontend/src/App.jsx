@@ -1,5 +1,6 @@
 import React, {useEffect, useState} from 'react';
 import {api, download} from './api.js';
+import UniversalLab from './components/UniversalLab.jsx';
 import ConnectRepoModal from './components/ConnectRepoModal.tsx';
 import {CommandPalette,Triage,Onboarding,Scorecard,Doctor} from './components/Productivity.jsx';
 
@@ -13,7 +14,7 @@ function report(run){
   const lines = ['# VeriOps audit report','','Project: '+clean(run.project_id||'unknown'),'Run: '+clean(run.id),'Status: '+clean(run.status),'Revision: '+clean(run.baseline_ref||inventory.revision),'','## Architecture inventory','','```mermaid','flowchart LR','  R[Git revision] --> S[Source discovery]','  S --> A[API routes: '+(inventory.routes?.length||0)+']','  S --> D[Database models: '+(inventory.database_models?.length||0)+']','  S --> Q[Queue consumers: '+(inventory.consumers?.length||0)+']','  S --> F[Static review leads]','  F --> V[Verification gate]','```','','## Review leads','','| Rule | Source | Description |','|---|---|---|', ...findings.map(f=>'| '+clean(f.rule)+' | '+clean(f.file)+':'+clean(f.line)+' | '+clean(f.summary)+' |'),'','## Verification','','RED exit: '+clean(run.red?.exit_code),'GREEN exit: '+clean(run.green?.exit_code),'','### RED reproductions',...(run.red?.failures||[]).map(f=>'- '+clean(f)),'','### Verified changed files',...(run.changed_files||[]).map(f=>'- '+clean(f)),'',clean(run.diff_stat),'','Coverage: '+clean(inventory.coverage||'Python AST inventory.'),'','Static findings are review leads, not confirmed vulnerabilities. Only a successful RED/GREEN run exports a verified patch.'];
   return lines.join('\n')+'\n';
 }
-const tabs = [['overview','Overview'],['findings','Findings'],['map','System map'],['runs','Audit history'],['evidence','Evidence'],['proposals','AI proposals'],['compliance','Compliance'],['guardrail','Diff Guardrail Sandbox'],['metrics','Scorecard'],['doctor','Environment doctor']];
+const tabs = [['overview','Overview'],['findings','Findings'],['map','System map'],['runs','Audit history'],['evidence','Evidence'],['proposals','AI proposals'],['compliance','Compliance'],['guardrail','Diff Guardrail Sandbox'],['metrics','Scorecard'],['doctor','Environment doctor'],['universal','Workspace & QA Lab']];
 const rules = {
   LOG_SENSITIVE: ['Sensitive logging','Sensitive-named input reaches a log sink.','Omit raw principal and payload from logs.'],
   TENANT_SCOPE: ['Tenant isolation','Scope-bearing queries require an authorization boundary.','Bind the authorized scope or verify database-enforced row policies.'],
@@ -160,6 +161,7 @@ export default function App(){
       {!projectId && <div className="panel"><strong>Connect your codebase</strong><p className="muted">Use Connect Codebase to clone from an approved Git host, or register a local checkout with the CLI.</p><code>python -m veriops.projects add my-project /path/to/repo</code></div>}
       {error && <div className="alert" role="alert">{error}</div>}
       <div className="subline">Discover. Reproduce. Remediate. Verify. <span>Candidate proposals are unverified; verified patches require GREEN evidence.</span></div>
+      {tab==='universal'&&<UniversalLab key={projectId||'workspace'} projects={projects} projectId={projectId} canRun={canRun} running={running}/>}
       {tab==='metrics'&&<Scorecard data={metrics}/>}
       {tab==='doctor'&&<Doctor data={diagnostics} busy={doctorBusy} onRefresh={()=>runDoctor()} onProbe={canRun?()=>runDoctor(true):null}/>}
       {tab==='overview' && <>
