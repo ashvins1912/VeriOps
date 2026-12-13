@@ -27,6 +27,7 @@ from typing import Annotated
 from .projects import inventory, revision, git
 from .security import redact_data
 from .telemetry import RequestMetrics
+from .tracing import configured_trace,mark_http
 
 SHA = re.compile(r"[0-9a-f]{40}")
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
@@ -75,6 +76,7 @@ CREATE TABLE IF NOT EXISTS runs (
  UNIQUE(tenant_id,request_key)
 );
 ALTER TABLE runs ADD COLUMN IF NOT EXISTS cancel_requested BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS traceparent TEXT;
 CREATE INDEX IF NOT EXISTS runs_queue_idx ON runs(status,created_at);
 CREATE INDEX IF NOT EXISTS runs_active_tenant_idx ON runs(tenant_id,status,created_at) WHERE status IN ('queued','running');
 CREATE INDEX IF NOT EXISTS runs_tenant_idx ON runs(tenant_id,created_at DESC);
@@ -104,16 +106,17 @@ def require_sha(value):
     return value
 
 def public_run(row):
-    return {k:v for k,v in row.items() if k not in {"tenant_id","request_key","fingerprint","lease","lease_until"}}
+    return {k:v for k,v in row.items() if k not in {"tenant_id","request_key","fingerprint","lease","lease_until","traceparent"}}
 
 class Store:
-    def __init__(self, dsn, repository_root=None, tenant_dsn=None, oidc=None):
+    def __init__(self, dsn, repository_root=None, tenant_dsn=None, oidc=None, tracing=None):
         if not dsn:
             raise ValueError("VERIOPS_DATABASE_URL is required.")
         self.dsn=dsn
         self.tenant_dsn=tenant_dsn
         from .oidc_auth import configured_verifier
         self.oidc=oidc if oidc is not None else configured_verifier()
+        self.tracing=tracing if tracing is not None else configured_trace('veriops-enterprise')
         self.repository_root=Path(repository_root).resolve() if repository_root else None
 
     def connect(self):
@@ -228,10 +231,10 @@ class Store:
             if not conn.execute("SELECT 1 FROM projects WHERE tenant_id=%s AND id=%s",(tenant,project)).fetchone():
                 raise NotFound("Project not found.")
             inserted=conn.execute(
-                """INSERT INTO runs(id,tenant_id,project_id,revision,trigger,pr_number,request_key,fingerprint,status)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'queued')
+                """INSERT INTO runs(id,tenant_id,project_id,revision,trigger,pr_number,request_key,fingerprint,status,traceparent)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'queued',%s)
                    ON CONFLICT(tenant_id,request_key) DO NOTHING RETURNING *""",
-                (uuid4().hex,tenant,project,ref,trigger,pr_number,key,fingerprint)).fetchone()
+                (uuid4().hex,tenant,project,ref,trigger,pr_number,key,fingerprint,self.tracing.capture())).fetchone()
             if inserted:
                 self.event(conn,tenant,actor,"run.queued",inserted["id"])
                 return public_run(inserted)
@@ -358,6 +361,10 @@ def work_once(store):
     lease_seconds=1800
     job=store.claim(lease_seconds)
     if not job:return False
+    with store.tracing.span('scan.execute',job.get('traceparent')):
+        return _execute_claimed(store,job,lease_seconds)
+
+def _execute_claimed(store,job,lease_seconds):
     stop=threading.Event();lost=threading.Event()
     def heartbeat():
         while not stop.wait(lease_seconds/3):
@@ -388,6 +395,7 @@ class ScanRequest(BaseModel):
 def create_app(store,webhook_secret=None,dist=None):
     app=FastAPI(title="VeriOps Enterprise Control Plane",version="1.0.0")
     telemetry=RequestMetrics()
+    app.add_event_handler('shutdown',store.tracing.shutdown)
     def principal(authorization: Annotated[str|None,Header()]=None):
         value=store.authenticate(authorization)
         if not value:
@@ -413,16 +421,20 @@ def create_app(store,webhook_secret=None,dist=None):
     @app.middleware("http")
     async def no_cache(request,call_next):
         started=time.monotonic()
-        try:response=await call_next(request)
-        except Exception:
-            telemetry.observe(503,time.monotonic()-started)
-            raise
-        telemetry.observe(response.status_code,time.monotonic()-started)
-        response.headers['X-Request-ID']=uuid4().hex
-        response.headers["Cache-Control"]="no-store"
-        response.headers["X-Content-Type-Options"]="nosniff"
-        response.headers["X-Frame-Options"]="DENY"
-        return response
+        request_id=uuid4().hex
+        with store.tracing.span("http.request") as span:
+            try:response=await call_next(request)
+            except Exception:
+                telemetry.observe(503,time.monotonic()-started)
+                mark_http(span,503,request_id)
+                raise
+            telemetry.observe(response.status_code,time.monotonic()-started)
+            mark_http(span,response.status_code,request_id)
+            response.headers['X-Request-ID']=request_id
+            response.headers["Cache-Control"]="no-store"
+            response.headers["X-Content-Type-Options"]="nosniff"
+            response.headers["X-Frame-Options"]="DENY"
+            return response
 
     @app.get("/v1/telemetry")
     def metrics(p=Depends(principal)):
@@ -551,11 +563,14 @@ def main():
         import uvicorn
         uvicorn.run(create_app(store,os.environ.get("VERIOPS_GITHUB_WEBHOOK_SECRET"),args.dist),host=args.host,port=args.port,access_log=False)
     elif args.once:
-        work_once(store)
+        try:work_once(store)
+        finally:store.tracing.shutdown()
     else:
-        while True:
-            if not work_once(store):
-                time.sleep(2)
+        try:
+            while True:
+                if not work_once(store):
+                    time.sleep(2)
+        finally:store.tracing.shutdown()
 
 if __name__=="__main__":
     main()

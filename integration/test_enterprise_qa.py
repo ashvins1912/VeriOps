@@ -313,3 +313,34 @@ def test_oidc_mapped_principal_is_scoped_and_revocable_by_configuration(tmp_path
         assert response.status_code==403
     store.oidc=OidcVerifier({**config,"principals":[]})
     assert store.authenticate("Bearer "+token) is None
+
+
+def test_trace_context_crosses_durable_scan_queue_without_public_metadata(tmp_path):
+    from veriops.enterprise import Store,work_once
+    from veriops.tracing import TraceService
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+    provider=TracerProvider()
+    exporter=InMemorySpanExporter();provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracing=TraceService(provider)
+    store=Store(DSN,tracing=tracing);store.initialize()
+    tenant=str(uuid4());store.provision(tenant,"operator",secrets.token_urlsafe(40))
+    root=tmp_path/"repo";root.mkdir()
+    subprocess.run(["git","init","-q",str(root)],check=True)
+    (root/"app.py").write_text("x=1\n")
+    subprocess.run(["git","-C",str(root),"add","."],check=True)
+    subprocess.run(["git","-C",str(root),"-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","fixture"],check=True)
+    ref=subprocess.check_output(["git","-C",str(root),"rev-parse","HEAD"],text=True).strip()
+    project=store.register(tenant,"Trace fixture",root)
+    try:
+        with tracing.span("http.request"):
+            queued=store.enqueue(tenant,project,ref,"trace-"+uuid4().hex,"operator")
+        assert "traceparent" not in queued
+        assert work_once(store)
+        assert store.run(tenant,queued["id"])["status"]=="scanned"
+        assert "traceparent" not in store.run(tenant,queued["id"])
+        parent,child=exporter.get_finished_spans()
+        assert child.name=="scan.execute" and child.context.trace_id==parent.context.trace_id
+        assert child.parent.span_id==parent.context.span_id
+    finally:tracing.shutdown()

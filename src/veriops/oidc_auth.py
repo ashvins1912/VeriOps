@@ -77,7 +77,7 @@ def configured_verifier():
     if not path:return None
     file=Path(path)
     if not file.is_absolute() or file.is_symlink():raise ValueError("OIDC configuration requires an absolute regular file.")
-    fd=os.open(file,os.O_RDONLY|getattr(os,"O_NOFOLLOW",0))
+    fd=os.open(file,os.O_RDONLY|getattr(os,"O_NOFOLLOW",0)|getattr(os,"O_NONBLOCK",0))
     with os.fdopen(fd,"rb") as stream:
         info=os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_size>MAX_CONFIG or (os.name=="posix" and info.st_mode&0o022):
