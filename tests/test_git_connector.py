@@ -78,7 +78,7 @@ def test_actual_https_clone_sync_and_removal(tmp_path,monkeypatch):
         assert git(checkout,"rev-list","--count","HEAD")=="3"
         assert any(r["path"]=="/updated" for r in registry.inventory("Private")["routes"])
         config=(checkout/".git/config").read_text()
-        serialized=registry.path.read_text()
+        serialized=json.dumps(registry._records())
         encoded=base64.b64encode(("git:"+data["token"]).encode()).decode()
         for value in (data["token"],encoded,"extraHeader","extraheader"):
             assert value not in config and value not in serialized
@@ -146,7 +146,7 @@ def test_api_real_clone_scan_sync_delete_and_rbac(tmp_path,monkeypatch):
                 assert call("/api/projects/web-qa/sync",{"auth_token":data["token"]},"POST")[0]==200
                 assert call("/api/projects/web-qa",{"delete_checkout":True},"DELETE")[1]["removed"]
                 assert registry.list()==[]
-                assert data["token"] not in registry.path.read_text()
+                assert data["token"] not in json.dumps(registry._records())
                 assert call("/api/runs/"+run)[1]["status"]=="scanned"
                 with pytest.raises(HTTPError) as exc:
                     call("/api/projects/connect",body,"POST")

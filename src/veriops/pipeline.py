@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 from .discovery import write_map
+from .security import assert_within_base,evidence_path,redact_secrets
 from .policy_engine import load_packs,new_high
 from .adapters import native_run, source_allowed, parse_reports, ADAPTERS
 
@@ -22,7 +23,7 @@ def pytest_run(root, output, name, paths):
     allow = {"PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "VIRTUAL_ENV"}
     env = {k: v for k, v in os.environ.items() if k.upper() in allow}
     env["PYTHONPATH"] = str(root / "src")
-    result = subprocess.run([sys.executable, "-m", "pytest", "-q", *paths, f"--junitxml={xml}"], cwd=root, env=env, capture_output=True, text=True, timeout=120)
+    result = subprocess.run([sys.executable, "-m", "pytest", "-q", *paths, f"--junitxml={xml}"], cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True, timeout=120)
     # Persist counts and identifiers, not raw potentially sensitive test output.
     if not xml.is_file():
         raise GateError(f"{name}: pytest did not produce evidence (exit {result.returncode})")
@@ -36,6 +37,8 @@ def pytest_run(root, output, name, paths):
 def heal(root, recipe, output):
     root, recipe, output = map(lambda p: Path(p).resolve(), (root, recipe, output))
     output.mkdir(parents=True, exist_ok=True)
+    for name in ("verified.patch","summary.json","system-map.before.json","system-map.json","red.json","green.json","red.xml","green.xml"):
+        evidence_path(output,output/name)
     summary = {"status": "blocked"}
     # Invalidate prior results even if a new recipe fails validation.
     for name in ("verified.patch", "summary.json", "red.json", "green.json", "system-map.before.json", "system-map.json"):
@@ -52,7 +55,7 @@ def heal(root, recipe, output):
         if not isinstance(failures, list) or not failures or any(not isinstance(f, str) or not f for f in failures) or len(failures) != len(set(failures)):
             raise GateError("unique expected failures required")
         expected = sorted(failures)
-        patch = (recipe.parent / config["patch"]).resolve()
+        patch = assert_within_base(recipe.parent,recipe.parent / config["patch"])
         if not patch.is_relative_to(recipe.parent) or not patch.is_file():
             raise GateError("patch must be inside recipe directory")
         if patch.stat().st_size > 2 * 1024 * 1024:
@@ -104,6 +107,8 @@ def heal(root, recipe, output):
                     raise GateError("test execution unexpectedly modified the worktree")
                 summary.update(status="verified", changed_files=changed, diff_stat=git(checkout, "diff", "--cached", "--stat"))
                 verified = (candidate_diff + "\n").encode("utf-8")
+                if redact_secrets(verified.decode("utf-8"))!=verified.decode("utf-8"):
+                    raise GateError("Sensitive material in candidate patch; export refused")
                 (output / "verified.patch").write_bytes(verified)
                 summary["patch_sha256"] = hashlib.sha256(verified).hexdigest()
             finally:

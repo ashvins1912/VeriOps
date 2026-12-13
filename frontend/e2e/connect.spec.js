@@ -51,7 +51,7 @@ test('connect, scan, sync and remove actual HTTPS Git repository from dashboard'
     await modal.getByRole('button',{name:'Fetch latest'}).click();
     await expect(modal).toHaveCount(0);
     await expect(page.getByText('Git · full · Read-Only Scan')).toBeVisible();
-    const records=readFileSync(join(root,'state/projects.json'),'utf8');
+    const records=readFileSync(join(root,'state/veriops.db')).toString('latin1');
     const gitConfig=readFileSync(join(root,'state/repos/browser-qa/.git/config'),'utf8');
     expect(records.includes(config.token)||gitConfig.includes(config.token)).toBe(false);
     const browserStorage=await page.evaluate(()=>JSON.stringify({...localStorage,...sessionStorage}));

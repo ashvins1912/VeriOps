@@ -22,6 +22,8 @@ from .policy_engine import pack_catalog
 from .guardrails import audit_diff, MAX_DIFF
 from .adapters import ADAPTERS
 from .git_connector import GitConnector,GitFailure,GitConflict,providers
+from .store import StateStore
+from .security import evidence_path,redact_data,redact_secrets,RateLimiter
 
 
 def now():
@@ -45,29 +47,42 @@ class AuditStore:
         self.lock = threading.RLock()
         self.connector=GitConnector(self.registry)
         self.active = None
+        self.state=StateStore(self.directory.parent/"veriops.db")
+        self.namespace=str(self.directory)
+        self.state.migrate_runs(self.directory)
+        # Only recover a dead owner; a second store must not invalidate a live run.
         for run in self.list():
-            if run['status'] == 'running':
-                self._save({**run, 'status': 'blocked', 'finished_at': now(), 'error': 'Server interrupted the previous run.'})
+            if run['status']=='running' and run.get('owner_pid'):
+                try:
+                    os.kill(run['owner_pid'],0)
+                except ProcessLookupError:
+                    self._save({**run,'status':'blocked','finished_at':now(),'error':'Previous audit process exited.'})
+                except PermissionError:
+                    pass
 
     def _save(self, record):
-        path = self.directory / record['id'] / 'run.json'
-        temp = path.with_suffix('.tmp')
-        temp.write_text(json.dumps(record), encoding='utf-8')
-        temp.replace(path)
+        self.state.save_run(self.namespace,record)
 
     def list(self, project_id=None):
-        with self.lock:
-            records = [read_json(p) for p in self.directory.glob('*/run.json')]
-            return sorted((r for r in records if isinstance(r, dict) and 'created_at' in r and (project_id is None or r.get('project_id') == project_id)), key=lambda r: r['created_at'], reverse=True)
+        return self.state.runs(self.namespace,project_id)
+
+    def is_busy(self):
+        return self.active is not None or any(r["status"]=="running" for r in self.list())
 
     def detail(self, run_id):
         if not re.fullmatch(r'[0-9a-f]{32}', run_id):
             return None
         with self.lock:
             folder = self.directory / run_id
-            record = read_json(folder / 'run.json')
+            record = self.state.run(self.namespace,run_id)
             if not record:
                 return None
+            try:
+                evidence_path(self.directory,folder)
+                for name in ('system-map.before.json','system-map.json','red.json','green.json','verified.patch','proposal/proposal.json','proposal/recipe.json'):
+                    evidence_path(self.directory,folder/name)
+            except ValueError:
+                return {**record,'status':'blocked','patch':None,'error':'Unsafe evidence path.'}
             result = dict(record)
             for key, name in [('before', 'system-map.before.json'), ('after', 'system-map.json'), ('red', 'red.json'), ('green', 'green.json')]:
                 if key not in result:
@@ -78,7 +93,12 @@ class AuditStore:
                 data = patch.read_bytes()
                 digest = result.get('patch_sha256')
                 if digest and hashlib.sha256(data).hexdigest() == digest:
-                    result['patch'] = data.decode('utf-8')
+                    decoded=data.decode('utf-8')
+                    if redact_secrets(decoded)==decoded:
+                        result['patch']=decoded
+                    else:
+                        result['status']='blocked'
+                        result['error']='Sensitive material in patch; export refused.'
                 elif digest:
                     result['status'] = 'blocked'
                     result['error'] = 'Verified patch integrity check failed.'
@@ -87,11 +107,11 @@ class AuditStore:
                 result['candidate_recipe'] = read_json(folder / 'proposal/recipe.json')
             result['policy_violations'] = (result.get('after') or result.get('before') or {}).get('policy_violations', [])
             result['remediation_steps'] = (result.get('proposal') or {}).get('remediation_steps', [])
-            return result
+            return redact_data(result)
 
     def start(self, project_id, mode='heal'):
         with self.lock:
-            if self.active:
+            if self.is_busy():
                 raise RuntimeError('An audit is already running.')
             project=self.registry.get(project_id)
             if mode not in ('scan','heal') or (mode == 'heal' and (not project['recipe'] or not project['trusted'])):
@@ -99,7 +119,7 @@ class AuditStore:
             run_id = uuid4().hex
             folder = self.directory / run_id
             folder.mkdir()
-            record = {'id': run_id, 'recipe': project_id, 'project_id': project_id, 'mode': mode, 'status': 'running', 'created_at': now()}
+            record = {'id': run_id, 'recipe': project_id, 'project_id': project_id, 'mode': mode, 'status': 'running', 'created_at': now(), 'owner_pid':os.getpid()}
             self._save(record)
             self.active = run_id
             threading.Thread(target=self._run, args=(record, folder, project), daemon=True).start()
@@ -120,12 +140,12 @@ class AuditStore:
         if not os.environ.get('VERIOPS_AI_BASE_URL') or not os.environ.get('VERIOPS_AI_MODEL'):
             raise ValueError('Configure the AI provider locally before generating proposals.')
         with self.lock:
-            if self.active:
+            if self.is_busy():
                 raise RuntimeError('An audit is already running.')
             run_id = uuid4().hex
             folder = self.directory / run_id
             folder.mkdir()
-            record = {'id':run_id,'project_id':project_id,'mode':'propose_'+kind,'status':'running','created_at':now(),'adapter':body['adapter']}
+            record = {'id':run_id,'project_id':project_id,'mode':'propose_'+kind,'status':'running','created_at':now(),'owner_pid':os.getpid(),'adapter':body['adapter']}
             self._save(record)
             self.active = run_id
             threading.Thread(target=self._run_proposal,args=(record,folder,project,body),daemon=True).start()
@@ -136,7 +156,7 @@ class AuditStore:
         if not self.lock.acquire(blocking=False):
             raise GitConflict("Another repository operation is active.")
         try:
-            if self.active:
+            if self.is_busy():
                 raise GitConflict("Wait until the active audit completes.")
             if operation=="connect":
                 if any(str(r.get("project_id","")).casefold()==str(body["project_id"]).casefold() for r in self.list()):
@@ -194,7 +214,13 @@ class AuditStore:
                 if key in result:
                     final[key] = result[key]
         except Exception:
+            summary=read_json(folder/'summary.json',{}) or {}
             final = {**record, 'status': 'blocked', 'error': 'Audit failed a verification gate or could not complete.'}
+            for key in ('red','green','new_policy_violations','baseline_ref'):
+                if key in summary:
+                    final[key]=summary[key]
+            if str(summary.get('error','')).startswith(('RED gate:','GREEN gate:','GREEN policy gate:')):
+                final['gate_blocked']=True
         finally:
             with self.lock:
                 self._save({**final, 'finished_at': now()})
@@ -204,14 +230,19 @@ class AuditStore:
 def make_server(store, port=8000, dist=None, access=None):
     access = access if access is not None else AccessPolicy.from_env()
     dist = Path(dist).resolve() if dist else None
+    limiter=RateLimiter()
 
     class Handler(BaseHTTPRequestHandler):
+        def setup(self):
+            super().setup()
+            self.connection.settimeout(15)
+
         def log_message(self, *args):
             pass  # Do not emit request paths or payloads into logs.
 
         def send_data(self, status, body, kind='application/json; charset=utf-8'):
             if isinstance(body, dict) or isinstance(body, list):
-                body = json.dumps(body).encode()
+                body = json.dumps(redact_data(body)).encode()
             self.send_response(status)
             self.send_header('Content-Type', kind)
             self.send_header('Content-Length', str(len(body)))
@@ -233,6 +264,9 @@ def make_server(store, port=8000, dist=None, access=None):
             origins = {'http://' + h for h in hosts} | {'http://localhost:5173', 'http://127.0.0.1:5173'}
             if origin and origin not in origins:
                 self.error(403, 'Origin not allowed.')
+                return False
+            if self.path.startswith('/api/') and not limiter.allow('read' if self.command=='GET' else 'write'):
+                self.error(429,'Request rate exceeded. Retry shortly.')
                 return False
             return True
 
@@ -347,7 +381,7 @@ def make_server(store, port=8000, dist=None, access=None):
                 return self.error(415, 'JSON required.')
             try:
                 size = int(self.headers.get('Content-Length', '0'))
-                if not 0 < size <= (MAX_DIFF*6+4096 if self.path == '/api/guardrail/audit-diff' else 16384 if self.path == '/api/proposals' else 1024):
+                if self.headers.get('Transfer-Encoding') or not 0 < size <= (MAX_DIFF*6+4096 if self.path == '/api/guardrail/audit-diff' else 16384 if self.path == '/api/proposals' else 1024):
                     raise ValueError()
                 body = json.loads(self.rfile.read(size))
                 if self.path == '/api/guardrail/audit-diff':
@@ -355,7 +389,7 @@ def make_server(store, port=8000, dist=None, access=None):
                         raise ValueError()
                     project=store.registry.get(body['project_id'])
                     with store.lock:
-                        if store.active:
+                        if store.is_busy():
                             return self.error(409,'An audit is already running.')
                         project=store.registry.get(body['project_id'])
                         self.send_data(200,audit_diff(project['root'],body['diff']))
