@@ -70,3 +70,13 @@ def test_normal_exit_still_cleans_owned_tree():
         assert proc.returncode==0 and out.strip()==b"ok"
     finally:
         terminate_process_tree(proc)
+
+def test_owned_runner_timeout_and_cleanup(tmp_path):
+    from veriops.process_tree import run_owned
+    import pytest
+    script=tmp_path/"owned.py"
+    script.write_text("import time\ntime.sleep(60)\n")
+    with pytest.raises(subprocess.TimeoutExpired):
+        run_owned([sys.executable,str(script)],timeout=.5,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    result=run_owned([sys.executable,"-c","print('done')"],timeout=10,stdout=subprocess.PIPE)
+    assert result.returncode==0 and result.stdout.strip()==b"done"

@@ -26,6 +26,7 @@ from .guardrails import audit_diff, MAX_DIFF
 from .adapters import ADAPTERS
 from .git_connector import GitConnector,GitFailure,GitConflict,providers,test_remote_connection
 from .store import StateStore
+from .owner_identity import inspect_owner
 from .security import evidence_path,redact_data,redact_secrets,RateLimiter
 from .doctor import diagnose
 from .metrics import scorecard
@@ -66,15 +67,8 @@ class AuditStore:
         self.state=StateStore(self.directory.parent/"veriops.db")
         self.namespace=str(self.directory)
         self.state.migrate_runs(self.directory)
-        # Only recover a dead owner; a second store must not invalidate a live run.
-        for run in self.list():
-            if os.name=='posix' and run['status']=='running' and type(run.get('owner_pid')) is int and run['owner_pid']>0:
-                try:
-                    os.kill(run['owner_pid'],0)
-                except ProcessLookupError:
-                    self._save({**run,'status':'blocked','finished_at':now(),'error':'Previous audit process exited.',**({'progress':finish(run['progress'],'blocked')} if run.get('progress') else {})})
-                except PermissionError:
-                    pass
+        # Atomic recovery only for a conclusively absent or replaced owner.
+        self.state.recover_interrupted(self.namespace)
 
     def _save(self, record, operation=None):
         self.state.save_run(self.namespace,record,operation)
@@ -100,8 +94,10 @@ class AuditStore:
     def _finish_run(self,record,final):
         with self.lock:
             final={**final,'progress':finish(record['progress'],final['status']),'finished_at':now()}
-            self._save(final)
-            self.active=None
+            try:
+                self._save(final)
+            finally:
+                self.active=None
 
     def detail(self, run_id):
         if not re.fullmatch(r'[0-9a-f]{32}', run_id):
@@ -149,6 +145,14 @@ class AuditStore:
             result['remediation_steps'] = proposal.get('remediation_steps', []) if isinstance(proposal,dict) else []
             return redact_data(result)
 
+    def _launch(self,record,target,args):
+        self.active=record['id']
+        try:
+            threading.Thread(target=target,args=args,daemon=True).start()
+        except Exception:
+            self._finish_run(record,{**record,'status':'blocked','error':'Audit worker could not start.'})
+            raise OSError('Audit worker unavailable.') from None
+
     def start(self, project_id, mode='heal', operation=None):
         with self.lock:
             if self.is_busy():
@@ -156,18 +160,25 @@ class AuditStore:
             project=self.registry.get(project_id)
             if mode not in ('scan','heal') or (mode == 'heal' and (not project['recipe'] or not project['trusted'])):
                 raise ValueError('Project is not enabled for this operation.')
+            if mode=='heal' and project.get('connected_via')=='web':
+                from .execution_binding import verify_recipe
+                binding=project.get('recipe_binding')
+                verify_recipe(project['recipe'],binding)
+                if binding['revision']!=project.get('trusted_head_sha') or revision(project['root'])!=binding['revision']:
+                    raise ValueError('Reviewed revision changed.')
             run_id = uuid4().hex
             folder = self.directory / run_id
             folder.mkdir()
-            record = {'id': run_id, 'recipe': project_id, 'project_id': project_id, 'mode': mode, 'status': 'running', 'created_at': now(), 'owner_pid':os.getpid()}
+            record = {'id': run_id, 'recipe': project_id, 'project_id': project_id, 'mode': mode, 'status': 'running', 'created_at': now(), 'owner_pid':os.getpid(),'owner_identity':inspect_owner(os.getpid())[1]}
+            if mode=='heal' and project.get('connected_via')=='web':
+                record['execution_binding']=project['recipe_binding']
             record['progress']=initial(record['mode'])
             try:
                 self._save(record,operation)
             except Exception:
                 folder.rmdir()
                 raise
-            self.active = run_id
-            threading.Thread(target=self._run, args=(record, folder, project), daemon=True).start()
+            self._launch(record,self._run,(record,folder,project))
             return record
 
     def start_proposal(self, body):
@@ -198,18 +209,20 @@ class AuditStore:
             project={**project,'effective_ai_profile':project.get('ai_profile') or (workspace or {}).get('ai_profile'),'effective_policy_packs':gate_packs([*(project.get('policy_packs') or []),*((workspace or {}).get('policy_packs') or [])])}
             if not configuration(project['effective_ai_profile'])['configured']:
                 raise ValueError('Configure the AI provider locally before generating proposals.')
+            selected_ref=revision(project['root'])
+            if kind!='test' and project.get('connected_via')=='web' and project.get('trusted_head_sha')!=selected_ref:
+                raise ValueError('Reviewed revision changed.')
             run_id = uuid4().hex
             folder = self.directory / run_id
             folder.mkdir()
-            record = {'id':run_id,'project_id':project_id,'mode':'propose_'+kind,'status':'running','created_at':now(),'owner_pid':os.getpid(),'adapter':body['adapter']}
+            record = {'id':run_id,'project_id':project_id,'mode':'propose_'+kind,'status':'running','created_at':now(),'owner_pid':os.getpid(),'owner_identity':inspect_owner(os.getpid())[1],'adapter':body['adapter'],'baseline_ref':selected_ref}
             record['progress']=initial(record['mode'])
             try:
                 self._save(record)
             except Exception:
                 folder.rmdir()
                 raise
-            self.active = run_id
-            threading.Thread(target=self._run_proposal,args=(record,folder,project,body),daemon=True).start()
+            self._launch(record,self._run_proposal,(record,folder,project,body))
             return record
 
     def git_operation(self,operation,project_id=None,body=None):
@@ -258,10 +271,14 @@ class AuditStore:
     def _execute_proposal(self, record, folder, project, body):
         try:
             if body['kind']=='qa-plan':
-                config=read_json(project['recipe'],{}) if project['recipe'] else {}
+                if project.get('connected_via')=='web' and project['recipe']:
+                    from .execution_binding import verify_recipe
+                    config,_=verify_recipe(project['recipe'],project.get('recipe_binding'))
+                else:
+                    config=read_json(project['recipe'],{}) if project['recipe'] else {}
                 if body['adapter']=='playwright' and config.get('adapter')!='playwright':
                     raise ValueError('A reviewed Playwright recipe is required.')
-                plan=create_qa_plan(project['root'],folder/'proposal',body['files'],body['finding'],body['adapter'],body['expected_failures'],config)
+                plan=create_qa_plan(project['root'],folder/'proposal',body['files'],body['finding'],body['adapter'],body['expected_failures'],config,expected_ref=record['baseline_ref'])
                 final={**record,'status':'blocked'}
                 if plan.get('gate_blocked'):
                     final['gate_blocked']=True
@@ -273,7 +290,7 @@ class AuditStore:
                 else:
                     final['error']=plan.get('reason','QA plan blocked.')
             else:
-                create_proposal(project['root'],folder/'proposal',body['kind'],body['files'],body['finding'],body['adapter'],body['expected_failures'])
+                create_proposal(project['root'],folder/'proposal',body['kind'],body['files'],body['finding'],body['adapter'],body['expected_failures'],expected_ref=record['baseline_ref'])
                 final = {**record,'status':'proposed'}
             red = read_json(folder/'proposal/red.json')
             if red:
@@ -293,10 +310,15 @@ class AuditStore:
                 stage('discovery')
                 result = self.registry.inventory(record['project_id'])
                 stage('report')
-                (folder / 'system-map.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
+                (folder / 'system-map.json').write_text(json.dumps(redact_data(result), indent=2), encoding='utf-8')
                 final = {**record, 'status': 'scanned', 'baseline_ref': result.get('revision')}
                 return
-            result = self.runner(project['root'], project['recipe'], folder)
+            if record.get('execution_binding'):
+                if revision(project['root'])!=record['execution_binding']['revision']:
+                    raise ValueError('Reviewed revision changed before verification.')
+                result=self.runner(project['root'],project['recipe'],folder,reviewed_binding=record['execution_binding'])
+            else:
+                result = self.runner(project['root'], project['recipe'], folder)
             final = {**record, 'status': 'verified' if result.get('status') == 'verified' else 'blocked'}
             for key in ('red', 'green', 'changed_files', 'diff_stat', 'baseline_ref', 'adapter', 'patch_sha256','new_policy_violations'):
                 if key in result:
@@ -530,7 +552,7 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
                 body=json.loads(self.rfile.read(size))
                 if not isinstance(body,dict):
                     raise ValueError()
-                permitted={"connect":{"project_id","repo_url","provider","branch","clone_mode","auth_token","username","trust_execution","auto_scan","ref","ref_type"},"sync":{"auth_token","username","upgrade_to_full_history","new_ref","ref_type"},"delete":{"delete_checkout"},"test":{"repo_url","provider","auth_token","username"},"authorize-execution":{"confirm_trusted_code","operator_note"},"scaffold-recipe":set()}[operation]
+                permitted={"connect":{"project_id","repo_url","provider","branch","clone_mode","auth_token","username","trust_execution","auto_scan","ref","ref_type"},"sync":{"auth_token","username","upgrade_to_full_history","new_ref","ref_type"},"delete":{"delete_checkout"},"test":{"repo_url","provider","auth_token","username"},"authorize-execution":{"confirm_trusted_code","operator_note","expected_head_sha"},"scaffold-recipe":set()}[operation]
                 if set(body)-permitted or (operation=="connect" and not {"project_id","repo_url"}<=set(body)):
                     raise ValueError()
                 result=store.git_operation(operation,project_id,body)
@@ -562,32 +584,43 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
         def universal_request(self,kind,project_id=None):
             if self.headers.get_content_type()!='application/json':
                 return self.error(415,'JSON required.')
-            owner=uuid4().hex;reserved=False
+            owner=uuid4().hex
             try:
                 size=int(self.headers.get('Content-Length','0'))
                 if len(self.headers.get_all('Content-Length',[]))!=1 or self.headers.get('Transfer-Encoding') or not 0<size<=128*1024:
                     raise ValueError()
-                body=json.loads(self.rfile.read(size))
+                raw=self.rfile.read(size)
+                if len(raw)!=size:
+                    raise ValueError("Incomplete body.")
+                body=json.loads(raw)
+                if not isinstance(body,dict):
+                    raise ValueError("Object required.")
                 if project_id is not None:
-                    if not isinstance(body,dict) or 'project_id' in body:
+                    if 'project_id' in body:
                         raise ValueError('Invalid project request.')
                     body['project_id']=project_id
+            except (ValueError,TypeError,UnicodeError):
+                return self.error(400,'Invalid audit request or input limits exceeded.')
+            except (TimeoutError,ConnectionError):
+                return self.error(408,'Request body unavailable.')
+            try:
                 store.state.begin_operation(store.namespace,owner)
-                reserved=True
-                if kind=='workspace':
-                    result=store.registry.save_workspace(body)
-                else:
-                    result=universal_audit(store.registry,kind,body)
-                self.send_data(201 if kind=='workspace' else 200,result)
             except RuntimeError:
-                self.error(409,'An audit or repository operation is already active.')
-            except (ValueError,TypeError,KeyError):
-                self.error(400,'Invalid audit parameters or unavailable selection. Check authorization and input limits.')
-            except (OSError,subprocess.SubprocessError,sqlite3.Error):
-                self.error(503,'Audit dependency or state unavailable. Check local prerequisites.')
-            finally:
-                if reserved:
+                return self.error(409,'An audit or repository operation is already active.')
+            except sqlite3.Error:
+                return self.error(503,'Audit state temporarily unavailable.')
+            try:
+                try:
+                    result=store.registry.save_workspace(body) if kind=='workspace' else universal_audit(store.registry,kind,body)
+                finally:
                     store.state.end_operation(store.namespace,owner)
+            except (ValueError,TypeError):
+                return self.error(400,'Audit unavailable. Check selection, authorized target, configured tools and input limits.')
+            except (TimeoutError,subprocess.TimeoutExpired):
+                return self.error(504,'Audit timed out; inspect tool and target availability before retrying.')
+            except Exception:
+                return self.error(503,'Audit execution or state unavailable. Check environment diagnostics before retrying.')
+            self.send_data(201 if kind=='workspace' else 200,result)
 
         def do_POST(self):
             self.dispatch(self.post_request)

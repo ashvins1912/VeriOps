@@ -9,8 +9,8 @@ ASSETS={
  "library":r"\b(?:openai|anthropic|google-genai|langchain(?:-[a-z]+)?|llama[-_]index|spring-ai|transformers|vllm|ollama|@ai-sdk/[a-z-]+)\b",
  "model":r"\b(?:gpt-[a-z0-9.-]+|claude-[a-z0-9.-]+|gemini-[a-z0-9.-]+|llama[-a-z0-9.]+|qwen[-a-z0-9.]+)\b",
  "vector-store":r"\b(?:pgvector|pinecone|qdrant|chromadb|milvus|weaviate)\b"}
-def aibom(root,approved=None):
-    ref,items,skipped=tracked(root,select=lambda p:PurePosixPath(p).suffix in {".py",".js",".ts",".jsx",".tsx",".java",".toml",".json",".txt",".xml",".gradle",".yaml",".yml"})
+def aibom(root,approved=None,ref=None):
+    ref,items,skipped=tracked(root,ref,select=lambda p:PurePosixPath(p).suffix in {".py",".js",".ts",".jsx",".tsx",".java",".toml",".json",".txt",".xml",".gradle",".yaml",".yml"})
     assets={}
     def add(kind,name,path,line):
         if not re.fullmatch(r"[A-Za-z0-9@/_:.+-]{1,150}",name):return

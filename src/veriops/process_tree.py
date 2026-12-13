@@ -112,3 +112,15 @@ def terminate_process_tree(proc,timeout=2):
             if group_has_live_processes(proc.pid):
                 raise
         proc.wait(timeout=10)
+
+def run_owned(args,*,timeout,check=False,**kwargs):
+    """Wait for an owned process and always clean descendants on supported paths."""
+    process=spawn_process(args,**kwargs)
+    try:
+        stdout,stderr=process.communicate(timeout=timeout)
+        result=subprocess.CompletedProcess(args,process.returncode,stdout,stderr)
+        if check:
+            result.check_returncode()
+        return result
+    finally:
+        terminate_process_tree(process)

@@ -73,7 +73,7 @@ def reproduce(root,ref,adapter,expected,output,config=None):
         finally:
             git(root,"worktree","remove","--force",str(checkout))
 
-def create_proposal(root, output, kind, files, finding, adapter="pytest", expected=None):
+def create_proposal(root, output, kind, files, finding, adapter="pytest", expected=None, expected_ref=None):
     """Create an unverified proposal; caller must enforce source/execute consent."""
     stage("context")
     root, output = Path(root).resolve(), Path(output).resolve()
@@ -89,6 +89,8 @@ def create_proposal(root, output, kind, files, finding, adapter="pytest", expect
     if kind=="patch" and not expected:
         raise ValueError("Patch proposals require expected RED failures.")
     ref = revision(root)
+    if expected_ref is not None and ref!=expected_ref:
+        raise ValueError("Selected revision changed before proposal execution.")
     if output.is_relative_to(root):
         raise ValueError("Keep proposals outside the target repository.")
     output.mkdir(parents=True,exist_ok=False)
@@ -124,7 +126,7 @@ def validate_qa_plan(value,files):
     validate_proposal({"patch":value["candidate_patch"]},"patch")
     return value
 
-def create_qa_plan(root,output,files,finding,adapter="pytest",expected=None,config=None):
+def create_qa_plan(root,output,files,finding,adapter="pytest",expected=None,config=None,expected_ref=None):
     """Caller must explicitly authorize provider disclosure and trusted local execution."""
     stage("context")
     from .guardrails import audit_diff,path_allowed
@@ -137,6 +139,8 @@ def create_qa_plan(root,output,files,finding,adapter="pytest",expected=None,conf
     if not isinstance(expected,list) or not expected or len(expected)>100 or any(not isinstance(v,str) or not v or len(v)>500 for v in expected) or len(set(expected))!=len(expected):
         raise ValueError("Declare exact deterministic RED failures.")
     ref=revision(root)
+    if expected_ref is not None and ref!=expected_ref:
+        raise ValueError("Selected revision changed before QA execution.")
     if output.is_relative_to(root):
         raise ValueError("Keep proposal output outside the target checkout.")
     output.mkdir(parents=True,exist_ok=False)

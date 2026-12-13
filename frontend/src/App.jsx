@@ -55,6 +55,7 @@ export default function App(){
   const [selected,setSelected] = useState(null);
   const [detail,setDetail] = useState(null);
   const [error,setError] = useState('');
+  const [connectionError,setConnectionError]=useState('');
   const [online,setOnline] = useState(false);
   const [canRun,setCanRun] = useState(false);
   const [role,setRole] = useState('');
@@ -96,15 +97,15 @@ export default function App(){
         if(stopped) return;
         setProjects(available);setPolicyPacks(packs);
         const pid=available.some(p=>p.id===projectId)?projectId:available[0]?.id;
-        if(!pid){setProjectId(null);setMap(null);setRuns([]);setDetail(null);setOnline(health.status==='ok');setRole(health.role||'');setCanRun(health.can_run===true);setAiConfigured(health.ai_configured===true);setGithubAvailable(health.github_cli_available===true);setError('');return;}
+        if(!pid){setProjectId(null);setMap(null);setRuns([]);setDetail(null);setOnline(health.status==='ok');setRole(health.role||'');setCanRun(health.can_run===true);setAiConfigured(health.ai_configured===true);setGithubAvailable(health.github_cli_available===true);setConnectionError('');return;}
         if(pid!==projectId){setProjectId(pid);setSelected(null);return;}
         const suffix='?project='+encodeURIComponent(pid);
         const [history,inventory]=await Promise.all([api('/runs'+suffix),api('/system-map'+suffix)]);
         const id = history.some(r=>r.id===selected)?selected:history[0]?.id;
         active=history.some(r=>r.status==='running');
         const run = id ? await api('/runs/'+id) : null;
-        if(!stopped){setOnline(health.status==='ok');setRole(health.role||'');setAiConfigured(health.ai_configured===true);setGithubAvailable(health.github_cli_available===true);setCanRun(health.can_run===true);setRuns(history);setMap(inventory);setDetail(run);setError(old=>old.startsWith('API unavailable')?'':old);}
-      } catch(e){if(!stopped){setOnline(false);setCanRun(false);setRole('');setAiConfigured(false);setGithubAvailable(false);setError(e.message);}}
+        if(!stopped){setOnline(health.status==='ok');setRole(health.role||'');setAiConfigured(health.ai_configured===true);setGithubAvailable(health.github_cli_available===true);setCanRun(health.can_run===true);setRuns(history);setMap(inventory);setDetail(run);setConnectionError('');}
+      } catch(e){if(!stopped){setOnline(false);setCanRun(false);setRole('');setAiConfigured(false);setGithubAvailable(false);setConnectionError(e.message);}}
       finally{if(!stopped)timer=setTimeout(tick,document.hidden?15000:active?1800:5000);}
     }
     tick();return ()=>{stopped=true;clearTimeout(timer);};
@@ -117,13 +118,14 @@ export default function App(){
   async function exportSarif(){
     try{download('veriops.sarif',pretty(await api('/export/sarif?project='+encodeURIComponent(projectId))))}catch(e){setError(e.message)}
   }
+  useEffect(()=>{setTrustConfirm(false);setTrustNote('');setStarter(null)},[projectId,project?.head_sha,authVersion]);
   function chooseProject(id){
-    setProjectId(id);setSelected(null);setDetail(null);setRuns([]);setMap(null);setPhase('before');setConsent(false);setFiles('');setFinding('');setExpected('');setCandidate('');setGuardResult(null);setTriage(null);
+    setTrustConfirm(false);setTrustNote('');setStarter(null);setProjectId(id);setSelected(null);setDetail(null);setRuns([]);setMap(null);setPhase('before');setConsent(false);setFiles('');setFinding('');setExpected('');setCandidate('');setGuardResult(null);setTriage(null);
   }
   async function executionStep(operation){
     setRepositoryBusy(true);setError('');
     try{
-      const result=await api('/projects/'+encodeURIComponent(projectId)+'/'+operation,{method:'POST',body:JSON.stringify(operation==='authorize-execution'?{confirm_trusted_code:trustConfirm,operator_note:trustNote}:{})});
+      const result=await api('/projects/'+encodeURIComponent(projectId)+'/'+operation,{method:'POST',body:JSON.stringify(operation==='authorize-execution'?{confirm_trusted_code:trustConfirm,operator_note:trustNote,expected_head_sha:project?.head_sha}:{})});
       setProjects(old=>old.map(p=>p.id===result.project.id?result.project:p));
       setTrustConfirm(false);setTrustNote('');
       if(result.recipe)setStarter(result);
@@ -181,15 +183,16 @@ export default function App(){
       <div className="sr-only" role="status" aria-live="polite">{detail?.status?'Audit '+detail.status:''}</div>
       {palette&&<CommandPalette actions={actions} onClose={()=>setPalette(false)}/>}
       {triage&&<Triage onExport={exportReport} finding={triage} revision={inventory?.revision} canPlan={!!projectId} onPreview={canRun&&inventory?.revision===map?.revision?()=>api('/finding-context?'+new URLSearchParams({project:projectId,revision:inventory.revision,file:triage.file,line:String(triage.line),rule:triage.rule_id||triage.rule})):null} onClose={()=>setTriage(null)} onPlan={f=>{setFiles(f.file);setFinding(f.remediation_principle||f.summary);setExpected('');setKind('qa-plan');setConsent(false);setTriage(null);setTab('proposals')}}/>}
-      {project?.connected_via==='web'&&project.clone_mode==='full'&&tab==='overview'&&<section className="panel"><h2>Next step: reviewed remediation</h2><p>Revision: <code>{project.head_sha||'Legacy checkout'}</code>. Full history does not grant execution consent.</p>{!project.can_execute?<><label className="consent"><input type="checkbox" checked={trustConfirm} onChange={e=>setTrustConfirm(e.target.checked)}/>I reviewed this exact committed revision and authorize trusted tests (not a security sandbox).</label><label>Operator note<input value={trustNote} onChange={e=>setTrustNote(e.target.value)} maxLength={1000}/></label><button disabled={!canRun||running||repositoryBusy||!trustConfirm||!trustNote.trim()} onClick={()=>executionStep('authorize-execution')}>Authorize Execution Trust</button></>:<><button disabled={!canRun||running||repositoryBusy||!!project.starter_recipe} onClick={()=>executionStep('scaffold-recipe')}>Scaffold Verification Recipe</button><p className="muted">Starter recipe is not executable until a reviewed RED reproduction and candidate patch are supplied and registered.</p>{project.starter_recipe&&<code>{project.starter_recipe}</code>}</>}{starter&&<pre className="diff">{JSON.stringify(starter.recipe,null,2)}</pre>}</section>}
+      {project?.connected_via==='web'&&project.clone_mode==='full'&&tab==='overview'&&<section className="panel"><h2>Next step: reviewed remediation</h2><p>Revision: <code>{project.head_sha||'Legacy checkout'}</code>. Full history does not grant execution consent.</p>{!project.can_execute?<><label className="consent"><input type="checkbox" checked={trustConfirm} onChange={e=>setTrustConfirm(e.target.checked)}/>I reviewed this exact committed revision and authorize trusted tests (not a security sandbox).</label><label>Operator note<input value={trustNote} onChange={e=>setTrustNote(e.target.value)} maxLength={1000}/></label><button disabled={!canRun||running||repositoryBusy||!trustConfirm||!trustNote.trim()||!project.head_sha} onClick={()=>executionStep('authorize-execution')}>Authorize Execution Trust</button></>:<><button disabled={!canRun||running||repositoryBusy||!!project.starter_recipe} onClick={()=>executionStep('scaffold-recipe')}>Scaffold Verification Recipe</button><p className="muted">Starter recipe is not executable until a reviewed RED reproduction and candidate patch are supplied and registered.</p>{project.starter_recipe&&<code>{project.starter_recipe}</code>}</>}{starter&&<pre className="diff">{JSON.stringify(starter.recipe,null,2)}</pre>}</section>}
       {connector&&<ConnectRepoModal project={connector==='sync'?project:null} onClose={()=>setConnector(null)} onConnected={connected}/>}
       {removeProject&&<section className="panel" role="dialog" aria-label="Remove project confirmation"><h2>Remove {removeProject.name}?</h2><p className="muted">Audit history remains on disk. Existing local repositories are never deleted.</p>{removeProject.connected_via==='web'&&<label><input type="checkbox" checked={deleteCheckout} onChange={e=>setDeleteCheckout(e.target.checked)}/> Also delete the managed checkout</label>}<div className="actions"><button disabled={repositoryBusy} onClick={removeSelected}>Confirm removal</button><button disabled={repositoryBusy} onClick={()=>setRemoveProject(null)}>Cancel</button></div></section>}
       {!projectId && <div className="panel"><strong>Connect your codebase</strong><p className="muted">Use Connect Codebase to clone from an approved Git host, or register a local checkout with the CLI.</p><code>python -m veriops.projects add my-project /path/to/repo</code></div>}
+      {connectionError && <div className="alert" role="alert">{connectionError}</div>}
       {error && <div className="alert" role="alert">{error}</div>}
       <div className="subline">Discover. Reproduce. Remediate. Verify. <span>Candidate proposals are unverified; verified patches require GREEN evidence.</span></div>
       {tab!=='repositories'&&<RepositorySummary item={repositoryStatuses.find(p=>p.id===projectId)} stale={statusStale} onOpen={()=>setTab('repositories')}/>}
       {tab==='repositories'&&<RepositoryProgress items={repositoryStatuses} stale={statusStale} onInspect={p=>{if(p.id!==projectId)chooseProject(p.id);setSelected(p.latest_run?.id||null);setTab('overview')}}/>}
-      {tab==='universal'&&<UniversalLab key={authVersion+':'+(projectId||'workspace')} projects={projects} projectId={projectId} canRun={canRun} running={running}/>}
+      {tab==='universal'&&<UniversalLab key={authVersion+':'+(projectId||'workspace')+':'+(project?.head_sha||'')} projects={projects} projectId={projectId} canRun={canRun} running={running}/>}
       {tab==='metrics'&&<Scorecard data={metrics}/>}
       {tab==='doctor'&&<Doctor data={diagnostics} busy={doctorBusy} onRefresh={()=>runDoctor()} onProbe={canRun?()=>runDoctor(true):null}/>}
       {tab==='overview' && <>

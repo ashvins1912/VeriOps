@@ -8,6 +8,7 @@ import sys
 import tempfile
 from .discovery import write_map
 from .progress import stage
+from .process_tree import run_owned
 from .security import assert_within_base,evidence_path,redact_secrets
 from .policy_engine import load_packs,new_high,gate_packs
 from .adapters import native_run, source_allowed, parse_reports, ADAPTERS
@@ -24,7 +25,11 @@ def pytest_run(root, output, name, paths):
     allow = {"PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "VIRTUAL_ENV"}
     env = {k: v for k, v in os.environ.items() if k.upper() in allow}
     env["PYTHONPATH"] = str(root / "src")
-    result = subprocess.run([sys.executable, "-m", "pytest", "-q", *paths, f"--junitxml={xml}"], cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True, timeout=120)
+    try:
+        result = run_owned([sys.executable, "-m", "pytest", "-q", *paths, f"--junitxml={xml}"], cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+    except BaseException:
+        xml.unlink(missing_ok=True)
+        raise
     # Persist counts and identifiers, not raw potentially sensitive test output.
     if not xml.is_file():
         raise GateError(f"{name}: pytest did not produce evidence (exit {result.returncode})")
@@ -35,7 +40,7 @@ def pytest_run(root, output, name, paths):
     (output / f"{name}.json").write_text(json.dumps(evidence, indent=2) + "\n")
     return evidence
 
-def heal(root, recipe, output):
+def heal(root, recipe, output, reviewed_binding=None):
     stage("prepare")
     root, recipe, output = map(lambda p: Path(p).resolve(), (root, recipe, output))
     output.mkdir(parents=True, exist_ok=True)
@@ -46,7 +51,11 @@ def heal(root, recipe, output):
     for name in ("verified.patch", "summary.json", "red.json", "green.json", "system-map.before.json", "system-map.json"):
         (output / name).unlink(missing_ok=True)
     try:
-        config = json.loads(recipe.read_text(encoding="utf-8"))
+        if reviewed_binding is not None:
+            from .execution_binding import verify_recipe
+            config,bound_patch=verify_recipe(recipe,reviewed_binding)
+        else:
+            config = json.loads(recipe.read_text(encoding="utf-8"))
         adapter = config.get("adapter", "pytest")
         if adapter not in ADAPTERS:
             raise GateError("unsupported test adapter")
@@ -62,7 +71,7 @@ def heal(root, recipe, output):
             raise GateError("patch must be inside recipe directory")
         if patch.stat().st_size > 2 * 1024 * 1024:
             raise GateError("candidate patch exceeds size limit")
-        patch_bytes = patch.read_bytes()
+        patch_bytes = bound_patch if reviewed_binding is not None else patch.read_bytes()
         configured=config.get("policy_packs")
         policy_rules=load_packs(gate_packs([*(r["pack"] for r in load_packs()),*(configured or [])]))
         summary.update(baseline_ref=ref, adapter=adapter)

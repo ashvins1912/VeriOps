@@ -89,8 +89,8 @@ def registry_metadata(ecosystem,name):
     except Exception:
         return {"registry_status":"unknown"}
 
-def supply_chain(root,base=None,verify_registries=False):
-    ref,items,skipped=tracked(root,select=lambda p:PurePosixPath(p).suffix in {".py",".json",".toml",".txt"})
+def supply_chain(root,base=None,verify_registries=False,ref=None):
+    ref,items,skipped=tracked(root,ref,select=lambda p:PurePosixPath(p).suffix in {".py",".json",".toml",".txt"})
     if base:
         if not re.fullmatch(r"[0-9a-f]{40}",base): raise ValueError("Use a full base commit SHA.")
         _,old,_=tracked(root,base,lambda p:PurePosixPath(p).suffix in {".json",".toml",".txt"})

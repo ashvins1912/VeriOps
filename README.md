@@ -632,3 +632,20 @@ For declared workspace contracts, commit a root veriops-contracts.json containin
 Provider overrides require separately approved server configuration when the driver differs from the default. Use VERIOPS_AI_<DRIVER>_BASE_URL and the corresponding VERIOPS_AI_<DRIVER>_API_KEY, or explicit Bedrock enablement and approved AWS credential chain. No global key fallback for a different driver. The recommendation function ranks comparable approved evaluation summaries; no automatic model dispatch.
 
 Set VERIOPS_VERIFY_WORKERS=2 for two local candidate workers on the host; default is one. Each candidate retains its existing independently bounded Docker sandbox. The fixed negative controls must fail as expected before a scoped candidate is eligible. No general mutation testing claim. Profiling records observed cold/warm wall time and process CPU time; cache bytes are not total memory. See docs/INTELLIGENCE_ROADMAP.md for remaining scope.
+
+## Reliability and shared report analysis
+
+Managed repository verification requires a reviewed recipe registered against the
+authorized revision. The registration binds both recipe and patch digests.
+If either changes, review and register the recipe again before verifying.
+Older managed registrations without these digests also require re-registration.
+CLI-trusted development recipes remain supported; native execution is not an
+untrusted-code sandbox.
+
+Reports reuse committed Git blobs within a single request and record actual read
+and reuse counts in JSON. Interrupted local runs are marked blocked only when
+the previous process owner is conclusively absent or replaced; uncertain owners
+are not reclaimed. No automatic interrupted mutation retry is performed. Inspect
+evidence and any remaining test processes before retrying.
+
+See docs/ARCHITECTURE_RELIABILITY_REVIEW.md for remaining architecture work.

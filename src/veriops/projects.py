@@ -152,7 +152,11 @@ class ProjectRegistry:
                     raise ValueError("Authorize current managed revision before registering a reviewed recipe.")
                 if recipe and ref!=previous["trusted_head_sha"]:
                     raise ValueError("Recipe must target the authorized revision.")
-            records[project_id]={**previous,"id":project_id,"root":str(root),"path":str(root),"recipe":str(recipe) if recipe else None,"trusted":bool(trusted),"trust_execution":bool(trusted),"connected_via":previous.get("connected_via","cli")}
+            binding=None
+            if recipe and previous.get("connected_via")=="web":
+                from .execution_binding import review_recipe
+                _,_,binding=review_recipe(recipe,ref)
+            records[project_id]={**previous,"recipe_binding":binding,"id":project_id,"root":str(root),"path":str(root),"recipe":str(recipe) if recipe else None,"trusted":bool(trusted),"trust_execution":bool(trusted),"connected_via":previous.get("connected_via","cli")}
         return self.public(project_id)
     def get(self,project_id):
         if not isinstance(project_id,str) or not ID.fullmatch(project_id):
@@ -174,12 +178,12 @@ class ProjectRegistry:
     def _public_record(self,project_id,item):
         metadata={k:item[k] for k in ("provider","remote_url","default_branch","clone_mode","last_synced_at","ref_type","checked_out_ref","head_sha","pinned_immutable_ref","trusted_at","trusted_head_sha","starter_recipe","policy_packs","ai_profile") if k in item}
         return {"id":project_id,"name":project_id,
-                "can_heal":item["recipe"] is not None and item["trusted"],"can_execute":item["trusted"],"kind":"repository","connected_via":item.get("connected_via","cli"),"trust_execution":item["trusted"],**metadata}
+                "can_heal":item["recipe"] is not None and item["trusted"] and (item.get("connected_via")!="web" or bool(item.get("recipe_binding"))),"can_execute":item["trusted"],"kind":"repository","connected_via":item.get("connected_via","cli"),"trust_execution":item["trusted"],**metadata}
     def list(self):
         with self.lock:
             records=self._records()
         return [self._public_record(p,self._resolve_record(records[p])) for p in sorted(records)]
-    def authorize_execution(self,project_id,confirm_trusted_code=False,operator_note=""):
+    def authorize_execution(self,project_id,confirm_trusted_code=False,operator_note="",expected_head_sha=None):
         from .git_connector import GitConnector,git_call,validate_managed_config
         if confirm_trusted_code is not True or not isinstance(operator_note,str) or not 1<=len(operator_note.strip())<=1000 or redact_secrets(operator_note)!=operator_note:
             raise ValueError("Explicit confirmation and a non-sensitive operator note are required.")
@@ -193,6 +197,8 @@ class ProjectRegistry:
         if git_call(["rev-parse","--is-shallow-repository"],cwd=target)!="false" or git_call(["status","--porcelain","--untracked-files=all"],cwd=target):
             raise ValueError("Clean full-history checkout required.")
         head=revision(target)
+        if expected_head_sha is not None and expected_head_sha!=head:
+            raise ValueError("Reviewed revision has changed; inspect the current revision and confirm again.")
         receipt=self.state.authorize_execution(self.namespace,project_id,head,operator_note.strip(),str(target.resolve()))
         return {"project":self.public(project_id),"receipt":receipt}
 

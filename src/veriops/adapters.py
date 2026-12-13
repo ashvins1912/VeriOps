@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import xml.etree.ElementTree as ET
 from .security import redact_secrets
+from .process_tree import run_owned
 
 ADAPTERS = {"pytest","node","maven","gradle","playwright"}
 EXT = {"pytest":{".py"},"node":{".js",".mjs",".cjs",".ts",".tsx",".jsx"},"maven":{".java",".kt"},"gradle":{".java",".kt"},"playwright":{".py",".js",".mjs",".cjs",".ts",".tsx",".jsx",".html",".css",".java",".kt"}}
@@ -79,7 +80,13 @@ def native_run(root, output, name, adapter, config=None):
         if not npm:
             raise RuntimeError("npm is required.")
         subprocess.run([npm,"ci","--ignore-scripts","--no-audit","--no-fund"],cwd=root,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True,timeout=300)
-    result=subprocess.run(args,cwd=root,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=600)
+    # Windows batch wrappers still need a dedicated launcher integration.
+    runner=subprocess.run if os.name=="nt" and str(args[0]).lower().endswith((".cmd",".bat")) else run_owned
+    try:
+        result=runner(args,cwd=root,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=600)
+    except BaseException:
+        if adapter=="node":xml.unlink(missing_ok=True)
+        raise
     reports=paths()
     try:
         evidence=parse_reports(reports,result.returncode)
