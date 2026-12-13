@@ -107,3 +107,14 @@ def test_external_benchmark_abstains_for_unsupported_language_rule(tmp_path):
     report=external_benchmark(p)
     assert report["evaluated"]==0 and report["abstained"]==1
     assert report["metrics"]["tn"]==0
+
+
+def test_rank_rejects_malformed_and_conflicting_evidence():
+    row=record("one","a",3)
+    assert rank_candidates([{**row,"gates":[]}])["winner"] is None
+    second=record("two","a",3,green=False)
+    result=rank_candidates([row,second])
+    assert result["winner"] is None
+    assert all("conflicting_patch_evidence" in r["reasons"] for r in result["rejected"])
+    with pytest.raises(ValueError):rank_candidates([row,row])
+    with pytest.raises(ValueError):rank_candidates([{**row,"revision":[]}])

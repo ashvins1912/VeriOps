@@ -228,8 +228,18 @@ class Store:
         ref=require_sha(ref)
         fingerprint=digest(json.dumps([project,ref,trigger,pr_number],separators=(",",":")))
         with self.tenant_connection(tenant) as conn:
+            # Tenant advisory lock avoids granting tenant roles access to the tenants table.
+            conn.execute("SELECT pg_advisory_xact_lock(1283261002,hashtext(%s))",(tenant,))
             if not conn.execute("SELECT 1 FROM projects WHERE tenant_id=%s AND id=%s",(tenant,project)).fetchone():
                 raise NotFound("Project not found.")
+            existing=conn.execute("SELECT * FROM runs WHERE tenant_id=%s AND request_key=%s",(tenant,key)).fetchone()
+            if existing:
+                if existing["fingerprint"]!=fingerprint:raise Conflict("Idempotency key is bound to a different request.")
+                return public_run(existing)
+            cap=int(os.environ.get("VERIOPS_TENANT_PENDING_SCANS","200"))
+            if not 1<=cap<=10000:raise ValueError("Tenant pending scan cap must be 1–10000.")
+            if conn.execute("SELECT count(*) AS n FROM runs WHERE tenant_id=%s AND status IN ('queued','running')",(tenant,)).fetchone()["n"]>=cap:
+                raise Conflict("Tenant scan queue capacity reached.")
             inserted=conn.execute(
                 """INSERT INTO runs(id,tenant_id,project_id,revision,trigger,pr_number,request_key,fingerprint,status,traceparent)
                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'queued',%s)
@@ -282,12 +292,18 @@ class Store:
         if type(lease_seconds) is not int or not 1<=lease_seconds<=3600:raise ValueError("Invalid lease interval.")
         cap=int(os.environ.get("VERIOPS_TENANT_ACTIVE_SCANS","2"))
         if not 1<=cap<=8:raise ValueError("Tenant scan cap must be 1–8.")
+        cluster=int(os.environ.get("VERIOPS_CLUSTER_ACTIVE_SCANS","32"))
+        if not 1<=cluster<=256:raise ValueError("Cluster scan cap must be 1–256.")
         token=uuid4().hex
         with self.connect() as conn:
+            # Serialize short admission transactions across worker processes. No lock during execution.
+            conn.execute("SELECT pg_advisory_xact_lock(1283261001,1)")
             expired=conn.execute("""UPDATE runs SET status='blocked',error=CASE WHEN cancel_requested THEN 'Cancelled; worker lease expired.' ELSE 'Retry budget exhausted.' END,finished_at=now(),lease=NULL,lease_until=NULL,result=NULL
                 WHERE status='running' AND lease_until<=now() AND (cancel_requested OR attempts>=3) RETURNING tenant_id,id""").fetchall()
             for r in expired:
                 self.event(conn,r["tenant_id"],"worker","run.blocked",r["id"])
+            cluster_active=conn.execute("SELECT count(*) AS n FROM runs WHERE status='running' AND lease_until>now()").fetchone()["n"]
+            if cluster_active>=cluster:return None
             # Lock the tenant row while selecting its job. Concurrent workers
             # cannot simultaneously exceed the tenant's active lease budget.
             tenant=conn.execute("""SELECT t.id FROM tenants t

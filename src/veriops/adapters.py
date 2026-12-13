@@ -54,6 +54,15 @@ def parse_reports(paths, exit_code):
         return sorted(name for name,c in zip(names,cases) if c.find(tag) is not None)
     return {"exit_code":exit_code,"tests":len(cases),"test_ids":sorted(names),"failures":marked("failure"),"errors":marked("error"),"skipped":marked("skipped")}
 
+def fresh_reports(root,paths):
+    """Reject symlink/out-of-root report paths before removing stale evidence."""
+    root=Path(root).resolve()
+    for path in paths:
+        path=Path(path)
+        if path.is_symlink() or not path.resolve().is_relative_to(root) or any(p.is_symlink() for p in path.parents if p!=root and p.is_relative_to(root)) or not path.is_file():
+            raise ValueError("Unsafe native report path.")
+        path.unlink()
+
 def native_run(root, output, name, adapter, config=None):
     if isolated_enabled():
         if adapter not in {"node","maven","gradle","playwright"}:raise ValueError("Selected adapter is unavailable in offline Docker execution mode; no native fallback.")
@@ -105,6 +114,7 @@ def native_run(root, output, name, adapter, config=None):
             raise RuntimeError("npm is required.")
         subprocess.run([npm,"ci","--ignore-scripts","--no-audit","--no-fund"],cwd=root,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True,timeout=300)
     # Windows batch wrappers still need a dedicated launcher integration.
+    if adapter in {"maven","gradle"}:fresh_reports(root,paths())
     runner=subprocess.run if os.name=="nt" and str(args[0]).lower().endswith((".cmd",".bat")) else run_owned
     try:
         result=runner(args,cwd=root,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=600)
@@ -112,6 +122,10 @@ def native_run(root, output, name, adapter, config=None):
         if adapter=="node":xml.unlink(missing_ok=True)
         raise
     reports=paths()
+    if not reports:
+        raise ValueError(f"{adapter} exited without fresh JUnit evidence (exit {result.returncode}); check reviewed toolchain/dependencies. No test outcome inferred.")
+    if adapter in {"maven","gradle"} and any(p.is_symlink() or not p.resolve().is_relative_to(root) or any(q.is_symlink() for q in p.parents if q!=root and q.is_relative_to(root)) for p in reports):
+        raise ValueError("Unsafe native report path.")
     try:
         evidence=parse_reports(reports,result.returncode)
     finally:

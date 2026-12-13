@@ -349,3 +349,35 @@ def test_trace_context_crosses_durable_scan_queue_without_public_metadata(tmp_pa
         if "queued" in locals() and store.run(tenant,queued["id"])["status"]=="queued":
             store.cancel_queued(tenant,queued["id"],"operator")
         tracing.shutdown()
+
+
+def test_cluster_admission_and_queue_budget(tmp_path,monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from veriops.enterprise import Store,Conflict
+    store=Store(DSN);store.initialize()
+    monkeypatch.setenv("VERIOPS_CLUSTER_ACTIVE_SCANS","1")
+    monkeypatch.setenv("VERIOPS_TENANT_PENDING_SCANS","1")
+    jobs=[]
+    for i in range(2):
+        tenant=str(uuid4());store.provision(tenant,"operator",secrets.token_urlsafe(40))
+        root=tmp_path/f"repo{i}";root.mkdir()
+        subprocess.run(["git","init","-q",str(root)],check=True)
+        (root/"app.py").write_text("x=1\n")
+        subprocess.run(["git","-C",str(root),"add","."],check=True)
+        subprocess.run(["git","-C",str(root),"-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","fixture"],check=True)
+        ref=subprocess.check_output(["git","-C",str(root),"rev-parse","HEAD"],text=True).strip()
+        project=store.register(tenant,"Budget fixture",root)
+        key="admission-"+uuid4().hex
+        run=store.enqueue(tenant,project,ref,key,"operator")
+        assert store.enqueue(tenant,project,ref,key,"operator")["id"]==run["id"]
+        with pytest.raises(Conflict):
+            store.enqueue(tenant,project,ref,key+"-new","operator")
+        jobs.append(run["id"])
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        claimed=[job for job in pool.map(lambda _:store.claim(),range(4)) if job]
+    assert len(claimed)==1 and claimed[0]["id"] in jobs
+    assert store.claim() is None
+    assert store.finish(claimed[0],error="Synthetic fixture complete.")
+    other=store.claim()
+    assert other["id"] in jobs and other["id"]!=claimed[0]["id"]
+    assert store.finish(other,error="Synthetic fixture complete.")
