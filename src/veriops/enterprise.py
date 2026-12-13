@@ -74,6 +74,7 @@ CREATE TABLE IF NOT EXISTS runs (
  FOREIGN KEY(tenant_id,project_id) REFERENCES projects(tenant_id,id),
  UNIQUE(tenant_id,request_key)
 );
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS cancel_requested BOOLEAN NOT NULL DEFAULT FALSE;
 CREATE INDEX IF NOT EXISTS runs_queue_idx ON runs(status,created_at);
 CREATE INDEX IF NOT EXISTS runs_tenant_idx ON runs(tenant_id,created_at DESC);
 CREATE TABLE IF NOT EXISTS audit_events (
@@ -145,7 +146,7 @@ class Store:
                     conn.execute(sql.SQL("CREATE POLICY {} ON {} AS {} TO {} USING (tenant_id = current_setting('veriops.tenant_id',true)) WITH CHECK (tenant_id = current_setting('veriops.tenant_id',true))").format(sql.Identifier(policy),ident,mode,sql.Identifier(role)))
             conn.execute(sql.SQL("GRANT SELECT ON projects,runs,audit_events TO {}").format(sql.Identifier(role)))
             conn.execute(sql.SQL("GRANT INSERT ON runs,audit_events TO {}").format(sql.Identifier(role)))
-            conn.execute(sql.SQL("GRANT UPDATE(status,error,finished_at) ON runs TO {}").format(sql.Identifier(role)))
+            conn.execute(sql.SQL("GRANT UPDATE(status,error,finished_at,cancel_requested) ON runs TO {}").format(sql.Identifier(role)))
             conn.execute(sql.SQL("GRANT USAGE ON SEQUENCE audit_events_id_seq TO {}").format(sql.Identifier(role)))
 
     def initialize(self):
@@ -236,7 +237,7 @@ class Store:
 
     def runs(self,tenant):
         with self.tenant_connection(tenant) as conn:
-            return [public_run(r) for r in conn.execute("SELECT id,tenant_id,project_id,revision,trigger,pr_number,status,error,attempts,created_at,finished_at FROM runs WHERE tenant_id=%s ORDER BY created_at DESC,id LIMIT 200",(tenant,)).fetchall()]
+            return [public_run(r) for r in conn.execute("SELECT id,tenant_id,project_id,revision,trigger,pr_number,status,error,attempts,created_at,finished_at,cancel_requested FROM runs WHERE tenant_id=%s ORDER BY created_at DESC,id LIMIT 200",(tenant,)).fetchall()]
 
     def run(self,tenant,run_id):
         with self.tenant_connection(tenant) as conn:
@@ -255,24 +256,24 @@ class Store:
         if not 1<=cap<=8:raise ValueError("Tenant scan cap must be 1–8.")
         token=uuid4().hex
         with self.connect() as conn:
-            expired=conn.execute("""UPDATE runs SET status='blocked',error='Retry budget exhausted.',finished_at=now(),lease=NULL,lease_until=NULL
-                WHERE status='running' AND lease_until<=now() AND attempts>=3 RETURNING tenant_id,id""").fetchall()
+            expired=conn.execute("""UPDATE runs SET status='blocked',error=CASE WHEN cancel_requested THEN 'Cancelled; worker lease expired.' ELSE 'Retry budget exhausted.' END,finished_at=now(),lease=NULL,lease_until=NULL,result=NULL
+                WHERE status='running' AND lease_until<=now() AND (cancel_requested OR attempts>=3) RETURNING tenant_id,id""").fetchall()
             for r in expired:
                 self.event(conn,r["tenant_id"],"worker","run.blocked",r["id"])
             # Lock the tenant row while selecting its job. Concurrent workers
             # cannot simultaneously exceed the tenant's active lease budget.
             tenant=conn.execute("""SELECT t.id FROM tenants t
                 WHERE EXISTS (SELECT 1 FROM runs r WHERE r.tenant_id=t.id
-                    AND (r.status='queued' OR (r.status='running' AND r.lease_until<=now() AND r.attempts<3)))
+                    AND (r.status='queued' OR (r.status='running' AND r.lease_until<=now() AND r.attempts<3 AND NOT r.cancel_requested)))
                 AND (SELECT count(*) FROM runs r WHERE r.tenant_id=t.id AND r.status='running' AND r.lease_until>now())<%s
                 ORDER BY (SELECT min(r.created_at) FROM runs r WHERE r.tenant_id=t.id
-                    AND (r.status='queued' OR (r.status='running' AND r.lease_until<=now() AND r.attempts<3))),t.id
+                    AND (r.status='queued' OR (r.status='running' AND r.lease_until<=now() AND r.attempts<3 AND NOT r.cancel_requested))),t.id
                 LIMIT 1 FOR UPDATE OF t SKIP LOCKED""",(cap,)).fetchone()
             if not tenant:return None
             active=conn.execute("SELECT count(*) AS n FROM runs WHERE tenant_id=%s AND status='running' AND lease_until>now()",(tenant["id"],)).fetchone()["n"]
             if active>=cap:return None
             job=conn.execute("""WITH picked AS (
-                    SELECT id FROM runs WHERE tenant_id=%s AND (status='queued' OR (status='running' AND lease_until<=now() AND attempts<3))
+                    SELECT id FROM runs WHERE tenant_id=%s AND (status='queued' OR (status='running' AND lease_until<=now() AND attempts<3 AND NOT cancel_requested))
                     ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
                 ) UPDATE runs r SET status='running',attempts=r.attempts+1,lease=%s,lease_until=now()+(%s * interval '1 second')
                   FROM picked WHERE r.id=picked.id RETURNING r.*""",(tenant["id"],token,lease_seconds)).fetchone()
@@ -292,19 +293,40 @@ class Store:
 
     def cancel_queued(self,tenant,run_id,actor):
         with self.tenant_connection(tenant) as conn:
-            row=conn.execute("UPDATE runs SET status='blocked',error='Cancelled before execution.',finished_at=now() WHERE tenant_id=%s AND id=%s AND status='queued' RETURNING id",(tenant,run_id)).fetchone()
+            row=conn.execute("UPDATE runs SET status='blocked',error='Cancelled before execution.',finished_at=now(),cancel_requested=true WHERE tenant_id=%s AND id=%s AND status='queued' RETURNING id",(tenant,run_id)).fetchone()
             if not row:raise Conflict("Only a queued run can be cancelled.")
             self.event(conn,tenant,actor,"run.cancelled",run_id)
             return {"id":run_id,"status":"blocked"}
 
+    def cancel(self,tenant,run_id,actor):
+        """Request cancellation of a read-only scan without releasing a live lease."""
+        with self.tenant_connection(tenant) as conn:
+            row=conn.execute("SELECT status,cancel_requested FROM runs WHERE tenant_id=%s AND id=%s FOR UPDATE",(tenant,run_id)).fetchone()
+            if row is None:raise NotFound("Run not found.")
+            if row["status"]=="queued":
+                conn.execute("UPDATE runs SET status='blocked',error='Cancelled before execution.',finished_at=now(),cancel_requested=true WHERE tenant_id=%s AND id=%s",(tenant,run_id))
+                self.event(conn,tenant,actor,"run.cancelled",run_id)
+                return {"id":run_id,"status":"blocked","cancel_requested":True}
+            if row["status"]=="running":
+                if not row["cancel_requested"]:
+                    conn.execute("UPDATE runs SET cancel_requested=true WHERE tenant_id=%s AND id=%s",(tenant,run_id))
+                    self.event(conn,tenant,actor,"run.cancel_requested",run_id)
+                return {"id":run_id,"status":"running","cancel_requested":True}
+            if row["status"]=="blocked" and row["cancel_requested"]:
+                return {"id":run_id,"status":"blocked","cancel_requested":True}
+            raise Conflict("Only an active scan can be cancelled.")
+
     def finish(self,job,result=None,error=None):
         state="scanned" if result is not None and error is None else "blocked"
         with self.connect() as conn:
-            row=conn.execute("""UPDATE runs SET status=%s,result=%s,error=%s,finished_at=now(),lease=NULL,lease_until=NULL
-                    WHERE id=%s AND tenant_id=%s AND status='running' AND lease=%s AND lease_until>now() RETURNING id""",
+            row=conn.execute("""UPDATE runs SET status=CASE WHEN cancel_requested THEN 'blocked' ELSE %s END,
+                    result=CASE WHEN cancel_requested THEN NULL ELSE %s::jsonb END,
+                    error=CASE WHEN cancel_requested THEN 'Cancelled during execution; result discarded.' ELSE %s END,
+                    finished_at=now(),lease=NULL,lease_until=NULL
+                    WHERE id=%s AND tenant_id=%s AND status='running' AND lease=%s AND lease_until>now() RETURNING id,status,cancel_requested""",
                 (state,Jsonb(redact_data(result)) if result is not None else None,error,job["id"],job["tenant_id"],job["lease"])).fetchone()
             if row:
-                self.event(conn,job["tenant_id"],"worker","run."+state,job["id"])
+                self.event(conn,job["tenant_id"],"worker","run.cancelled" if row["cancel_requested"] else "run."+row["status"],job["id"])
             return bool(row)
 
 def work_once(store):
@@ -410,7 +432,7 @@ def create_app(store,webhook_secret=None,dist=None):
 
     @app.post("/v1/runs/{run_id}/cancel")
     def cancel(run_id:str,p=Depends(operator)):
-        try:return store.cancel_queued(p["tenant_id"],run_id,p["role"])
+        try:return store.cancel(p["tenant_id"],run_id,p["role"])
         except ValueError as exc:raise error(exc) from None
 
     @app.get("/v1/events")
