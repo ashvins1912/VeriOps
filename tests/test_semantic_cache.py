@@ -23,6 +23,7 @@ def test_persistent_revision_scope_and_dependency_invalidation(tmp_path,monkeypa
     reopened=SemanticCache(directory)
     assert reopened.index(root)==index(root) and reopened.misses==1
     with pytest.raises(ValueError):SemanticCache(root/"cache").index(root)
+    assert not (root/"cache").exists()
 
 def test_queue_metric_render_fixed_labels():
     from veriops.queue_telemetry import render

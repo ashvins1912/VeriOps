@@ -18,15 +18,15 @@ MAX_PAYLOAD=2*1024*1024
 class SemanticCache:
     def __init__(self,directory):
         self.directory=Path(directory).absolute()
+        self.path=self.directory/"semantic-index.sqlite3"
+        self.hits=0;self.misses=0
+
+    def _connect(self):
         if self.directory.is_symlink():raise ValueError("Unsafe semantic cache directory.")
         self.directory.mkdir(mode=0o700,parents=True,exist_ok=True)
         info=self.directory.stat()
         if not stat.S_ISDIR(info.st_mode) or (os.name=="posix" and (info.st_uid!=os.getuid() or info.st_mode&0o077)):
             raise ValueError("Semantic cache directory must be private.")
-        self.path=self.directory/"semantic-index.sqlite3"
-        self.hits=0;self.misses=0
-
-    def _connect(self):
         for path in (self.path,Path(str(self.path)+"-journal"),Path(str(self.path)+"-wal"),Path(str(self.path)+"-shm")):
             if path.is_symlink() or (path.exists() and not path.is_file()):raise ValueError("Unsafe semantic cache file.")
         fd=os.open(self.path,os.O_CREAT|os.O_RDWR|getattr(os,"O_NOFOLLOW",0),0o600)
