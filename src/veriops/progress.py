@@ -1,4 +1,5 @@
 """Persisted milestone progress. No guessed percentages or time estimates."""
+from collections import defaultdict
 from contextvars import ContextVar
 from contextlib import contextmanager
 from datetime import datetime,timezone
@@ -52,11 +53,10 @@ def stage(key):
 def repository_status(projects,runs,counts=None):
     """Run history is newest-first; active work wins over an older selected run."""
     result=[]
-    by_project={}
-    for run in runs:
-        by_project.setdefault(run.get("project_id"),[]).append(run)
+    grouped=defaultdict(list)
+    for run in runs:grouped[run.get("project_id")].append(run)
     for project in projects:
-        history=by_project.get(project["id"],[])
+        history=grouped[project["id"]]
         latest=next((r for r in history if r["status"]=="running"),None) or next(iter(history),None)
         scan=next((r for r in history if r["status"]=="scanned"),None)
         readiness="verification_ready" if project["can_heal"] else "recipe_required" if project["can_execute"] else "read_only"

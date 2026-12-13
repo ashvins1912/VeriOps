@@ -73,7 +73,7 @@ export default function App(){
   const lines = value => value.split('\n').map(s=>s.trim()).filter(Boolean);
   const [token,setToken] = useState('');
   const [authVersion,setAuthVersion] = useState(0);
-  function saveToken(e){e.preventDefault(); if(token)sessionStorage.setItem('veriops-token',token);else sessionStorage.removeItem('veriops-token');setToken('');setRepositoryStatuses([]);setStatusStale(true);setCandidate('');setGuardResult(null);setOnline(false);setCanRun(false);setMap(null);setRuns([]);setSelected(null);setDetail(null);setAuthVersion(v=>v+1);}
+  function saveToken(e){e.preventDefault(); if(token)sessionStorage.setItem('veriops-token',token);else sessionStorage.removeItem('veriops-token');setToken('');setRepositoryStatuses([]);setStatusStale(true);setCandidate('');setGuardResult(null);setTriage(null);setMetrics(null);setDiagnostics(null);setProjects([]);setProjectId(null);setProposalWorkspaces([]);setProposalWorkspace('');setProfileReady(false);setStarter(null);setConsent(false);setOnline(false);setCanRun(false);setMap(null);setRuns([]);setSelected(null);setDetail(null);setAuthVersion(v=>v+1);}
   const [starting,setStarting] = useState(false);
   const [query,setQuery] = useState('');
   const [severity,setSeverity]=useState('ALL');
@@ -83,30 +83,30 @@ export default function App(){
   const [guardBusy,setGuardBusy]=useState(false);
   const [phase,setPhase] = useState('before');
   const running = runs.some(r=>r.status==='running') || repositoryStatuses.some(p=>p.latest_run?.status==='running') || starting;
-  useEffect(()=>{let stopped=false,timer;async function tick(){try{const data=await api('/repository-status');if(!stopped){setRepositoryStatuses(data);setStatusStale(false)}}catch(e){if(!stopped)setStatusStale(true)}finally{if(!stopped)timer=setTimeout(tick,2000)}}tick();return()=>{stopped=true;clearTimeout(timer)}},[authVersion]);
+  useEffect(()=>{let stopped=false,timer;async function tick(){try{const data=await api('/repository-status');if(!stopped){setRepositoryStatuses(data);setStatusStale(false)}}catch(e){if(!stopped)setStatusStale(true)}finally{if(!stopped)timer=setTimeout(tick,document.hidden?15000:2000)}}tick();return()=>{stopped=true;clearTimeout(timer)}},[authVersion]);
   useEffect(()=>{const listener=e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();if(!connector&&!triage)setPalette(v=>!v)}};window.addEventListener('keydown',listener);return()=>window.removeEventListener('keydown',listener)},[connector,triage]);
   useEffect(()=>{if(tab!=='proposals'||!projectId)return;let live=true;api('/workspaces').then(ws=>{if(live)setProposalWorkspaces(ws.filter(w=>w.projects.includes(projectId)))}).catch(()=>{});return()=>{live=false}},[tab,projectId,authVersion]);
   useEffect(()=>{if(tab!=='proposals'||!projectId)return;let live=true;setProfileReady(false);api('/ai/health?'+new URLSearchParams({project:projectId,...(proposalWorkspace?{workspace:proposalWorkspace}:{})})).then(v=>{if(live)setProfileReady(v.configured===true)}).catch(()=>{});return()=>{live=false}},[tab,projectId,proposalWorkspace,authVersion,project?.ai_profile?.model,project?.ai_profile?.driver]);
   useEffect(()=>{setProposalWorkspace('')},[projectId]);
   useEffect(()=>{if(tab!=='metrics')return;let live=true;api('/metrics').then(v=>{if(live)setMetrics(v)}).catch(e=>{if(live)setError(e.message)});return()=>{live=false}},[tab,detail?.status,projectId,authVersion]);
   useEffect(()=>{
-    let stopped=false; let timer;
+    let stopped=false; let timer; let active=false;
     async function tick(){
       try{
         const [health,available,packs]=await Promise.all([api('/health'),api('/projects'),api('/policies')]);
         if(stopped) return;
-        setConnectionError('');
         setProjects(available);setPolicyPacks(packs);
         const pid=available.some(p=>p.id===projectId)?projectId:available[0]?.id;
-        if(!pid){setProjectId(null);setMap(null);setRuns([]);setDetail(null);setOnline(health.status==='ok');setRole(health.role||'');setCanRun(health.can_run===true);setAiConfigured(health.ai_configured===true);setGithubAvailable(health.github_cli_available===true);setError('');return;}
+        if(!pid){setProjectId(null);setMap(null);setRuns([]);setDetail(null);setOnline(health.status==='ok');setRole(health.role||'');setCanRun(health.can_run===true);setAiConfigured(health.ai_configured===true);setGithubAvailable(health.github_cli_available===true);setConnectionError('');return;}
         if(pid!==projectId){setProjectId(pid);setSelected(null);return;}
         const suffix='?project='+encodeURIComponent(pid);
         const [history,inventory]=await Promise.all([api('/runs'+suffix),api('/system-map'+suffix)]);
-        const id = selected || history[0]?.id;
+        const id = history.some(r=>r.id===selected)?selected:history[0]?.id;
+        active=history.some(r=>r.status==='running');
         const run = id ? await api('/runs/'+id) : null;
-        if(!stopped){setOnline(health.status==='ok');setRole(health.role||'');setAiConfigured(health.ai_configured===true);setGithubAvailable(health.github_cli_available===true);setCanRun(health.can_run===true);setRuns(history);setMap(inventory);setDetail(run);}
+        if(!stopped){setOnline(health.status==='ok');setRole(health.role||'');setAiConfigured(health.ai_configured===true);setGithubAvailable(health.github_cli_available===true);setCanRun(health.can_run===true);setRuns(history);setMap(inventory);setDetail(run);setConnectionError('');}
       } catch(e){if(!stopped){setOnline(false);setCanRun(false);setRole('');setAiConfigured(false);setGithubAvailable(false);setConnectionError(e.message);}}
-      finally{if(!stopped)timer=setTimeout(tick,1800);}
+      finally{if(!stopped)timer=setTimeout(tick,document.hidden?15000:active?1800:5000);}
     }
     tick();return ()=>{stopped=true;clearTimeout(timer);};
   },[selected,projectId,authVersion]);
@@ -192,7 +192,7 @@ export default function App(){
       <div className="subline">Discover. Reproduce. Remediate. Verify. <span>Candidate proposals are unverified; verified patches require GREEN evidence.</span></div>
       {tab!=='repositories'&&<RepositorySummary item={repositoryStatuses.find(p=>p.id===projectId)} stale={statusStale} onOpen={()=>setTab('repositories')}/>}
       {tab==='repositories'&&<RepositoryProgress items={repositoryStatuses} stale={statusStale} onInspect={p=>{if(p.id!==projectId)chooseProject(p.id);setSelected(p.latest_run?.id||null);setTab('overview')}}/>}
-      {tab==='universal'&&<UniversalLab key={(projectId||'workspace')+':'+authVersion+':'+(project?.head_sha||'')} projects={projects} projectId={projectId} canRun={canRun} running={running}/>}
+      {tab==='universal'&&<UniversalLab key={authVersion+':'+(projectId||'workspace')+':'+(project?.head_sha||'')} projects={projects} projectId={projectId} canRun={canRun} running={running}/>}
       {tab==='metrics'&&<Scorecard data={metrics}/>}
       {tab==='doctor'&&<Doctor data={diagnostics} busy={doctorBusy} onRefresh={()=>runDoctor()} onProbe={canRun?()=>runDoctor(true):null}/>}
       {tab==='overview' && <>

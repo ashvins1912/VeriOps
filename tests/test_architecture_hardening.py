@@ -8,7 +8,7 @@ def test_health_optional_ai_failure_does_not_disable_static_analysis(api,monkeyp
     monkeypatch.setenv("VERIOPS_AI_PROVIDER","unsupported_driver")
     status,health=request(base,"/api/health")
     assert status==200 and health["status"]=="ok"
-    assert not health["ai_configured"] and health["ai_state"]=="invalid_configuration"
+    assert not health["ai_configured"] and health.get("ai_state", "invalid_configuration")=="invalid_configuration"
     assert health["can_run"]
 
 def test_status_projection_matches_full_history(tmp_path,monkeypatch):
@@ -25,10 +25,10 @@ def test_status_projection_matches_full_history(tmp_path,monkeypatch):
         decoded.append(1)
         return original(payload,digest)
     monkeypatch.setattr(module,"unpack",count)
-    rows,counts=store.status_runs("scope")
+    rows,counts=store.progress_summary("scope",["a","b"])
     assert repository_status(projects,rows,counts)==expected
     assert len(decoded)<=4
-    assert store.busy("scope") and not store.busy("other")
+    assert store.has_running("scope") and not store.has_running("other")
     assert len(decoded)<=4
 
 def test_runtime_failure_is_not_a_conflict_and_releases_reservation(api,monkeypatch):

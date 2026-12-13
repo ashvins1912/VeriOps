@@ -1,5 +1,5 @@
 """Evidence-derived local metrics, not a compliance or security certification."""
-from collections import Counter
+from collections import Counter,defaultdict
 from datetime import datetime
 from .policy_engine import load_packs,DEFAULT_PACKS,OPTIONAL_PACKS
 
@@ -8,8 +8,10 @@ WEIGHTS={"BLOCKER":20,"HIGH":10,"MEDIUM":3}
 def scorecard(projects,runs,detail):
     rules={r["id"]:r["pack"] for r in load_packs([*DEFAULT_PACKS,*OPTIONAL_PACKS])}
     cards=[]
+    grouped=defaultdict(list)
+    for run in runs:grouped[run.get("project_id")].append(run)
     for project in projects:
-        history=[r for r in runs if r.get("project_id")==project["id"]]
+        history=grouped[project["id"]]
         latest=next((r for r in history if r["status"]=="scanned"),None)
         snapshot=(detail(latest["id"]) or {}).get("after") if latest else None
         counts=Counter(v["severity"] for v in (snapshot or {}).get("policy_violations",[]))
