@@ -37,6 +37,9 @@ test('connect, scan, sync and remove actual HTTPS Git repository from dashboard'
     await expect(modal.getByRole('alert')).toContainText('Git operation failed');
     await expect(modal.getByLabel('Repository access token')).toHaveValue('');
     await modal.getByLabel('Repository access token').fill(config.token);
+    await modal.getByRole('button',{name:'Test Connection'}).click();
+    await expect(modal.getByText('Repository reachable · authenticated')).toBeVisible();
+    await modal.getByLabel('Repository access token').fill(config.token);
     await modal.getByRole('button',{name:'Connect repository'}).click();
     await expect(modal).toHaveCount(0);
     await expect(page.getByLabel('Connected repository')).toHaveValue('browser-qa');

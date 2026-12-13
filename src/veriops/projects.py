@@ -122,7 +122,7 @@ class ProjectRegistry:
         return self.public(project_id)
 
     def update_managed(self,project_id,metadata):
-        if set(metadata)-{"clone_mode","last_synced_at","ref_type","checked_out_ref","head_sha","pinned_immutable_ref","default_branch","trusted","trust_execution","recipe"}:
+        if set(metadata)-{"clone_mode","last_synced_at","ref_type","checked_out_ref","head_sha","pinned_immutable_ref","default_branch","trusted","trust_execution","recipe","starter_recipe"}:
             raise ValueError("Invalid update.")
         with self.lock, self.state.edit_projects(self.namespace) as records:
             if project_id not in records or records[project_id].get("connected_via")!="web":

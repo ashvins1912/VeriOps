@@ -504,7 +504,7 @@ class GitConnector:
                     target.rename(backup)
                     try:
                         staging.rename(target)
-                        self.registry.update_managed(project_id,{"clone_mode":actual,"last_synced_at":timestamp(),"ref_type":selected,"default_branch":value if selected=="branch" else None,"checked_out_ref":value if selected!="commit" else sha,"head_sha":sha,"pinned_immutable_ref":selected!="branch","trusted":False,"trust_execution":False,"recipe":None})
+                        self.registry.update_managed(project_id,{"clone_mode":actual,"last_synced_at":timestamp(),"ref_type":selected,"default_branch":value if selected=="branch" else None,"checked_out_ref":value if selected!="commit" else sha,"head_sha":sha,"pinned_immutable_ref":selected!="branch","trusted":False,"trust_execution":False,"recipe":None,"starter_recipe":None})
                     except BaseException:
                         if target.exists():
                             shutil.rmtree(target)
@@ -534,7 +534,7 @@ class GitConnector:
             mode="shallow" if git_call(["rev-parse","--is-shallow-repository"],cwd=target)=="true" else "full"
             changes={"clone_mode":mode,"last_synced_at":timestamp(),"head_sha":new,"ref_type":"branch","checked_out_ref":branch,"pinned_immutable_ref":False}
             if old!=new:
-                changes.update(trusted=False,trust_execution=False,recipe=None)
+                changes.update(trusted=False,trust_execution=False,recipe=None,starter_recipe=None)
             self.registry.update_managed(project_id,changes)
             return self.registry.public(project_id)
 

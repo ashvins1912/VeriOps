@@ -21,3 +21,4 @@ veriops = ["policies/*.yaml", "playwright_support/*.cjs"]
 pythonpath = ["src", "tests/fixtures/legacy/src"]
 testpaths = ["tests"]
 addopts = "-ra"
+markers = ["live_git: opt-in real provider authentication and checkout"]
