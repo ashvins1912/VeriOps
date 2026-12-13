@@ -1,0 +1,125 @@
+"""Transactional local metadata; legacy JSON is imported once, never rewritten."""
+from contextlib import contextmanager,closing
+from pathlib import Path
+import hashlib
+import json
+import os
+import re
+import sqlite3
+from .security import redact_data,evidence_path
+
+def canonical(value):
+    return json.dumps(value,sort_keys=True,separators=(",",":"),ensure_ascii=True)
+
+def pack(value):
+    payload=canonical(redact_data(value))
+    return payload,hashlib.sha256(payload.encode()).hexdigest()
+
+def unpack(payload,digest):
+    if hashlib.sha256(payload.encode()).hexdigest()!=digest:
+        raise ValueError("Metadata integrity check failed.")
+    return json.loads(payload)
+
+class StateStore:
+    def __init__(self,path):
+        self.path=Path(path).absolute()
+        if self.path.is_symlink():
+            raise ValueError("Unsafe database path.")
+        self.path.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+        # Create with restrictive permissions; SQLite sidecars inherit the DB mode.
+        fd=os.open(self.path,os.O_CREAT|os.O_RDWR,0o600)
+        os.close(fd)
+        with closing(self.connect()) as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.executescript("""
+            CREATE TABLE IF NOT EXISTS migrations (key TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS projects (namespace TEXT NOT NULL,id TEXT NOT NULL,payload TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(namespace,id));
+            CREATE TABLE IF NOT EXISTS runs (namespace TEXT NOT NULL,id TEXT NOT NULL,project_id TEXT,status TEXT NOT NULL,created_at TEXT NOT NULL,payload TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(namespace,id));
+            CREATE UNIQUE INDEX IF NOT EXISTS active_run ON runs(namespace) WHERE status='running';
+            CREATE INDEX IF NOT EXISTS project_runs ON runs(namespace,project_id,created_at DESC);
+            """)
+    def connect(self):
+        conn=sqlite3.connect(self.path,timeout=5,isolation_level=None)
+        conn.execute("PRAGMA busy_timeout=5000")
+        return conn
+    @contextmanager
+    def transaction(self):
+        with closing(self.connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield conn
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+    def _projects(self,conn,namespace):
+        return {i:unpack(p,d) for i,p,d in conn.execute("SELECT id,payload,digest FROM projects WHERE namespace=?",(namespace,))}
+    def projects(self,namespace):
+        with closing(self.connect()) as conn:
+            return self._projects(conn,namespace)
+    @contextmanager
+    def edit_projects(self,namespace):
+        with self.transaction() as conn:
+            old=self._projects(conn,namespace)
+            records=dict(old)
+            yield records
+            for key in old.keys()-records.keys():
+                conn.execute("DELETE FROM projects WHERE namespace=? AND id=?",(namespace,key))
+            for key,value in records.items():
+                payload,digest=pack(value)
+                conn.execute("INSERT INTO projects VALUES(?,?,?,?) ON CONFLICT(namespace,id) DO UPDATE SET payload=excluded.payload,digest=excluded.digest",(namespace,key,payload,digest))
+    def migrate_projects(self,legacy):
+        legacy=Path(legacy)
+        namespace=str(legacy)
+        key="projects:"+namespace
+        with self.transaction() as conn:
+            if conn.execute("SELECT 1 FROM migrations WHERE key=?",(key,)).fetchone():
+                return
+            if legacy.exists() or legacy.is_symlink():
+                data=json.loads(evidence_path(legacy.parent,legacy).read_text(encoding="utf-8"))
+                if not isinstance(data,dict):
+                    raise ValueError("Invalid legacy project registry.")
+                for ident,record in data.items():
+                    if not isinstance(record,dict) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}",ident) or not isinstance(record.get("root"),str):
+                        raise ValueError("Invalid legacy project record.")
+                    fields={"id","root","path","recipe","trusted","trust_execution","connected_via","provider","remote_url","default_branch","clone_mode","last_synced_at"}
+                    payload,digest=pack({k:v for k,v in record.items() if k in fields})
+                    conn.execute("INSERT OR IGNORE INTO projects VALUES(?,?,?,?)",(namespace,ident,payload,digest))
+            conn.execute("INSERT INTO migrations VALUES(?)",(key,))
+    def _save_run(self,conn,namespace,record):
+        payload,digest=pack(record)
+        conn.execute("INSERT INTO runs VALUES(?,?,?,?,?,?,?) ON CONFLICT(namespace,id) DO UPDATE SET project_id=excluded.project_id,status=excluded.status,created_at=excluded.created_at,payload=excluded.payload,digest=excluded.digest",(namespace,record["id"],record.get("project_id"),record["status"],record["created_at"],payload,digest))
+    def save_run(self,namespace,record):
+        try:
+            with self.transaction() as conn:
+                self._save_run(conn,namespace,record)
+        except sqlite3.IntegrityError:
+            raise RuntimeError("An audit is already running.") from None
+    def runs(self,namespace,project_id=None):
+        with closing(self.connect()) as conn:
+            query="SELECT payload,digest FROM runs WHERE namespace=?"
+            args=[namespace]
+            if project_id is not None:
+                query+=" AND project_id=?"
+                args.append(project_id)
+            return [unpack(p,d) for p,d in conn.execute(query+" ORDER BY created_at DESC,id DESC",args)]
+    def run(self,namespace,run_id):
+        with closing(self.connect()) as conn:
+            row=conn.execute("SELECT payload,digest FROM runs WHERE namespace=? AND id=?",(namespace,run_id)).fetchone()
+            return unpack(*row) if row else None
+    def migrate_runs(self,directory):
+        directory=Path(directory)
+        namespace=str(directory)
+        key="runs:"+namespace
+        with self.transaction() as conn:
+            if conn.execute("SELECT 1 FROM migrations WHERE key=?",(key,)).fetchone():
+                return
+            for path in directory.glob("*/run.json"):
+                record=json.loads(evidence_path(directory,path).read_text(encoding="utf-8"))
+                if not isinstance(record,dict) or record.get("id")!=path.parent.name or not re.fullmatch(r"[0-9a-f]{32}",record["id"]):
+                    raise ValueError("Invalid legacy run.")
+                if record.get("status")=="running":
+                    record.update(status="blocked",error="Legacy run interrupted before migration.")
+                if not conn.execute("SELECT 1 FROM runs WHERE namespace=? AND id=?",(namespace,record["id"])).fetchone():
+                    self._save_run(conn,namespace,record)
+            conn.execute("INSERT INTO migrations VALUES(?)",(key,))
