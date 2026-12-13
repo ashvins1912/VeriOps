@@ -140,6 +140,11 @@ def test_real_qa_lifecycle(tmp_path):
         server.should_exit=True
         thread.join(timeout=10)
         sock.close()
+        # The browser intentionally queues a scan without a worker. Do not
+        # leave this tenant's queued fixtures for later global scheduler tests.
+        for run in store.runs(tenant_a):
+            if run["status"]=="queued":
+                store.cancel_queued(tenant_a,run["id"],"operator")
 
 def test_database_rls_without_application_filter(tmp_path):
     from veriops.enterprise import Store
@@ -183,13 +188,23 @@ def test_tenant_worker_budget_and_queued_cancellation(tmp_path,monkeypatch):
     ref=subprocess.check_output(["git","-C",str(root),"rev-parse","HEAD"],text=True).strip()
     project=store.register(tenant,"Budget fixture",root)
     ids=[store.enqueue(tenant,project,ref,"budget-"+uuid4().hex,"operator")["id"] for _ in range(3)]
+    other=str(uuid4());store.provision(other,"operator",secrets.token_urlsafe(40))
+    other_project=store.register(other,"Second budget fixture",root)
+    other_id=store.enqueue(other,other_project,ref,"budget-"+uuid4().hex,"operator")["id"]
     monkeypatch.setenv("VERIOPS_TENANT_ACTIVE_SCANS","1")
     with ThreadPoolExecutor(max_workers=3) as pool:
         jobs=[x for x in pool.map(lambda _:store.claim(),range(3)) if x is not None]
-    assert len(jobs)==1 and jobs[0]["tenant_id"]==tenant
-    remaining=[i for i in ids if i!=jobs[0]["id"]]
+    own=[job for job in jobs if job["tenant_id"]==tenant]
+    second=[job for job in jobs if job["tenant_id"]==other]
+    # A cap of one is per tenant, not a cap of one across the global queue.
+    assert len(own)==1 and own[0]["id"] in ids
+    assert len(second)==1 and second[0]["id"]==other_id
+    assert len(jobs)==2
+    assert store.claim() is None
+    remaining=[i for i in ids if i!=own[0]["id"]]
     assert store.cancel_queued(tenant,remaining[0],"operator")["status"]=="blocked"
-    assert store.finish(jobs[0],error="QA fixture")
+    assert store.finish(second[0],error="QA fixture")
+    assert store.finish(own[0],error="QA fixture")
     next_job=store.claim()
     assert next_job["id"]==remaining[1]
     assert store.finish(next_job,error="QA fixture")

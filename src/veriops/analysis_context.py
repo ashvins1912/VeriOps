@@ -28,7 +28,15 @@ class AnalysisContext:
         if len(tree)<=4*1024*1024:self.tree=tree
         return tree
     def read_blobs(self,root,entries,read):
-        missing=[entry for entry in entries if (entry[1],entry[2]) not in self.blobs]
+        # Deduplicate identical committed objects even within the first batch.
+        # Keep the first path only for the underlying read; results retain all paths.
+        missing=[]
+        seen=set(self.blobs)
+        for entry in entries:
+            key=(entry[1],entry[2])
+            if key not in seen:
+                missing.append(entry)
+                seen.add(key)
         fresh={}
         if missing:
             data=read(root,missing)
