@@ -16,6 +16,7 @@ test('guided onboarding, keyboard palette, actual triage and measured scorecard'
     await page.keyboard.press('Control+k');
     const dialog=page.getByRole('dialog',{name:'Command palette'});
     await expect(dialog).toBeVisible();
+    await expect(dialog.getByLabel('Search commands')).toBeFocused();
     await dialog.getByLabel('Search commands').fill('Connect Repository');
     await expect(dialog.getByRole('button',{name:'Connect Repository'})).toBeEnabled();
     await page.keyboard.press('Escape');
@@ -29,10 +30,14 @@ test('guided onboarding, keyboard palette, actual triage and measured scorecard'
     await expect(page.locator('.hero-result .status')).toHaveText('scanned');
     await page.getByRole('button',{name:'Compliance',exact:false}).filter({hasText:'Compliance'}).first().click();
     await expect(page.getByText('PHI_LOG',{exact:true})).toBeVisible();
+    const contrast=await page.locator('.severity.HIGH').first().evaluate(el=>{const css=getComputedStyle(el);const lum=s=>{const rgb=s.match(/[\d.]+/g).slice(0,3).map(Number).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);return .2126*rgb[0]+.7152*rgb[1]+.0722*rgb[2]};const a=lum(css.color),b=lum(css.backgroundColor);return (Math.max(a,b)+.05)/(Math.min(a,b)+.05)});
+    expect(contrast).toBeGreaterThanOrEqual(4.5);
     await page.getByRole('button',{name:'Triage finding'}).first().click();
     const triage=page.getByRole('dialog',{name:'Finding triage'});
     await expect(triage).toBeVisible();
     await expect(triage.getByText('src/service.py:2')).toBeVisible();
+    await triage.getByRole('button',{name:'Inspect masked source context'}).click();
+    await expect(triage.locator('mark').filter({hasText:'2:     print(patient_id)'})).toBeVisible();
     await triage.getByText('View MCP prompt').click();
     await expect(triage.getByText(/veriops_get_file_guardrails/)).toBeVisible();
     await triage.getByRole('button',{name:'Generate verified fix plan'}).click();

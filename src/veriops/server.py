@@ -27,6 +27,7 @@ from .security import evidence_path,redact_data,redact_secrets,RateLimiter
 from .doctor import diagnose
 from .metrics import scorecard
 from .exporters.sarif import export_sarif
+from .finding_context import finding_context
 
 
 def now():
@@ -321,7 +322,20 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
                 except ValueError:
                     self.error(503,'Invalid Git host configuration.')
             elif path == '/api/doctor':
-                self.send_data(200,diagnose(store.root))
+                probe=parse_qs(parsed.query).get('probe_provider',['0'])[0]=='1'
+                if probe and self.authorized('run') is None:
+                    return
+                self.send_data(200,diagnose(store.root,probe))
+            elif path == '/api/finding-context':
+                if self.authorized('run') is None:
+                    return
+                params=parse_qs(parsed.query)
+                try:
+                    self.send_data(200,finding_context(store.registry,project_id,params['revision'][0],params['file'][0],int(params['line'][0]),params['rule'][0]))
+                except (KeyError,ValueError,OSError):
+                    self.error(400,'Current committed finding context unavailable.')
+                except Exception:
+                    self.error(503,'Finding preview unavailable.')
             elif path == '/api/metrics':
                 self.send_data(200,scorecard(store.registry.list(),store.list(),store.detail))
             elif path == '/api/export/sarif':

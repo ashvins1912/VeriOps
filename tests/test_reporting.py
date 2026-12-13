@@ -61,3 +61,22 @@ def test_metrics_use_real_evidence_only():
     assert result["verified_fixes"]==1 and result["gate_blocked_candidates"]==1
     assert result["regression_prevention_rate"]==.5 and result["mttvf_seconds"]==60
     assert scorecard([],[],data.get)["regression_prevention_rate"] is None
+
+
+def test_context_only_known_committed_finding(tmp_path):
+    import pytest
+    from veriops.projects import ProjectRegistry
+    from veriops.finding_context import finding_context
+    root=tmp_path/"target";root.mkdir()
+    git(root,"init","-q");(root/"src").mkdir()
+    path=root/"src/api.py"
+    path.write_text("def handler(patient_id):\n    diagnosis = 'sensitive-actual-value'\n    print(patient_id)\n")
+    ref=commit(root)
+    registry=ProjectRegistry(tmp_path/"projects.json");registry.add("actual",root)
+    preview=finding_context(registry,"actual",ref,"src/api.py",3,"PHI_LOG")
+    assert "sensitive-actual-value" not in json.dumps(preview)
+    assert any(l["highlight"] and "print(patient_id)" in l["text"] for l in preview["lines"])
+    with pytest.raises(ValueError):
+        finding_context(registry,"actual",ref,"src/api.py",1,"PHI_LOG")
+    with pytest.raises(ValueError):
+        finding_context(registry,"actual","0"*40,"src/api.py",3,"PHI_LOG")

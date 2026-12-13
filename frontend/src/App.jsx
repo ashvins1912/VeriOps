@@ -94,9 +94,9 @@ export default function App(){
     }
     tick();return ()=>{stopped=true;clearTimeout(timer);};
   },[selected,projectId,authVersion]);
-  async function runDoctor(){
+  async function runDoctor(probe=false){
     setTab('doctor');setDoctorBusy(true);
-    try{setDiagnostics(await api('/doctor'))}catch(e){setError(e.message)}finally{setDoctorBusy(false)}
+    try{setDiagnostics(await api('/doctor'+(probe===true?'?probe_provider=1':'')))}catch(e){setError(e.message)}finally{setDoctorBusy(false)}
   }
   async function exportSarif(){
     try{download('veriops.sarif',pretty(await api('/export/sarif?project='+encodeURIComponent(projectId))))}catch(e){setError(e.message)}
@@ -143,7 +143,7 @@ export default function App(){
   const violations=(inventory?.policy_violations||[]).filter(v=>severity==='ALL'||v.severity===severity);
   const actions=[{label:'Connect Repository',disabled:!canRun||running,run:()=>setConnector('connect')},{label:'Run Scan',disabled:!canRun||running||!project,run:()=>start('scan')},{label:'Verify Remediation',disabled:!canRun||running||!project?.can_heal,run:()=>start('heal')},{label:'Audit Diff',disabled:!project,run:()=>setTab('guardrail')},{label:'Export SARIF',disabled:!project,run:exportSarif},{label:'Run Environment Doctor',disabled:!online,run:runDoctor},{label:'Executive scorecard',run:()=>setTab('metrics')},...projects.map(p=>({label:'Switch project: '+p.name,run:()=>chooseProject(p.id)}))];
   return <div className="shell">
-    <aside className="sidebar">
+    <a className="skip-link" href="#main-content">Skip to main content</a><aside className="sidebar">
       <div className="brand"><div className="mark">V</div><div>VeriOps<small>VERIFICATION CONSOLE</small></div></div>
       <div className="workspace"><span>WORKSPACE</span><select aria-label="Connected repository" value={projectId||''} onChange={e=>{setProjectId(e.target.value);setSelected(null);setDetail(null);setRuns([]);setMap(null);setPhase('before');setConsent(false);setFiles('');setFinding('');setExpected('');setCandidate('');setGuardResult(null);}}>{projects.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select><small>{project?.can_heal?'Trusted recipe enabled':project?.can_execute?'Trusted test execution enabled':'Read-only source scan'}</small>{project?.provider&&<small>{({github:'GitHub',gitlab:'GitLab',bitbucket:'Bitbucket',generic_git:'Git'})[project.provider]} · {project.clone_mode} · {project.can_execute?'Execution Trusted':'Read-Only Scan'}</small>}<div className="repo-controls"><button disabled={!canRun||running} onClick={()=>setConnector('connect')}>Connect Codebase</button>{project?.connected_via==='web'&&<button disabled={!canRun||running} onClick={()=>setConnector('sync')}>Sync / Pull Latest</button>}{project&&<button disabled={!canRun||running} onClick={()=>{setRemoveProject(project);setDeleteCheckout(false)}}>Remove Project</button>}</div></div>
       <nav aria-label="Main navigation">{tabs.map(([id,name],i)=><button className={tab===id?'nav active':'nav'} key={id} aria-current={tab===id?'page':undefined} onClick={()=>{setTab(id);if(id==='doctor')runDoctor()}}><span className="nav-index">0{i+1}</span>{name}</button>)}</nav>
@@ -154,14 +154,14 @@ export default function App(){
       <details className="panel"><summary>Local access {role && '· '+role}</summary><form className="actions" onSubmit={saveToken}><label htmlFor="access-token">Access token</label><input id="access-token" type="password" autoComplete="off" value={token} onChange={e=>setToken(e.target.value)} placeholder="Configured operator or viewer token"/><button type="submit">Apply token / clear if blank</button></form><p className="muted">Only required if local role authentication is configured. Token stays in this browser tab.</p></details>
       <div className="sr-only" role="status" aria-live="polite">{detail?.status?'Audit '+detail.status:''}</div>
       {palette&&<CommandPalette actions={actions} onClose={()=>setPalette(false)}/>}
-      {triage&&<Triage finding={triage} revision={inventory?.revision} canPlan={!!projectId} onClose={()=>setTriage(null)} onPlan={f=>{setFiles(f.file);setFinding(f.remediation_principle||f.summary);setExpected('');setKind('qa-plan');setConsent(false);setTriage(null);setTab('proposals')}}/>}
+      {triage&&<Triage finding={triage} revision={inventory?.revision} canPlan={!!projectId} onPreview={canRun&&inventory?.revision===map?.revision?()=>api('/finding-context?'+new URLSearchParams({project:projectId,revision:inventory.revision,file:triage.file,line:String(triage.line),rule:triage.rule_id||triage.rule})):null} onClose={()=>setTriage(null)} onPlan={f=>{setFiles(f.file);setFinding(f.remediation_principle||f.summary);setExpected('');setKind('qa-plan');setConsent(false);setTriage(null);setTab('proposals')}}/>}
       {connector&&<ConnectRepoModal project={connector==='sync'?project:null} onClose={()=>setConnector(null)} onConnected={connected}/>}
       {removeProject&&<section className="panel" role="dialog" aria-label="Remove project confirmation"><h2>Remove {removeProject.name}?</h2><p className="muted">Audit history remains on disk. Existing local repositories are never deleted.</p>{removeProject.connected_via==='web'&&<label><input type="checkbox" checked={deleteCheckout} onChange={e=>setDeleteCheckout(e.target.checked)}/> Also delete the managed checkout</label>}<div className="actions"><button disabled={repositoryBusy} onClick={removeSelected}>Confirm removal</button><button disabled={repositoryBusy} onClick={()=>setRemoveProject(null)}>Cancel</button></div></section>}
       {!projectId && <div className="panel"><strong>Connect your codebase</strong><p className="muted">Use Connect Codebase to clone from an approved Git host, or register a local checkout with the CLI.</p><code>python -m veriops.projects add my-project /path/to/repo</code></div>}
       {error && <div className="alert" role="alert">{error}</div>}
       <div className="subline">Discover. Reproduce. Remediate. Verify. <span>Candidate proposals are unverified; verified patches require GREEN evidence.</span></div>
       {tab==='metrics'&&<Scorecard data={metrics}/>}
-      {tab==='doctor'&&<Doctor data={diagnostics} busy={doctorBusy} onRefresh={runDoctor}/>}
+      {tab==='doctor'&&<Doctor data={diagnostics} busy={doctorBusy} onRefresh={()=>runDoctor()} onProbe={canRun?()=>runDoctor(true):null}/>}
       {tab==='overview' && <>
         {!runs.length&&<Onboarding project={project} scanned={runs.some(r=>r.status==='scanned')} canRun={canRun} running={running} onConnect={()=>setConnector('connect')} onScan={()=>start('scan')} onPlan={()=>setTab('compliance')}/>}
         <section className="hero"><div><div className="eyebrow">VERIFICATION-FIRST ENGINE</div><h2>Prove the failure.<br/>Then prove the fix.</h2><p>Scan committed source in your connected Git checkout. Enable a trusted recipe locally to reproduce a failure and verify a patch.</p></div><div className="hero-result"><small>SELECTED RUN</small><Status value={detail?.status}/><strong>{detail?.id?.slice(0,8) || 'No run yet'}</strong><small>{formatDate(detail?.created_at)}</small></div></section>
