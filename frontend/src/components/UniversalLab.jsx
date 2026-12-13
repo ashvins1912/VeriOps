@@ -2,10 +2,12 @@ import React,{useEffect,useState} from 'react';
 import {api,download} from '../api.js';
 const basePacks=['hipaa_phi','tenant_isolation','change_guardrails','ai_security'];
 const post=(path,body)=>api(path,{method:'POST',body:JSON.stringify(body)});
-const labels={'integration-gaps':'Integration audit',compliance:'Compliance scan',aibom:'AI bill of materials','supply-chain':'Supply chain review',migrations:'DB migration audit',topology:'Detect topology','jira-verify':'Requirement traceability','incident-guard':'Incident regression plan',pentest:'HTTP security posture','load-test':'Load test','chaos-test':'Chaos simulation'};
+const labels={profile:'Repository profile','integration-gaps':'Integration audit',compliance:'Compliance scan',aibom:'AI bill of materials','supply-chain':'Supply chain review',migrations:'DB migration audit',topology:'Detect topology','jira-verify':'Requirement traceability','incident-guard':'Incident regression plan',pentest:'HTTP security posture','load-test':'Load test','chaos-test':'Chaos simulation'};
 export default function UniversalLab({projects,projectId,canRun,running}){
  const [workspaces,setWorkspaces]=useState([]),[catalog,setCatalog]=useState([]),[ai,setAI]=useState(null);
- const [id,setId]=useState(''),[members,setMembers]=useState([]),[topology,setTopology]=useState('microservices'),[packs,setPacks]=useState(basePacks);
+ const [id,setId]=useState(''),[members,setMembers]=useState([]),[topology,setTopology]=useState('microservices'),[packs,setPacks]=useState(projects.find(p=>p.id===projectId)?.policy_packs||basePacks);
+ const selectedProject=projects.find(p=>p.id===projectId);
+ const [driver,setDriver]=useState(selectedProject?.ai_profile?.driver||''),[model,setModel]=useState(selectedProject?.ai_profile?.model||'');
  const [workspace,setWorkspace]=useState(''),[kind,setKind]=useState('integration-gaps'),[spec,setSpec]=useState(''),[issue,setIssue]=useState(''),[liveJira,setLiveJira]=useState(false);
  const [target,setTarget]=useState(''),[consent,setConsent]=useState(false),[vus,setVus]=useState(2),[duration,setDuration]=useState(5),[latency,setLatency]=useState(500),[faultRate,setFaultRate]=useState(20);
  const [busy,setBusy]=useState(false),[result,setResult]=useState(null),[error,setError]=useState('');
@@ -28,6 +30,11 @@ export default function UniversalLab({projects,projectId,canRun,running}){
    setResult({kind,data:await post('/audit/'+kind,body)});
   }catch(e){setError(e.message)}finally{setBusy(false)}
  }
+ async function saveProjectProfile(){
+  setBusy(true);setError('');
+  try{const p=await post('/audit/project-profile',{project_id:projectId,policy_packs:packs,ai_profile:driver?{driver,model}:null});setPacks(p.policy_packs);setResult({kind:'profile',data:{saved:true,policy_packs:p.policy_packs,ai_profile:p.ai_profile}})}
+  catch(e){setError(e.message)}finally{setBusy(false)}
+ }
  async function removeWorkspace(){
   if(!workspace||!window.confirm("Remove this workspace grouping? Its repositories and audit evidence will be retained."))return;
   setBusy(true);setError('');
@@ -35,7 +42,7 @@ export default function UniversalLab({projects,projectId,canRun,running}){
  }
  async function save(){
   setBusy(true);setError('');
-  try{const w=await post('/workspaces',{id,projects:members,topology,policy_packs:packs});setWorkspaces(old=>[...old.filter(v=>v.id!==w.id),w]);setWorkspace(w.id)}
+  try{const w=await post('/workspaces',{id,projects:members,topology,policy_packs:packs,ai_profile:driver?{driver,model}:null});setWorkspaces(old=>[...old.filter(v=>v.id!==w.id),w]);setWorkspace(w.id)}
   catch(e){setError(e.message)}finally{setBusy(false)}
  }
  const unavailable=busy||running||!canRun;
@@ -48,11 +55,11 @@ export default function UniversalLab({projects,projectId,canRun,running}){
    <label>Topology profile<select value={topology} onChange={e=>setTopology(e.target.value)}>{['monolith','modular_monolith','microservices','fullstack_pair'].map(v=><option key={v}>{v}</option>)}</select></label>
    <fieldset><legend>Registered repositories</legend>{projects.map(p=><label className="consent" key={p.id}><input type="checkbox" checked={members.includes(p.id)} onChange={e=>setMembers(old=>e.target.checked?[...old,p.id]:old.filter(v=>v!==p.id))}/>{p.id}</label>)}</fieldset>
    <fieldset><legend>Compliance policy packs</legend>{catalog.map(p=><label className="consent" key={p.name}><input type="checkbox" checked={packs.includes(p.name)} onChange={e=>setPacks(old=>e.target.checked?[...old,p.name]:old.filter(v=>v!==p.name))}/>{p.name} ({p.rule_count})</label>)}</fieldset>
-   <button disabled={unavailable||!id.trim()||!members.length||!packs.length} onClick={save}>Save workspace</button>
+   <button disabled={unavailable||!id.trim()||!members.length||!packs.length||(!!driver&&!model.trim())} onClick={save}>Save workspace</button>
    <label>Audit workspace<select value={workspace} onChange={e=>change(setWorkspace,e.target.value)}><option value="">Current repository</option>{workspaces.map(w=><option key={w.id}>{w.id}</option>)}</select></label><button disabled={unavailable||!workspace} onClick={removeWorkspace}>Remove workspace grouping</button>
   </details>
-  <h3>AI provider configuration</h3><p>{ai?.configuration?.configured?ai.configuration.driver+' configured — inference not verified':'No provider configured. Static analysis does not require AI.'}</p>
-  <label>Audit type<select value={kind} onChange={e=>change(setKind,e.target.value)}>{Object.entries(labels).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>
+  <h3>AI provider configuration</h3><label>AI driver override<select value={driver} onChange={e=>setDriver(e.target.value)}><option value="">Use server default</option>{(ai?.drivers||[]).map(v=><option key={v}>{v}</option>)}</select></label>{driver&&<label>AI model identifier<input value={model} onChange={e=>setModel(e.target.value)} maxLength={300}/></label>}<p className="muted">Only the driver and model identifier are saved. Endpoint and credentials are configured on the server. Default verification packs cannot be disabled.</p><button disabled={unavailable||!projectId||(!!driver&&!model.trim())} onClick={saveProjectProfile}>Save repository profile</button><p>{ai?.configuration?.configured?ai.configuration.driver+' configured — inference not verified':'No provider configured. Static analysis does not require AI.'}</p>
+  <label>Audit type<select value={kind} onChange={e=>change(setKind,e.target.value)}>{Object.entries(labels).filter(([v])=>v!=='profile').map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>
   {!active&&<p>Repository: {projectId||'Not selected'}</p>}
   {kind==='jira-verify'&&<><label className="consent"><input type="checkbox" checked={liveJira} onChange={e=>setLiveJira(e.target.checked)}/>Read issue from locally configured Jira</label>{liveJira?<label>Issue key<input value={issue} onChange={e=>setIssue(e.target.value)} placeholder="PROJ-123"/></label>:<label>Acceptance criteria<textarea value={spec} onChange={e=>setSpec(e.target.value)} maxLength={100000} placeholder="AC-1: ..."/></label>}</>}
   {kind==='incident-guard'&&<label>Redacted incident description<textarea value={spec} onChange={e=>setSpec(e.target.value)} maxLength={100000}/></label>}

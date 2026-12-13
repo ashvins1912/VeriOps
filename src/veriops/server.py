@@ -364,7 +364,20 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
                 self.send_data(200, {'status': 'ok', 'mode': 'local-projects', 'role': role, 'can_run': access.permits(role, 'run'), 'ai_configured': configuration()['configured'], 'github_cli_available': bool(shutil.which('gh'))})
             elif path in {'/api/ai/providers','/api/ai/health'}:
                 try:
-                    self.send_data(200,provider_catalog() if path.endswith('providers') else configuration())
+                    if path.endswith('providers'):
+                        self.send_data(200,provider_catalog())
+                    else:
+                        params=parse_qs(parsed.query)
+                        profile=None
+                        if 'project' in params:
+                            item=store.registry.get(params['project'][0])
+                            profile=item.get('ai_profile')
+                            if not profile and 'workspace' in params:
+                                workspace=store.registry.workspace(params['workspace'][0])
+                                if params['project'][0] not in workspace['projects']:
+                                    raise ValueError('Unknown membership.')
+                                profile=workspace.get('ai_profile')
+                        self.send_data(200,configuration(profile))
                 except ValueError:
                     self.error(503,'Invalid AI configuration.')
             elif path == '/api/workspaces':

@@ -86,3 +86,21 @@ def test_provider_driver_and_response_with_controlled_transport(monkeypatch):
             return Response()
     monkeypatch.setattr(ai,"build_opener",lambda *a:Opener())
     assert ai.json_proposal('{"context":"test-only-secret"}',"https://api.anthropic.com/v1","claude-example","test-only-secret","anthropic")=={"ok":True}
+
+
+def test_profiles_are_persisted_and_default_gates_preserved(tmp_path):
+    from veriops.policy_engine import DEFAULT_PACKS,policy_scope
+    from veriops.ai_providers import profile_scope,configuration
+    root=fixture(tmp_path/"target",{"src/api.py":"def log(aadhaar):\n    print(aadhaar)\n"})
+    registry=ProjectRegistry(tmp_path/"projects.json");registry.add("api",root)
+    result=registry.save_profile("api",{"policy_packs":["dpdp_india"],"ai_profile":{"driver":"anthropic","model":"claude-example"}})
+    assert set(DEFAULT_PACKS)<=set(result["policy_packs"])
+    assert "dpdp_india" in registry.inventory("api")["policy_packs"]
+    assert any(v["rule_id"]=="DPDP_LOG" for v in registry.inventory("api")["policy_violations"])
+    with policy_scope(result["policy_packs"]):
+        assert "DPDP_LOG" in {r["id"] for r in load_packs()}
+    with profile_scope(result["ai_profile"]):
+        assert configuration()["driver"]=="anthropic"
+    assert registry.get("api")["ai_profile"]["model"]=="claude-example"
+    with pytest.raises(ValueError):
+        registry.save_profile("api",{"policy_packs":[],"ai_profile":{"driver":"auto","model":"model","api_key":"never-persist"}})
