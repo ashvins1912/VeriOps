@@ -21,6 +21,8 @@ from .projects import git,revision
 from .tracked import tracked
 from .security import redact_secrets
 from .candidate_ranker import rank_candidates
+from .verification_scheduler import run_candidates
+from .mutation_checks import check_mutations
 
 def candidates(items):
     results=[]
@@ -112,43 +114,45 @@ def auto_heal(root,confirm_trusted_code=False,packs=None):
     image=os.environ.get("VERIOPS_HEAL_SANDBOX_IMAGE","")
     if not re.fullmatch(r"sha256:[0-9a-f]{64}",image):
         return {"status":"blocked","revision":ref,"reason":"Configure a locally reviewed Docker image ID (sha256 digest); no host execution fallback."}
-    evidence=[];verified=[];records=[]
     rules=load_packs(gate_packs(packs))
-    for option in options:
+    def verify_option(option):
         record={"revision":ref,"defect_id":option["defect_id"],"candidate_id":option["candidate_id"],"patch_sha256":hashlib.sha256(option["diff"].encode()).hexdigest(),"gates":{}}
-        records.append(record)
+        def rejected(status):
+            return {"record":record,"evidence":{"file":option["file"],"candidate_id":option["candidate_id"],"status":status}}
         try:
             with worktree(root,ref) as (checkout,temp):
                 source=(checkout/option["file"]).read_bytes()
-                if hashlib.sha256(source).hexdigest()!=option["before_sha"]:
-                    evidence.append({"file":option["file"],"status":"source_mismatch"});continue
-                if sandbox_test(image,source.decode("utf-8"),option)!=17:
-                    evidence.append({"file":option["file"],"status":"red_not_reproduced"});continue
+                if hashlib.sha256(source).hexdigest()!=option["before_sha"]:return rejected("source_mismatch")
+                if sandbox_test(image,source.decode("utf-8"),option)!=17:return rejected("red_not_reproduced")
                 record["gates"]["exact_red"]=True
                 static=prepare(checkout,temp,option["diff"],rules,5,250)
-                if not static["allowed"]:
-                    evidence.append({"file":option["file"],"status":"policy_blocked"});continue
+                if not static["allowed"]:return rejected("policy_blocked")
                 record["gates"]["policy"]=True
                 record["gates"]["coverage"]=static.get("coverage_complete") is True
                 record["lines_changed"]=static["blast_radius"]["lines_changed"]
                 record["duplicate_leads"]=len(static["new_duplicate_function_leads"])
                 changed=(checkout/option["file"]).read_bytes()
-                if hashlib.sha256(changed).hexdigest()!=option["after_sha"]:
-                    evidence.append({"file":option["file"],"status":"candidate_mismatch"});continue
-                if sandbox_test(image,changed.decode("utf-8"),option)!=0:
-                    evidence.append({"file":option["file"],"status":"green_failed"});continue
+                if hashlib.sha256(changed).hexdigest()!=option["after_sha"]:return rejected("candidate_mismatch")
+                if sandbox_test(image,changed.decode("utf-8"),option)!=0:return rejected("green_failed")
                 record["gates"].update(green=True,characterization=True)
                 diff=option["diff"]
-                if redact_secrets(diff)!=diff:
-                    evidence.append({"file":option["file"],"status":"sensitive_patch_blocked"});continue
+                if redact_secrets(diff)!=diff:return rejected("sensitive_patch_blocked")
                 digest=hashlib.sha256(diff.encode()).hexdigest()
                 record["gates"]["integrity"]=True
-                evidence.append({"file":option["file"],"candidate_id":option["candidate_id"],"status":"verified_scoped","red_exit":17,"green_exit":0,"patch_sha256":digest})
-                verified.append((option["file"],diff,digest))
+                mutations=check_mutations(changed.decode("utf-8"),option,source.decode("utf-8"),lambda code:sandbox_test(image,code,option))
+                record["mutation"]=mutations
+                if not mutations["complete"] or mutations["score"]!=1:
+                    record["gates"]["characterization"]=False
+                    return rejected("negative_control_failed")
+                return {"record":record,"evidence":{"file":option["file"],"candidate_id":option["candidate_id"],"status":"verified_scoped","red_exit":17,"green_exit":0,"patch_sha256":digest,"mutation":mutations},"verified":(option["file"],diff,digest)}
         except (OSError,ValueError,subprocess.SubprocessError):
-            evidence.append({"file":option["file"],"status":"sandbox_or_gate_unavailable"})
+            return rejected("sandbox_or_gate_unavailable")
+    outcomes,execution=run_candidates(options,verify_option)
+    records=[x["record"] for x in outcomes]
+    evidence=[{**x["evidence"],"elapsed_ms":x["elapsed_ms"]} for x in outcomes]
+    verified=[x["verified"] for x in outcomes if "verified" in x]
     ranking=rank_candidates(records)
-    if not ranking["winner"]:return {"status":"blocked","revision":ref,"candidates":evidence,"ranking":ranking,"reason":"No candidate passed the isolated scoped checks."}
+    if not ranking["winner"]:return {"status":"blocked","revision":ref,"candidates":evidence,"execution":execution,"ranking":ranking,"reason":"No candidate passed the isolated scoped checks."}
     file,diff,digest=next(v for v in verified if v[2]==ranking["winner"]["patch_sha256"])
     from .provenance import manifest
-    return {"status":"verified_scoped","revision":ref,"file":file,"provenance":manifest(root,ref,packs,diff.encode()),"patch":diff,"patch_sha256":digest,"candidates":evidence,"ranking":ranking,"coverage":"Fixed characterization and reproduction for one simple Python function; not a full application regression or semantic approval. Review manually before applying."}
+    return {"status":"verified_scoped","revision":ref,"file":file,"provenance":manifest(root,ref,packs,diff.encode()),"patch":diff,"patch_sha256":digest,"candidates":evidence,"execution":execution,"ranking":ranking,"coverage":"Fixed characterization and reproduction for one simple Python function; not a full application regression or semantic approval. Review manually before applying."}

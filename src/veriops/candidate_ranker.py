@@ -16,6 +16,11 @@ def rank_candidates(records):
         if type(row.get("lines_changed")) is not int or row["lines_changed"]<=0:reasons.append("diff_size")
         if type(row.get("duplicate_leads")) is not int or row["duplicate_leads"]<0:reasons.append("duplicate_evidence")
         public={k:row[k] for k in ("revision","defect_id","candidate_id","patch_sha256","lines_changed","duplicate_leads") if k in row}
+        mutation=row.get("mutation")
+        if mutation is not None:
+            if not isinstance(mutation,dict) or mutation.get("complete") is not True or mutation.get("score")!=1:
+                reasons.append("negative_controls")
+            else:public["negative_controls"]={"killed":mutation.get("killed"),"total":mutation.get("total")}
         if reasons:
             rejected.append({**public,"reasons":reasons});continue
         if digest in seen:
