@@ -26,3 +26,37 @@ def test_actual_typescript_parser(tmp_path):
     assert result["status"]=="partial" and result["files"]==2
     assert {s["name"] for s in result["symbols"]}=={"A","value"}
     assert result["parse_errors"]==["src/b.ts"]
+
+
+@pytest.mark.skipif(os.getenv("VERIOPS_JAVA_PARSER")!="1" or not os.getenv("VERIOPS_TYPESCRIPT_MODULE"),reason="Trusted compiler adapters required")
+def test_compiler_imports_and_persistent_file_reuse(tmp_path,monkeypatch):
+    from veriops import compiler_index as module
+    from veriops.semantic_cache import SemanticCache
+    from veriops.semantic_index import affected
+    from test_universal import git
+    root=fixture(tmp_path/"repo",{
+        "src/p/A.java":"package p; public class A {}",
+        "src/q/B.java":"package q; import p.A; class B { A a; }",
+        "src/a.ts":"export function value(){return 1}",
+        "src/b.ts":"import {value} from './a'; export function b(){return value()}"
+    })
+    before=git(root,"rev-parse","HEAD")
+    monkeypatch.setenv("VERIOPS_COMPILER_TOOLCHAIN_ID","a"*64)
+    calls=[];original=module._run
+    def counted(language,items,command):
+        calls.extend(path for path,_ in items)
+        return original(language,items,command)
+    monkeypatch.setattr(module,"_run",counted)
+    directory=tmp_path/"cache"
+    first=SemanticCache(directory).index(root)
+    assert {"from":"src/q/B.java","to":"src/p/A.java"} in first["imports"]
+    assert {"from":"src/b.ts","to":"src/a.ts"} in first["imports"]
+    assert len(calls)==4
+    calls.clear()
+    assert SemanticCache(directory).index(root)==first and not calls
+    (root/"src/a.ts").write_text("export function value(){return 2}")
+    git(root,"add",".");git(root,"-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","change")
+    calls.clear()
+    result=affected(root,before,indexer=SemanticCache(directory).index)
+    assert "src/b.ts" in result["affected"] and result["full_regression_required"]
+    assert calls==["src/a.ts"]

@@ -19,3 +19,16 @@ and returns existing idempotent requests even when full. These are lease
 and queue limits, not distributed CPU/memory quotas; expired workers may
 still be running and distributed candidate execution remains out of scope.
 No production configuration, migrations or external workloads are run.
+
+P1 compiler import indexing: actual javac and TypeScript syntax adapters now
+emit unambiguous explicit Java type imports and relative TS/JS imports.
+Impact analysis unions their old/new graphs. Unsupported wildcard, static,
+dynamic, package aliases and ambiguous resolutions are not certified; full
+regression remains mandatory. With --index-cache and an operator-pinned
+VERIOPS_COMPILER_TOOLCHAIN_ID (64 lowercase hex characters), unchanged
+per-file syntax records are reused from a bounded private SQLite cache
+(512 rows, 64 KiB each). Source hash, file suffix, repository scope,
+parser and executable content plus the supplied toolchain identity key
+each entry. No raw source is cached. This is syntax reuse, not a complete
+incremental type checker; toolchain dependency changes must rotate the
+operator identity. Only successful parse records are persisted.

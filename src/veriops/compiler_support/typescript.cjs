@@ -10,6 +10,13 @@ for(const file of process.argv.slice(3)){
     console.log(id+"\terror\t-\t0");
   } else {
     const visit=node=>{
+      if ((ts.isImportDeclaration(node)||ts.isExportDeclaration(node)) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
+        const spec=node.moduleSpecifier.text;
+        if (/^\.{1,2}\/[A-Za-z0-9_.$/-]{1,398}$/.test(spec)) {
+          if(++count>10000)throw Error("symbol budget");
+          console.log([id,"import",spec,0].join("\t"));
+        }
+      }
       let kind=null;
       if(ts.isClassDeclaration(node))kind="class";
       else if(ts.isInterfaceDeclaration(node))kind="interface";

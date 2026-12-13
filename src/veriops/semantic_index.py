@@ -16,14 +16,14 @@ def module_name(path):
     if parts and parts[-1]=="__init__":parts.pop()
     return ".".join(parts)
 
-def index(root,ref=None):
+def index(root,ref=None,compiler_cache=None):
     ref=ref or revision(root)
     if re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}",ref):
         with analysis_scope(root,ref):
-            return _index(root,ref)
-    return _index(root,ref)
+            return _index(root,ref,compiler_cache)
+    return _index(root,ref,compiler_cache)
 
-def _index(root,ref):
+def _index(root,ref,compiler_cache=None):
     ref,items,skipped=tracked(root,ref,lambda p:p.endswith((".py",".java",".js",".jsx",".ts",".tsx")))
     modules=defaultdict(list);trees={};symbols=[];edges=set();calls=[];errors=[];hints=[];unresolved=0
     for path,source in items:
@@ -93,8 +93,9 @@ def _index(root,ref):
                     else:unresolved+=1
                 else:unresolved+=1
     from .compiler_index import compiler_index
-    compiled=compiler_index(items)
-    return redact_data({"revision":ref,"version":VERSION,"compiler_index":compiled,"files":sorted(trees),"symbols":symbols[:10000],"lexical_symbols":hints,"imports":[{"from":a,"to":b} for a,b in sorted(edges)],"calls":calls,"unresolved_calls":unresolved,"parse_errors":errors,"skipped":skipped,"coverage":"Python direct top-level function and import candidates only; dynamic dispatch, runtime binding, Java/TS semantic parsing and full CFG/dataflow are not resolved."})
+    compiled=compiler_index(items,compiler_cache,str(root))
+    edges.update((edge["from"],edge["to"]) for edge in compiled["dependencies"])
+    return redact_data({"revision":ref,"version":VERSION,"compiler_index":compiled,"files":sorted(trees),"symbols":symbols[:10000],"lexical_symbols":hints,"imports":[{"from":a,"to":b} for a,b in sorted(edges)],"calls":calls,"unresolved_calls":unresolved,"parse_errors":errors,"skipped":skipped,"coverage":"Python direct top-level functions and imports plus optional explicit compiler-derived Java/TS imports; dynamic dispatch, runtime binding and full CFG/dataflow are not resolved."})
 
 def affected(root,base,ref=None,indexer=None):
     if not isinstance(base,str) or not re.fullmatch(r"[a-f0-9]{40}",base):raise ValueError("Full base commit SHA required.")
@@ -108,4 +109,4 @@ def affected(root,base,ref=None,indexer=None):
         for dependent in sorted(reverse[queue.popleft()]-closure):
             closure.add(dependent);queue.append(dependent)
     tests=[p for p in sorted(closure) if re.search(r"(^|/)(?:tests?|e2e)/|(^|/)test_|\.spec\.|\.test\.",p)]
-    return redact_data({"revision":current["revision"],"base":base,"changed":sorted(changed),"affected":sorted(closure),"suggested_tests":tests,"full_regression_required":True,"coverage":"Union of old and new resolved Python import graphs; unresolved dependencies and other languages require full verification."})
+    return redact_data({"revision":current["revision"],"base":base,"changed":sorted(changed),"affected":sorted(closure),"suggested_tests":tests,"full_regression_required":True,"coverage":"Union of old and new conservative Python and optional compiler-derived import graphs; unresolved dependencies require full verification."})
