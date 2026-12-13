@@ -38,6 +38,11 @@ export default function App(){
   const [detail,setDetail] = useState(null);
   const [error,setError] = useState('');
   const [online,setOnline] = useState(false);
+  const [canRun,setCanRun] = useState(false);
+  const [role,setRole] = useState('');
+  const [token,setToken] = useState('');
+  const [authVersion,setAuthVersion] = useState(0);
+  function saveToken(e){e.preventDefault(); if(token)sessionStorage.setItem('veriops-token',token);else sessionStorage.removeItem('veriops-token');setToken('');setOnline(false);setCanRun(false);setMap(null);setRuns([]);setSelected(null);setDetail(null);setAuthVersion(v=>v+1);}
   const [starting,setStarting] = useState(false);
   const [query,setQuery] = useState('');
   const [phase,setPhase] = useState('before');
@@ -55,12 +60,12 @@ export default function App(){
         const [history,inventory]=await Promise.all([api('/runs'+suffix),api('/system-map'+suffix)]);
         const id = selected || history[0]?.id;
         const run = id ? await api('/runs/'+id) : null;
-        if(!stopped){setOnline(health.status==='ok');setRuns(history);setMap(inventory);setDetail(run);setError('');}
-      } catch(e){if(!stopped){setOnline(false);setError(e.message);}}
+        if(!stopped){setOnline(health.status==='ok');setRole(health.role||'');setCanRun(health.can_run===true);setRuns(history);setMap(inventory);setDetail(run);setError('');}
+      } catch(e){if(!stopped){setOnline(false);setCanRun(false);setRole('');setError(e.message);}}
       finally{if(!stopped)timer=setTimeout(tick,1800);}
     }
     tick();return ()=>{stopped=true;clearTimeout(timer);};
-  },[selected,projectId]);
+  },[selected,projectId,authVersion]);
   async function start(mode='heal'){
     setStarting(true);setError('');
     try{
@@ -79,7 +84,8 @@ export default function App(){
       <div className="side-bottom"><span className="local-dot"/> Local-only mode<p>No deployment or automatic source changes.</p></div>
     </aside>
     <main>
-      <header className="top"><div><div className="eyebrow">WORKSPACE / VERIOPS</div><h1>{tabs.find(x=>x[0]===tab)[1]}</h1></div><div className="actions"><Status value={online?'online':'offline'}/><button onClick={()=>start('scan')} disabled={!online||running||!project}>Scan repository</button><button className="primary" onClick={()=>start('heal')} disabled={!online||running||!project?.can_heal}>{running?'Audit running…':projectId==='demo'?'Run demo audit':'Verify remediation'}</button></div></header>
+      <header className="top"><div><div className="eyebrow">WORKSPACE / VERIOPS</div><h1>{tabs.find(x=>x[0]===tab)[1]}</h1></div><div className="actions"><Status value={online?'online':'offline'}/><button onClick={()=>start('scan')} disabled={!online||!canRun||running||!project}>Scan repository</button><button className="primary" onClick={()=>start('heal')} disabled={!online||!canRun||running||!project?.can_heal}>{running?'Audit running…':projectId==='demo'?'Run demo audit':'Verify remediation'}</button></div></header>
+      <details className="panel"><summary>Local access {role && '· '+role}</summary><form className="actions" onSubmit={saveToken}><label htmlFor="access-token">Access token</label><input id="access-token" type="password" autoComplete="off" value={token} onChange={e=>setToken(e.target.value)} placeholder="Configured operator or viewer token"/><button type="submit">Apply token / clear if blank</button></form><p className="muted">Only required if local role authentication is configured. Token stays in this browser tab.</p></details>
       {projectId==='demo' && <div className="panel"><strong>Connect your codebase</strong><p className="muted">From the VeriOps directory, register a real local Git checkout. Refresh the repository selector automatically.</p><code>python -m veriops.projects add my-project /path/to/repo</code></div>}
       {error && <div className="alert" role="alert">{error}</div>}
       <div className="subline">Discover. Reproduce. Remediate. Verify. <span>Only verified patches are exportable.</span></div>
