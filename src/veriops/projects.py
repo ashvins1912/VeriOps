@@ -1,6 +1,5 @@
 """Local registry and bounded, committed-source discovery."""
 import argparse
-import copy
 import hashlib
 import json
 import os
@@ -161,7 +160,9 @@ class ProjectRegistry:
         record=self._records().get(project_id)
         if not record:
             raise ValueError("Unknown project.")
-        trusted=record.get("trusted",bool(record["recipe"]))
+        return self._resolve_record(record)
+    def _resolve_record(self,record):
+        trusted=record.get("trusted",bool(record.get("recipe")))
         if record.get("connected_via")=="web" and trusted:
             try:
                 trusted=record.get("trusted_head_sha")==revision(Path(record["root"]))
@@ -169,13 +170,15 @@ class ProjectRegistry:
                 trusted=False
         return {**record,"root":Path(record["root"]),"recipe":Path(record["recipe"]) if record["recipe"] else None,"trusted":trusted}
     def public(self,project_id):
-        item=self.get(project_id)
+        return self._public_record(project_id,self.get(project_id))
+    def _public_record(self,project_id,item):
         metadata={k:item[k] for k in ("provider","remote_url","default_branch","clone_mode","last_synced_at","ref_type","checked_out_ref","head_sha","pinned_immutable_ref","trusted_at","trusted_head_sha","starter_recipe","policy_packs","ai_profile") if k in item}
         return {"id":project_id,"name":project_id,
                 "can_heal":item["recipe"] is not None and item["trusted"],"can_execute":item["trusted"],"kind":"repository","connected_via":item.get("connected_via","cli"),"trust_execution":item["trusted"],**metadata}
     def list(self):
         with self.lock:
-            return [self.public(p) for p in sorted(self._records())]
+            records=self._records()
+        return [self._public_record(p,self._resolve_record(records[p])) for p in sorted(records)]
     def authorize_execution(self,project_id,confirm_trusted_code=False,operator_note=""):
         from .git_connector import GitConnector,git_call,validate_managed_config
         if confirm_trusted_code is not True or not isinstance(operator_note,str) or not 1<=len(operator_note.strip())<=1000 or redact_secrets(operator_note)!=operator_note:
@@ -266,11 +269,19 @@ class ProjectRegistry:
         key=(project_id,str(item["root"]),ref,tuple(packs),policy_digest,"inventory-v2")
         with self.lock:
             cached=key in self.cache
-            if not cached:
+            if cached:
+                payload=self.cache.pop(key)
+                self.cache[key]=payload
+                result=json.loads(payload)
+            else:
                 result=inventory(item["root"],ref,policy_rules=rules,policy_cache=self.policy_cache,cache_scope=(project_id,str(item["root"])))
+                payload=json.dumps(result,separators=(",",":"),ensure_ascii=True).encode()
                 self.cache={k:v for k,v in self.cache.items() if k[0]!=project_id}
-                self.cache[key]=result
-            result=copy.deepcopy(self.cache[key])
+                budget=16*1024*1024
+                if len(payload)<=budget:
+                    while self.cache and (len(self.cache)>=8 or sum(map(len,self.cache.values()))+len(payload)>budget):
+                        self.cache.pop(next(iter(self.cache)))
+                    self.cache[key]=payload
             result["analysis_work"]["snapshot_cache_hit"]=cached
             if cached:
                 result["analysis_work"]["policy_files_evaluated"]=0

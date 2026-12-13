@@ -188,6 +188,9 @@ class StateStore:
                 self._save_run(conn,namespace,record)
         except sqlite3.IntegrityError:
             raise RuntimeError("An audit is already running.") from None
+    def has_running(self,namespace):
+        with closing(self.connect()) as conn:
+            return conn.execute("SELECT 1 FROM runs WHERE namespace=? AND status=\x27running\x27 LIMIT 1",(namespace,)).fetchone() is not None
     def runs(self,namespace,project_id=None):
         with closing(self.connect()) as conn:
             query="SELECT payload,digest FROM runs WHERE namespace=?"

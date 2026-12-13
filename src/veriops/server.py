@@ -10,6 +10,9 @@ import mimetypes
 from pathlib import Path
 import re
 import threading
+import logging
+import sqlite3
+import subprocess
 from urllib.parse import urlsplit, parse_qs
 from .projects import ProjectRegistry,revision
 from .access import AccessPolicy
@@ -40,8 +43,13 @@ def now():
 
 def read_json(path, default=None):
     try:
-        return json.loads(path.read_text(encoding='utf-8'))
-    except (OSError, ValueError):
+        with path.open('rb') as stream:
+            raw=stream.read(32*1024*1024+1)
+        if len(raw)>32*1024*1024:
+            return default
+        value=json.loads(raw)
+        return value if isinstance(value,dict) else default
+    except (OSError, ValueError, RecursionError):
         return default
 
 
@@ -75,7 +83,7 @@ class AuditStore:
         return self.state.runs(self.namespace,project_id)
 
     def is_busy(self):
-        return self.active is not None or any(r["status"]=="running" for r in self.list())
+        return self.active is not None or self.state.has_running(self.namespace)
 
     def repository_status(self):
         # Read transactional metadata directly: do not wait for the registry's
@@ -114,19 +122,23 @@ class AuditStore:
                     result[key] = read_json(folder / name)
             patch = folder / 'verified.patch'
             result['patch'] = None
-            if result['status'] == 'verified' and patch.is_file():
-                data = patch.read_bytes()
-                digest = result.get('patch_sha256')
-                if digest and hashlib.sha256(data).hexdigest() == digest:
+            if result['status'] == 'verified':
+                try:
+                    with patch.open('rb') as stream:
+                        data=stream.read(2*1024*1024+1)
+                    digest=result.get('patch_sha256')
+                    if len(data)>2*1024*1024 or not digest or hashlib.sha256(data).hexdigest()!=digest:
+                        raise ValueError('Patch evidence mismatch.')
                     decoded=data.decode('utf-8')
-                    if redact_secrets(decoded)==decoded:
-                        result['patch']=decoded
-                    else:
-                        result['status']='blocked'
-                        result['error']='Sensitive material in patch; export refused.'
-                elif digest:
-                    result['status'] = 'blocked'
-                    result['error'] = 'Verified patch integrity check failed.'
+                    if redact_secrets(decoded)!=decoded:
+                        raise ValueError('Sensitive patch evidence.')
+                    result['patch']=decoded
+                except (OSError,ValueError):
+                    result['status']='blocked'
+                    result['error']='Verified patch evidence missing, invalid or sensitive; export refused.'
+            if result['status']=='scanned' and not isinstance(result.get('after'),dict):
+                result['status']='blocked'
+                result['error']='Scan evidence missing or invalid; rerun discovery.'
             if result.get('mode','').startswith('propose_') and result['status'] != 'running':
                 result['proposal'] = read_json(folder / 'proposal/proposal.json')
                 result['candidate_recipe'] = read_json(folder / 'proposal/recipe.json')
@@ -314,6 +326,7 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
         def send_data(self, status, body, kind='application/json; charset=utf-8'):
             if isinstance(body, dict) or isinstance(body, list):
                 body = json.dumps(redact_data(body)).encode()
+            self._response_started=True
             self.send_response(status)
             self.send_header('Content-Type', kind)
             self.send_header('Content-Length', str(len(body)))
@@ -351,7 +364,26 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
                 return None
             return role
 
+        def dispatch(self,handler):
+            self._response_started=False
+            try:
+                handler()
+            except (BrokenPipeError,ConnectionResetError):
+                self.close_connection=True
+            except Exception as exc:
+                # Never log payloads, repository paths, credentials or exception text.
+                logging.getLogger(__name__).warning('Local API operation failed (%s)',type(exc).__name__)
+                self.close_connection=True
+                if not self._response_started:
+                    try:
+                        self.error(503,'Operation unavailable. Check local repository and state, then retry.')
+                    except OSError:
+                        pass
+
         def do_GET(self):
+            self.dispatch(self.get_request)
+
+        def get_request(self):
             if not self.allowed():
                 return
             parsed = urlsplit(self.path)
@@ -361,7 +393,11 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
             if path.startswith('/api/') and role is None:
                 return
             if path == '/api/health':
-                self.send_data(200, {'status': 'ok', 'mode': 'local-projects', 'role': role, 'can_run': access.permits(role, 'run'), 'ai_configured': configuration()['configured'], 'github_cli_available': bool(shutil.which('gh'))})
+                try:
+                    ai_ready=configuration()['configured']
+                except (ValueError,TypeError):
+                    ai_ready=False
+                self.send_data(200, {'status': 'ok', 'mode': 'local-projects', 'role': role, 'can_run': access.permits(role, 'run'), 'ai_configured': ai_ready, 'github_cli_available': bool(shutil.which('gh'))})
             elif path in {'/api/ai/providers','/api/ai/health'}:
                 try:
                     if path.endswith('providers'):
@@ -510,6 +546,9 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
                 self.close_connection=True
 
         def do_DELETE(self):
+            self.dispatch(self.delete_request)
+
+        def delete_request(self):
             if not self.allowed() or self.authorized('run') is None:
                 return
             match=re.fullmatch(r'/api/projects/([A-Za-z0-9][A-Za-z0-9._-]{0,62})',self.path)
@@ -539,13 +578,18 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
                 self.send_data(201 if kind=='workspace' else 200,result)
             except RuntimeError:
                 self.error(409,'An audit or repository operation is already active.')
-            except Exception:
-                self.error(400,'Audit unavailable. Check selection, authorized target, configured tools and input limits.')
+            except (ValueError,TypeError,KeyError):
+                self.error(400,'Invalid audit parameters or unavailable selection. Check authorization and input limits.')
+            except (OSError,subprocess.SubprocessError,sqlite3.Error):
+                self.error(503,'Audit dependency or state unavailable. Check local prerequisites.')
             finally:
                 if reserved:
                     store.state.end_operation(store.namespace,owner)
 
         def do_POST(self):
+            self.dispatch(self.post_request)
+
+        def post_request(self):
             if not self.allowed():
                 return
             if self.authorized('run') is None:
@@ -581,7 +625,16 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
                         if store.is_busy():
                             return self.error(409,'An audit is already running.')
                         project=store.registry.get(body['project_id'])
-                        self.send_data(200,audit_diff(project['root'],body['diff'],rules=load_packs(gate_packs(project.get('policy_packs')))))
+                        owner=uuid4().hex
+                        try:
+                            store.state.begin_operation(store.namespace,owner)
+                        except RuntimeError:
+                            return self.error(409,'An audit or repository operation is already active.')
+                        try:
+                            result=audit_diff(project['root'],body['diff'],rules=load_packs(gate_packs(project.get('policy_packs'))))
+                        finally:
+                            store.state.end_operation(store.namespace,owner)
+                    self.send_data(200,result)
                     return
                 if self.path == '/api/proposals':
                     try:
