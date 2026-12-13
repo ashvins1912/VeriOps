@@ -164,3 +164,67 @@ python -m veriops.projects add my-project ../my-project --recipe /absolute/path/
 Choose **Verify remediation**. VeriOps uses the actual registered repository and its historical baseline, checks exact RED failures, applies only source changes in a detached worktree, then runs the complete pytest suite. A verified patch is exported only after GREEN succeeds. The live checkout is unchanged. Install target dependencies in the VeriOps environment first; only execute trusted projects and recipes, preferably in a disposable environment without secrets. Git worktrees are not a security sandbox. Java/Node discovery is read-only; their native test adapters and automatic AI test/patch authoring are not implemented.
 
 Registry and audit histories live locally in ignored `.veriops/` files. The UI cannot register arbitrary paths or commands; registration is an explicit local CLI operation. API extensions: GET /api/projects; GET /api/system-map?project=ID; GET /api/runs?project=ID; POST /api/runs with {"project_id":"ID","mode":"scan"} or mode heal. No credentials are sent to the UI.
+
+## Advanced verification and AI-assisted remediation
+
+The local console supports registered Git repositories. Native verification recipes may set
+`"adapter": "pytest"` (default), `"node"`, `"maven"` or `"gradle"`.
+Node uses Node 22's built-in test runner with JUnit reporting, Maven runs clean verify with
+Surefire/Failsafe reports, and Gradle runs clean test with JUnit XML. Install the
+corresponding toolchain; Node dependencies require a checked-in package-lock.json.
+Native adapters run the complete suite at RED and GREEN. The exact expected failing
+test IDs must match the RED report. Build errors, skips and missing reports block healing.
+Java fixes are confined to src/main Java/Kotlin files. Native test support does not
+automatically cover Jest, Vitest, arbitrary Gradle tasks or every build layout.
+
+### AI proposals (opt-in, review required)
+
+Set VERIOPS_AI_BASE_URL (OpenAI-compatible API base including /v1), VERIOPS_AI_MODEL,
+and optionally VERIOPS_AI_API_KEY using your local environment. Only explicitly
+selected committed source files are sent. Inspect them for secrets first.
+
+```bash
+python -m veriops.proposals test --root ../my-project --file src/service.py \
+  --finding "Cross-tenant access" --output /tmp/veriops-test --send-source
+```
+
+Review proposal.json, add the proposed test to the target repository, and commit
+the RED reproduction before requesting a patch. For example:
+
+```bash
+python -m veriops.proposals patch --root ../my-project --file src/service.py \
+  --finding "Cross-tenant access" --expected-failure 'tests.veriops_audit.test_security::test_cross_tenant_access' \
+  --output /tmp/veriops-fix --send-source --trust-execution
+veriops heal --root ../my-project --recipe /tmp/veriops-fix/recipe.json --output /tmp/veriops-verified
+```
+
+Patch proposal generation is blocked unless the expected tests actually fail.
+Review every proposal. An AI proposal is never automatically executed or published.
+
+### GitHub remediation pull requests
+
+Authenticate using the official GitHub CLI (`gh auth login --hostname github.com`).
+The target origin and remote base must match the reviewed RED commit. A dry run
+re-verifies the recipe without pushing. Add `--publish` to explicitly authorize
+a new branch and pull request; no automatic merge occurs.
+
+```bash
+python -m veriops.github_publish --root ../my-project --recipe /tmp/veriops-fix/recipe.json \
+  --output /tmp/veriops-publish --repo YOUR-ORG/YOUR-REPO --base main --trust-execution
+```
+
+Use a fresh output directory for each run. Git credentials remain in the local
+Git/gh credential store. No GitHub OAuth web callback is implemented in the dashboard.
+
+### Optional local access control
+
+Set distinct VERIOPS_VIEWER_TOKEN and VERIOPS_OPERATOR_TOKEN environment variables
+(at least 32 random ASCII characters) before starting the server. Enter the token
+in the dashboard's Local access section. Viewer access is read-only; operator
+access allows audit execution. This is a local role gate, not multi-user production
+identity management, and the server remains loopback-only.
+
+Trusted project tests execute local code. A Git worktree is not a security sandbox;
+use an isolated disposable environment without sensitive credentials. AI requests
+and actual GitHub PR creation require your configured provider and authorized
+GitHub account; CI cannot prove access to those external accounts.

@@ -9,6 +9,7 @@ import re
 import threading
 from urllib.parse import urlsplit, parse_qs
 from .projects import ProjectRegistry
+from .access import AccessPolicy
 from uuid import uuid4
 
 from .discovery import scan
@@ -91,7 +92,7 @@ class AuditStore:
                 return
             result = self.runner(project['root'], project['recipe'], folder)
             final = {**record, 'status': 'verified' if result.get('status') == 'verified' else 'blocked'}
-            for key in ('red', 'green', 'changed_files', 'diff_stat', 'baseline_ref'):
+            for key in ('red', 'green', 'changed_files', 'diff_stat', 'baseline_ref', 'adapter', 'patch_sha256'):
                 if key in result:
                     final[key] = result[key]
         except Exception:
@@ -102,7 +103,8 @@ class AuditStore:
                 self.active = None
 
 
-def make_server(store, port=8000, dist=None):
+def make_server(store, port=8000, dist=None, access=None):
+    access = access if access is not None else AccessPolicy.from_env()
     dist = Path(dist).resolve() if dist else None
 
     class Handler(BaseHTTPRequestHandler):
@@ -136,14 +138,27 @@ def make_server(store, port=8000, dist=None):
                 return False
             return True
 
+        def authorized(self, action):
+            role = access.role(self.headers.get('Authorization'))
+            if role is None:
+                self.error(401, 'Enter an authorized local access token.')
+                return None
+            if not access.permits(role, action):
+                self.error(403, 'This role cannot execute audits.')
+                return None
+            return role
+
         def do_GET(self):
             if not self.allowed():
                 return
             parsed = urlsplit(self.path)
             path = parsed.path
             project_id = parse_qs(parsed.query).get('project', ['demo'])[0]
+            role = self.authorized('read') if path.startswith('/api/') else None
+            if path.startswith('/api/') and role is None:
+                return
             if path == '/api/health':
-                self.send_data(200, {'status': 'ok', 'mode': 'local-projects'})
+                self.send_data(200, {'status': 'ok', 'mode': 'local-projects', 'role': role, 'can_run': access.permits(role, 'run')})
             elif path == '/api/projects':
                 self.send_data(200, store.registry.list())
             elif path == '/api/system-map':
@@ -176,6 +191,8 @@ def make_server(store, port=8000, dist=None):
 
         def do_POST(self):
             if not self.allowed():
+                return
+            if self.authorized('run') is None:
                 return
             if self.path != '/api/runs':
                 return self.error(404, 'Not found.')
