@@ -81,6 +81,8 @@ def test_real_qa_lifecycle(tmp_path):
             conn.execute("UPDATE runs SET lease_until=now()-interval '1 second' WHERE id=%s",(ids[0],))
         second_lease=store.claim()
         assert second_lease["id"]==ids[0] and second_lease["lease"]!=first_lease["lease"]
+        assert not store.renew(first_lease)
+        assert store.renew(second_lease)
         assert not store.finish(first_lease,error="stale worker")
         from veriops.projects import inventory
         assert store.finish(second_lease,result=inventory(root,sha))
@@ -138,3 +140,32 @@ def test_real_qa_lifecycle(tmp_path):
         server.should_exit=True
         thread.join(timeout=10)
         sock.close()
+
+def test_database_rls_without_application_filter(tmp_path):
+    from veriops.enterprise import Store
+    from psycopg import sql
+    store=Store(DSN);store.initialize()
+    tenant_a,tenant_b=str(uuid4()),str(uuid4())
+    store.provision(tenant_a,"operator",secrets.token_urlsafe(40))
+    store.provision(tenant_b,"operator",secrets.token_urlsafe(40))
+    role="tenant_"+uuid4().hex[:12]
+    with store.connect() as conn:
+        conn.execute(sql.SQL("CREATE ROLE {} NOLOGIN").format(sql.Identifier(role)))
+    try:
+        store.initialize_rls(role)
+        with store.connect() as conn:
+            conn.execute("INSERT INTO audit_events(tenant_id,actor,action,subject) VALUES (%s,'qa','test','a'),(%s,'qa','test','b')",(tenant_a,tenant_b))
+            conn.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(role)))
+            conn.execute("SELECT set_config('veriops.tenant_id',%s,true)",(tenant_a,))
+            assert conn.execute("SELECT row_security_active('audit_events') AS active").fetchone()["active"]
+            assert {r["tenant_id"] for r in conn.execute("SELECT tenant_id FROM audit_events").fetchall()}=={tenant_a}
+            conn.execute("SELECT set_config('veriops.tenant_id','',true)")
+            assert conn.execute("SELECT count(*) AS n FROM audit_events").fetchone()["n"]==0
+    finally:
+        with store.connect() as conn:
+            for table in ("projects","runs","audit_events"):
+                for policy in ("veriops_tenant_scope","veriops_tenant_guard"):
+                    conn.execute(sql.SQL("DROP POLICY IF EXISTS {} ON {}").format(sql.Identifier(policy),sql.Identifier(table)))
+                conn.execute(sql.SQL("ALTER TABLE {} DISABLE ROW LEVEL SECURITY").format(sql.Identifier(table)))
+            conn.execute(sql.SQL("DROP OWNED BY {}").format(sql.Identifier(role)))
+            conn.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(role)))

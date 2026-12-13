@@ -9,6 +9,9 @@ import re
 import secrets
 import subprocess
 import time
+import threading
+from contextlib import contextmanager
+from psycopg import sql
 from uuid import uuid4
 
 import psycopg
@@ -23,6 +26,7 @@ from typing import Annotated
 
 from .projects import inventory, revision, git
 from .security import redact_data
+from .telemetry import RequestMetrics
 
 SHA = re.compile(r"[0-9a-f]{40}")
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
@@ -101,14 +105,47 @@ def public_run(row):
     return {k:v for k,v in row.items() if k not in {"tenant_id","request_key","fingerprint","lease","lease_until"}}
 
 class Store:
-    def __init__(self, dsn, repository_root=None):
+    def __init__(self, dsn, repository_root=None, tenant_dsn=None):
         if not dsn:
             raise ValueError("VERIOPS_DATABASE_URL is required.")
         self.dsn=dsn
+        self.tenant_dsn=tenant_dsn
         self.repository_root=Path(repository_root).resolve() if repository_root else None
 
     def connect(self):
         return psycopg.connect(self.dsn,row_factory=dict_row,connect_timeout=5)
+
+    @contextmanager
+    def tenant_connection(self,tenant):
+        if not self.tenant_dsn:
+            with self.connect() as conn:
+                yield conn
+            return
+        with psycopg.connect(self.tenant_dsn,row_factory=dict_row,connect_timeout=5) as conn:
+            conn.execute("SELECT set_config('veriops.tenant_id',%s,true)",(tenant,))
+            for table in ("projects","runs","audit_events"):
+                if not conn.execute("SELECT row_security_active(%s::regclass) AS active",(table,)).fetchone()["active"]:
+                    raise RuntimeError("Tenant role must be subject to row-level security.")
+            yield conn
+
+    def initialize_rls(self,role):
+        """Operator migration; role must already exist and be dedicated to tenant API."""
+        if not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}",role):raise ValueError("Invalid tenant database role.")
+        with self.connect() as conn:
+            info=conn.execute("SELECT rolsuper,rolbypassrls,rolcreaterole FROM pg_roles WHERE rolname=%s",(role,)).fetchone()
+            if not info or any(info.values()):raise ValueError("Dedicated non-privileged role required.")
+            for table in ("projects","runs","audit_events"):
+                owner=conn.execute("SELECT pg_has_role(%s,relowner,'MEMBER') AS owner FROM pg_class WHERE oid=%s::regclass",(role,table)).fetchone()
+                if owner["owner"]:raise ValueError("Tenant role must not own protected tables.")
+                ident=sql.Identifier(table)
+                conn.execute(sql.SQL("ALTER TABLE {} ENABLE ROW LEVEL SECURITY").format(ident))
+                for policy in ("veriops_tenant_scope","veriops_tenant_guard"):
+                    conn.execute(sql.SQL("DROP POLICY IF EXISTS {} ON {}").format(sql.Identifier(policy),ident))
+                    mode=sql.SQL("RESTRICTIVE") if policy.endswith("guard") else sql.SQL("PERMISSIVE")
+                    conn.execute(sql.SQL("CREATE POLICY {} ON {} AS {} TO {} USING (tenant_id = current_setting('veriops.tenant_id',true)) WITH CHECK (tenant_id = current_setting('veriops.tenant_id',true))").format(sql.Identifier(policy),ident,mode,sql.Identifier(role)))
+            conn.execute(sql.SQL("GRANT SELECT ON projects,runs,audit_events TO {}").format(sql.Identifier(role)))
+            conn.execute(sql.SQL("GRANT INSERT ON runs,audit_events TO {}").format(sql.Identifier(role)))
+            conn.execute(sql.SQL("GRANT USAGE ON SEQUENCE audit_events_id_seq TO {}").format(sql.Identifier(role)))
 
     def initialize(self):
         with self.connect() as conn:
@@ -163,7 +200,7 @@ class Store:
         return project
 
     def projects(self,tenant):
-        with self.connect() as conn:
+        with self.tenant_connection(tenant) as conn:
             return conn.execute("SELECT id,name,revision,repo_name FROM projects WHERE tenant_id=%s ORDER BY name,id",(tenant,)).fetchall()
 
     def enqueue(self,tenant,project,ref,key,actor,trigger="manual",pr_number=None):
@@ -171,7 +208,7 @@ class Store:
             raise ValueError("Invalid idempotency key.")
         ref=require_sha(ref)
         fingerprint=digest(json.dumps([project,ref,trigger,pr_number],separators=(",",":")))
-        with self.connect() as conn:
+        with self.tenant_connection(tenant) as conn:
             if not conn.execute("SELECT 1 FROM projects WHERE tenant_id=%s AND id=%s",(tenant,project)).fetchone():
                 raise NotFound("Project not found.")
             inserted=conn.execute(
@@ -197,18 +234,18 @@ class Store:
         return self.enqueue(project["tenant_id"],project["id"],ref,"github:"+delivery,"github","pull_request",pr_number)
 
     def runs(self,tenant):
-        with self.connect() as conn:
+        with self.tenant_connection(tenant) as conn:
             return [public_run(r) for r in conn.execute("SELECT id,tenant_id,project_id,revision,trigger,pr_number,status,error,attempts,created_at,finished_at FROM runs WHERE tenant_id=%s ORDER BY created_at DESC,id LIMIT 200",(tenant,)).fetchall()]
 
     def run(self,tenant,run_id):
-        with self.connect() as conn:
+        with self.tenant_connection(tenant) as conn:
             row=conn.execute("SELECT * FROM runs WHERE tenant_id=%s AND id=%s",(tenant,run_id)).fetchone()
             if row is None:
                 raise NotFound("Run not found.")
             return public_run(row)
 
     def events(self,tenant):
-        with self.connect() as conn:
+        with self.tenant_connection(tenant) as conn:
             return conn.execute("SELECT id,actor,action,subject,created_at FROM audit_events WHERE tenant_id=%s ORDER BY id DESC LIMIT 200",(tenant,)).fetchall()
 
     def claim(self,lease_seconds=1800):
@@ -229,6 +266,22 @@ class Store:
             self.event(conn,job["tenant_id"],"worker","run.claimed",job["id"])
             return {**job,"root":row["root"]}
 
+    def renew(self,job,lease_seconds=1800):
+        if type(lease_seconds) is not int or not 1<=lease_seconds<=3600:raise ValueError("Invalid lease interval.")
+        with self.connect() as conn:
+            row=conn.execute("""UPDATE runs SET lease_until=now()+(%s * interval '1 second')
+                WHERE id=%s AND tenant_id=%s AND status='running' AND lease=%s AND lease_until>now() RETURNING id""",
+                (lease_seconds,job["id"],job["tenant_id"],job["lease"])).fetchone()
+            return bool(row)
+
+    def cancel_queued(self,tenant,run_id,actor):
+        # Use the privileged control plane only for this tenant-filtered mutation.
+        with self.connect() as conn:
+            row=conn.execute("UPDATE runs SET status='blocked',error='Cancelled before execution.',finished_at=now() WHERE tenant_id=%s AND id=%s AND status='queued' RETURNING id",(tenant,run_id)).fetchone()
+            if not row:raise Conflict("Only a queued run can be cancelled.")
+            self.event(conn,tenant,actor,"run.cancelled",run_id)
+            return {"id":run_id,"status":"blocked"}
+
     def finish(self,job,result=None,error=None):
         state="scanned" if result is not None and error is None else "blocked"
         with self.connect() as conn:
@@ -240,19 +293,29 @@ class Store:
             return bool(row)
 
 def work_once(store):
-    job=store.claim()
-    if not job:
-        return False
+    lease_seconds=1800
+    job=store.claim(lease_seconds)
+    if not job:return False
+    stop=threading.Event();lost=threading.Event()
+    def heartbeat():
+        while not stop.wait(lease_seconds/3):
+            try:
+                if not store.renew(job,lease_seconds):
+                    lost.set();return
+            except Exception:
+                lost.set();return
+    thread=threading.Thread(target=heartbeat,daemon=True)
+    thread.start()
     try:
         root=store.checked_root(job["root"])
         ref=require_sha(job["revision"])
-        if git(root,"cat-file","-t",ref).decode().strip()!="commit":
-            raise ValueError("Missing commit.")
+        if git(root,"cat-file","-t",ref).decode().strip()!="commit":raise ValueError("Missing commit.")
         result=inventory(root,ref)
-        store.finish(job,result=result)
+        if not lost.is_set():store.finish(job,result=result)
     except Exception:
-        # No raw Git output, filesystem paths or source in the error message.
-        store.finish(job,error="Source scan unavailable; ensure the registered checkout contains this commit.")
+        if not lost.is_set():store.finish(job,error="Source scan unavailable; ensure the registered checkout contains this commit.")
+    finally:
+        stop.set();thread.join(timeout=6)
     return True
 
 class ScanRequest(BaseModel):
@@ -262,6 +325,7 @@ class ScanRequest(BaseModel):
 
 def create_app(store,webhook_secret=None,dist=None):
     app=FastAPI(title="VeriOps Enterprise Control Plane",version="1.0.0")
+    telemetry=RequestMetrics()
     def principal(authorization: Annotated[str|None,Header()]=None):
         value=store.authenticate(authorization)
         if not value:
@@ -286,11 +350,22 @@ def create_app(store,webhook_secret=None,dist=None):
 
     @app.middleware("http")
     async def no_cache(request,call_next):
-        response=await call_next(request)
+        started=time.monotonic()
+        try:response=await call_next(request)
+        except Exception:
+            telemetry.observe(503,time.monotonic()-started)
+            raise
+        telemetry.observe(response.status_code,time.monotonic()-started)
+        response.headers['X-Request-ID']=uuid4().hex
         response.headers["Cache-Control"]="no-store"
         response.headers["X-Content-Type-Options"]="nosniff"
         response.headers["X-Frame-Options"]="DENY"
         return response
+
+    @app.get("/v1/telemetry")
+    def metrics(p=Depends(principal)):
+        from fastapi.responses import Response
+        return Response(telemetry.prometheus(),media_type="text/plain; version=0.0.4")
 
     @app.get("/v1/me")
     def identity(p=Depends(principal)):
@@ -317,6 +392,11 @@ def create_app(store,webhook_secret=None,dist=None):
             return store.enqueue(p["tenant_id"],body.project_id,body.revision,'manual:'+idempotency_key,p["role"])
         except ValueError as exc:
             raise error(exc) from None
+
+    @app.post("/v1/runs/{run_id}/cancel")
+    def cancel(run_id:str,p=Depends(operator)):
+        try:return store.cancel_queued(p["tenant_id"],run_id,p["role"])
+        except ValueError as exc:raise error(exc) from None
 
     @app.get("/v1/events")
     def events(p=Depends(principal)):
@@ -364,12 +444,14 @@ def create_app(store,webhook_secret=None,dist=None):
     return app
 
 def configured_store():
-    return Store(os.environ.get("VERIOPS_DATABASE_URL"),os.environ.get("VERIOPS_REPOSITORY_ROOT"))
+    return Store(os.environ.get("VERIOPS_DATABASE_URL"),os.environ.get("VERIOPS_REPOSITORY_ROOT"),os.environ.get("VERIOPS_TENANT_DATABASE_URL"))
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest="command",required=True)
     sub.add_parser("init")
+    rls=sub.add_parser("init-rls")
+    rls.add_argument("--role",required=True)
     tenant=sub.add_parser("key-create")
     tenant.add_argument("tenant")
     tenant.add_argument("--role",choices=["viewer","operator"],required=True)
@@ -389,6 +471,8 @@ def main():
     store=configured_store()
     if args.command=="init":
         store.initialize()
+    elif args.command=="init-rls":
+        store.initialize_rls(args.role)
     elif args.command=="key-create":
         token=secrets.token_urlsafe(40)
         store.provision(args.tenant,args.role,token)
