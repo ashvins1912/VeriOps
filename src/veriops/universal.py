@@ -35,7 +35,7 @@ def audit(registry,kind,body):
     fields={"project_id"}
     if kind=="jira-verify":fields|={"spec","issue"}
     if kind=="incident-guard":fields|={"incident"}
-    if kind=="supply-chain":fields|={"base"}
+    if kind=="supply-chain":fields|={"base","verify_registries"}
     if kind=="aibom":fields|={"approved"}
     if kind=="compliance":fields|={"policy_packs"}
     if kind not in {"jira-verify","incident-guard","supply-chain","aibom","migrations","topology","compliance"} or set(body)-fields or "project_id" not in body:
@@ -56,7 +56,7 @@ def audit(registry,kind,body):
         return incident_guard(root,body["incident"])
     if kind=="supply-chain":
         from .supply_chain_guard import supply_chain
-        return supply_chain(root,body.get("base"))
+        return supply_chain(root,body.get("base"),body.get("verify_registries",False))
     if kind=="aibom":
         from .aibom import aibom
         return aibom(root,body.get("approved"))

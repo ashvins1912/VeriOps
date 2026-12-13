@@ -58,10 +58,10 @@ test('guided onboarding, keyboard palette, actual triage and measured scorecard'
     await dialog.getByRole('button',{name:'Run Environment Doctor'}).click();
     await expect(page.getByRole('heading',{name:'python',exact:true})).toBeVisible();
     await page.getByRole('navigation',{name:'Main navigation'}).getByRole('button',{name:'Workspace & QA Lab'}).click();
-    await expect(page.getByRole('heading',{name:'Workspace & QA Lab'})).toBeVisible();
+    await expect(page.getByRole('heading',{name:'Workspace & QA Lab',level:2,exact:true})).toBeVisible();
     await page.getByLabel('Audit type').selectOption('aibom');
     await page.getByRole('button',{name:'Run AI bill of materials'}).click();
-    await expect(page.getByRole('heading',{name:'AI bill of materials results'})).toBeVisible();
+    await expect(page.getByRole('heading',{name:'AI bill of materials results',level:3,exact:true})).toBeVisible();
     await page.getByLabel('Audit type').selectOption('load-test');
     await expect(page.getByRole('button',{name:'Run Load test'})).toBeDisabled();
   }finally{rmSync(root,{recursive:true,force:true})}

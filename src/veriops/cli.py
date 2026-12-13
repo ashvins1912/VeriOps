@@ -66,7 +66,9 @@ def main():
             scope.add_argument("--workspace")
         elif name in ("aibom","migration-audit","supply-chain"):
             cmd.add_argument("--root",default=".")
-            if name=="supply-chain":cmd.add_argument("--base")
+            if name=="supply-chain":
+                cmd.add_argument("--base")
+                cmd.add_argument("--verify-registries",action="store_true",help="Explicitly disclose up to ten package names to public registries")
         else:
             cmd.add_argument("--project",required=True)
             if name=="verify-jira":
@@ -114,7 +116,7 @@ def main():
                 result=migration_audit(Path(args.root))
             else:
                 from .supply_chain_guard import supply_chain
-                result=supply_chain(Path(args.root),args.base)
+                result=supply_chain(Path(args.root),args.base,args.verify_registries)
             emit(result,args.output)
             return 0
         if args.command in {"integration-audit","verify-jira","incident-guard","pentest","load-test","chaos-test"}:

@@ -26,7 +26,7 @@ veriops migration-audit --root . --output migrations.json
 veriops ci-check --root . --base origin/main --sarif-out veriops.sarif
 ~~~
 
-AIBOM inventories observable model/library/vector store/MCP references in CycloneDX-shaped output. It is not a complete SBOM or runtime inventory. Optional allowlist is available through the audit API. Dependency review reports unverified registry identities and exact normalized duplicate Python function bodies, including new duplicate leads from static diff review; it does not verify registry age, downloads or package safety. Migration rules flag static patterns without executing a migration; dialect-specific and actual backward compatibility require staging verification. CI includes migration leads for changed files.
+AIBOM inventories observable model/library/vector store/MCP references in CycloneDX-shaped output. It is not a complete SBOM or runtime inventory. Optional allowlist is available through the audit API. Dependency review reports unverified registry identities and exact normalized duplicate Python function bodies, including new duplicate leads from static diff review; Optional --verify-registries checks up to ten public npm/PyPI package names, identity and observed age; it sends those names to the registries, never source or credentials. Similar known-package spellings and recent/missing packages are review leads. Downloads and package safety are not established. Migration rules flag static patterns without executing a migration; dialect-specific and actual backward compatibility require staging verification. CI includes migration leads for changed files.
 
 ## Requirements and incident traceability
 

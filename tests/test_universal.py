@@ -104,3 +104,19 @@ def test_profiles_are_persisted_and_default_gates_preserved(tmp_path):
     assert registry.get("api")["ai_profile"]["model"]=="claude-example"
     with pytest.raises(ValueError):
         registry.save_profile("api",{"policy_packs":[],"ai_profile":{"driver":"auto","model":"model","api_key":"never-persist"}})
+
+
+def test_registry_lookup_opt_in_and_alembic_risks(tmp_path,monkeypatch):
+    from veriops import supply_chain_guard as supply
+    root=fixture(tmp_path/"target",{
+        "requirements.txt":"requestz==1.0\n",
+        "alembic/versions/001.py":"def upgrade():\n    op.add_column('records', sa.Column('status', sa.String(), nullable=False))\n    op.create_index('idx','records',['status'])\n"
+    })
+    calls=[]
+    monkeypatch.setattr(supply,"registry_metadata",lambda eco,name:(calls.append((eco,name)) or {"registry_status":"not_found"}))
+    assert not supply.supply_chain(root)["registry_lookup_requested"] and not calls
+    report=supply.supply_chain(root,verify_registries=True)
+    assert calls==[("pypi","requestz")]
+    assert report["dependencies"][0]["status"]=="missing_registry_package"
+    assert report["dependencies"][0]["similar_known_packages"]==["requests"]
+    assert {"MIG-002","MIG-003","MIG-004"}<={v["rule_id"] for v in migration_audit(root)["findings"]}
