@@ -51,3 +51,11 @@ container; it fences publication. Candidate QA mocks the approved harness
 at the durable queue boundary; existing Docker CI separately tests the
 actual scoped harness. General multi-language distributed repair and
 production workload/capacity validation remain outside this scope.
+
+P0 approval epochs: each administrator approval creates a new random epoch.
+Queued and leased candidate jobs bind that epoch. Revocation followed by
+reapproval cannot resurrect earlier jobs; a new idempotency key is needed.
+The API never exposes the epoch. Redaction recognizes normalized structured
+sensitive field aliases, credential-bearing database URIs, common compact JWTs
+and explicitly labeled SSN/Aadhaar text. This is bounded pattern-based
+redaction, not arbitrary PII detection, encryption or compliance certification.

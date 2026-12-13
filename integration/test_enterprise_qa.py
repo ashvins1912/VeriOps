@@ -415,15 +415,20 @@ def test_distributed_candidate_admission_and_revocation(tmp_path,monkeypatch):
         job=store.claim()
         assert job["id"]==first and store.claim() is None
         store.candidate_approval(tenant,project,ref,approve=False)
+        store.candidate_approval(tenant,project,ref) # reapproval must not resurrect an old lease
         assert store.finish(job,result={"status":"verified_scoped"})
         assert store.run(tenant,first)["status"]=="blocked" and store.run(tenant,first)["result"] is None
-        store.candidate_approval(tenant,project,ref)
+        # The second job was queued under the old approval too; block it, then request a new job.
+        assert work_once(store)
+        assert store.run(tenant,second)["status"]=="blocked"
+        third=enqueue(client,operator,"candidate-"+uuid4().hex).json()["id"]
         def fake(root_arg,consent,ref=None):
             assert root_arg==root and consent is True and ref==job["revision"]
             return {"status":"verified_scoped","revision":ref,"patch_sha256":"a"*64,"patch":"private synthetic patch","coverage":"fixture"}
         monkeypatch.setattr(autonomous_healer,"auto_heal",fake)
         assert work_once(store)
-        result=store.run(tenant,second)
+        result=store.run(tenant,third)
+        assert "approval_epoch" not in result
         assert result["status"]=="scanned" and result["result"]["winner_verified"]
         assert "patch" not in result["result"]
     store.candidate_approval(tenant,project,ref,approve=False)

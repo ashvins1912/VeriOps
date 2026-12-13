@@ -78,12 +78,14 @@ CREATE TABLE IF NOT EXISTS runs (
 ALTER TABLE runs ADD COLUMN IF NOT EXISTS cancel_requested BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE runs ADD COLUMN IF NOT EXISTS traceparent TEXT;
 ALTER TABLE runs ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'scan' CHECK(kind IN ('scan','candidate'));
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS approval_epoch TEXT;
 CREATE TABLE IF NOT EXISTS candidate_approvals (
  tenant_id TEXT NOT NULL, project_id TEXT NOT NULL, revision TEXT NOT NULL, image TEXT NOT NULL,
- approved_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+ approved_at TIMESTAMPTZ NOT NULL DEFAULT now(), epoch TEXT NOT NULL,
  PRIMARY KEY(tenant_id,project_id,revision),
  FOREIGN KEY(tenant_id,project_id) REFERENCES projects(tenant_id,id)
 );
+ALTER TABLE candidate_approvals ADD COLUMN IF NOT EXISTS epoch TEXT;
 CREATE INDEX IF NOT EXISTS runs_queue_idx ON runs(status,created_at);
 CREATE INDEX IF NOT EXISTS runs_active_tenant_idx ON runs(tenant_id,status,created_at) WHERE status IN ('queued','running');
 CREATE INDEX IF NOT EXISTS runs_tenant_idx ON runs(tenant_id,created_at DESC);
@@ -117,7 +119,7 @@ def candidate_image():
     return image if os.environ.get("VERIOPS_ENABLE_DISTRIBUTED_CANDIDATES")=="1" and re.fullmatch(r"sha256:[0-9a-f]{64}",image) else None
 
 def public_run(row):
-    return {k:v for k,v in row.items() if k not in {"tenant_id","request_key","fingerprint","lease","lease_until","traceparent"}}
+    return {k:v for k,v in row.items() if k not in {"tenant_id","request_key","fingerprint","lease","lease_until","traceparent","approval_epoch"}}
 
 class Store:
     def __init__(self, dsn, repository_root=None, tenant_dsn=None, oidc=None, tracing=None):
@@ -244,9 +246,9 @@ class Store:
                 if image is None:raise ValueError("Enable reviewed candidate workers and configure a local image ID.")
                 root=self.checked_root(row["root"])
                 if git(root,"cat-file","-t",ref).strip()!=b"commit":raise ValueError("Missing approved commit.")
-                conn.execute("""INSERT INTO candidate_approvals(tenant_id,project_id,revision,image)
-                    VALUES (%s,%s,%s,%s) ON CONFLICT(tenant_id,project_id,revision)
-                    DO UPDATE SET image=excluded.image,approved_at=now()""",(tenant,project,ref,image))
+                conn.execute("""INSERT INTO candidate_approvals(tenant_id,project_id,revision,image,epoch)
+                    VALUES (%s,%s,%s,%s,%s) ON CONFLICT(tenant_id,project_id,revision)
+                    DO UPDATE SET image=excluded.image,epoch=excluded.epoch,approved_at=now()""",(tenant,project,ref,image,uuid4().hex))
             else:
                 conn.execute("DELETE FROM candidate_approvals WHERE tenant_id=%s AND project_id=%s AND revision=%s",(tenant,project,ref))
             self.event(conn,tenant,"administrator","candidate.approved" if approve else "candidate.revoked",project)
@@ -254,7 +256,7 @@ class Store:
     def approved_image(self,job,conn=None,lock=False):
         if conn is None:
             with self.connect() as db:return self.approved_image(job,db,lock)
-        row=conn.execute("SELECT image FROM candidate_approvals WHERE tenant_id=%s AND project_id=%s AND revision=%s"+(" FOR SHARE" if lock else ""),(job["tenant_id"],job["project_id"],job["revision"])).fetchone()
+        row=conn.execute("SELECT image FROM candidate_approvals WHERE tenant_id=%s AND project_id=%s AND revision=%s AND epoch=%s"+(" FOR SHARE" if lock else ""),(job["tenant_id"],job["project_id"],job["revision"],job.get("approval_epoch"))).fetchone()
         return row["image"] if row else None
 
     def enqueue(self,tenant,project,ref,key,actor,trigger="manual",pr_number=None,kind="scan"):
@@ -272,19 +274,21 @@ class Store:
             if existing:
                 if existing["fingerprint"]!=fingerprint:raise Conflict("Idempotency key is bound to a different request.")
                 return public_run(existing)
+            epoch=None
             if kind=="candidate":
                 image=candidate_image()
-                row=conn.execute("SELECT image FROM candidate_approvals WHERE tenant_id=%s AND project_id=%s AND revision=%s",(tenant,project,ref)).fetchone()
-                if not image or not row or row["image"]!=image:raise Conflict("Candidate execution requires administrator approval for this revision and image.")
+                row=conn.execute("SELECT image,epoch FROM candidate_approvals WHERE tenant_id=%s AND project_id=%s AND revision=%s",(tenant,project,ref)).fetchone()
+                if not image or not row or row["image"]!=image or not row["epoch"]:raise Conflict("Candidate execution requires administrator approval for this revision and image.")
+                epoch=row["epoch"]
             cap=int(os.environ.get("VERIOPS_TENANT_PENDING_SCANS","200"))
             if not 1<=cap<=10000:raise ValueError("Tenant pending scan cap must be 1–10000.")
             if conn.execute("SELECT count(*) AS n FROM runs WHERE tenant_id=%s AND status IN ('queued','running')",(tenant,)).fetchone()["n"]>=cap:
                 raise Conflict("Tenant scan queue capacity reached.")
             inserted=conn.execute(
-                """INSERT INTO runs(id,tenant_id,project_id,revision,trigger,pr_number,request_key,fingerprint,status,traceparent,kind)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'queued',%s,%s)
+                """INSERT INTO runs(id,tenant_id,project_id,revision,trigger,pr_number,request_key,fingerprint,status,traceparent,kind,approval_epoch)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'queued',%s,%s,%s)
                    ON CONFLICT(tenant_id,request_key) DO NOTHING RETURNING *""",
-                (uuid4().hex,tenant,project,ref,trigger,pr_number,key,fingerprint,self.tracing.capture(),kind)).fetchone()
+                (uuid4().hex,tenant,project,ref,trigger,pr_number,key,fingerprint,self.tracing.capture(),kind,epoch)).fetchone()
             if inserted:
                 self.event(conn,tenant,actor,"run.queued",inserted["id"])
                 return public_run(inserted)
