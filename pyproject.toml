@@ -16,7 +16,7 @@ veriops = "veriops.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 [tool.setuptools.package-data]
-veriops = ["policies/*.yaml"]
+veriops = ["policies/*.yaml", "playwright_support/*.cjs"]
 [tool.pytest.ini_options]
 pythonpath = ["src", "tests/fixtures/legacy/src"]
 testpaths = ["tests"]

@@ -12,6 +12,7 @@ def main():
     audit = commands.add_parser("discover", help="inventory Python services and static review leads")
     audit.add_argument("--root", default=".")
     audit.add_argument("--policy-pack",default=None,help="Comma-separated installed policy packs")
+    audit.add_argument("--policy-directory",help="Explicit locally trusted directory for custom declarative policy packs")
     audit.add_argument("--output", default="docs/system-map.json")
     run = commands.add_parser("heal", help="verify a trusted patch recipe in a temporary Git worktree")
     run.add_argument("--root", default=".")
@@ -27,7 +28,7 @@ def main():
             print(agent_instructions(args.root,args.write))
             return 0
         if args.command == "discover":
-            result = inventory(Path(args.root),policy_rules=load_packs(args.policy_pack))
+            result = inventory(Path(args.root),policy_rules=load_packs(args.policy_pack,args.policy_directory))
             output=Path(args.output)
             output.parent.mkdir(parents=True,exist_ok=True)
             output.write_text(json.dumps(result,indent=2)+"\n",encoding="utf-8")
