@@ -20,6 +20,14 @@ jobs:
       - run: python -m pip install -e '.[test]'
       - run: python -m pytest -q
       - run: veriops discover --output .veriops/ci/system-map.json
+      - run: python -m veriops.doctor --json
+      - run: python -m veriops.doctor
+      - run: veriops export --format sarif --output .veriops/ci/veriops.sarif
+      - name: Validate SARIF 2.1.0 against published OASIS schema
+        run: |
+          python -m pip install 'jsonschema>=4,<5'
+          curl --fail --silent --show-error --max-time 30 https://docs.oasis-open.org/sarif/sarif/v2.1.0/os/schemas/sarif-schema-2.1.0.json -o /tmp/sarif-schema.json
+          python -c 'import json,jsonschema; jsonschema.validate(json.load(open(".veriops/ci/veriops.sarif")),json.load(open("/tmp/sarif-schema.json")))'
       - run: veriops heal --recipe tests/fixtures/replay/demo.json --output .veriops/ci/replay
       - uses: actions/upload-artifact@v4
         if: always()

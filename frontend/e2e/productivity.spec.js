@@ -1,0 +1,56 @@
+import {test,expect} from './fixtures.js';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync,writeFileSync,rmSync,mkdirSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+
+test('guided onboarding, keyboard palette, actual triage and measured scorecard',async({page,repositoryServer})=>{
+  const root=mkdtempSync(join(tmpdir(),'veriops-ux-'));
+  const workspace=fileURLToPath(new URL('../..',import.meta.url));
+  const git=(...args)=>execFileSync('git',['-C',root,...args],{encoding:'utf8'});
+  try{
+    await page.goto(repositoryServer.base);
+    await expect(page.getByRole('heading',{name:'Get started with VeriOps'})).toBeVisible();
+    await expect(page.getByRole('button',{name:'Start compliance scan'})).toBeDisabled();
+    await page.keyboard.press('Control+k');
+    const dialog=page.getByRole('dialog',{name:'Command palette'});
+    await expect(dialog).toBeVisible();
+    await dialog.getByLabel('Search commands').fill('Connect Repository');
+    await expect(dialog.getByRole('button',{name:'Connect Repository'})).toBeEnabled();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    git('init','-q');mkdirSync(join(root,'src'));
+    writeFileSync(join(root,'src/service.py'),"def handler(patient_id):\n    print(patient_id)\n");
+    git('add','.');git('-c','user.name=QA','-c','user.email=qa@example.invalid','commit','-qm','real committed source');
+    execFileSync('python',['-m','veriops.projects','--registry',repositoryServer.registry,'add','ux-qa',root],{cwd:workspace});
+    await expect(page.getByLabel('Connected repository')).toHaveValue('ux-qa');
+    await page.getByRole('button',{name:'Start compliance scan'}).click();
+    await expect(page.locator('.hero-result .status')).toHaveText('scanned');
+    await page.getByRole('button',{name:'Compliance',exact:false}).filter({hasText:'Compliance'}).first().click();
+    await expect(page.getByText('PHI_LOG',{exact:true})).toBeVisible();
+    await page.getByRole('button',{name:'Triage finding'}).first().click();
+    const triage=page.getByRole('dialog',{name:'Finding triage'});
+    await expect(triage).toBeVisible();
+    await expect(triage.getByText('src/service.py:2')).toBeVisible();
+    await triage.getByText('View MCP prompt').click();
+    await expect(triage.getByText(/veriops_get_file_guardrails/)).toBeVisible();
+    await triage.getByRole('button',{name:'Generate verified fix plan'}).click();
+    await expect(page.getByLabel('Proposal type')).toHaveValue('qa-plan');
+    await expect(page.getByLabel('Committed source paths (one per line)')).toHaveValue('src/service.py');
+    await expect(page.getByRole('button',{name:'Generate proposal'})).toBeDisabled();
+    await page.keyboard.press('Control+k');
+    await dialog.getByLabel('Search commands').fill('Executive scorecard');
+    await dialog.getByRole('button',{name:'Executive scorecard'}).click();
+    await expect(page.getByRole('heading',{name:'Executive & compliance scorecard'})).toBeVisible();
+    await expect(page.getByText('Score: 90 · Complete tracked-source scan')).toBeVisible();
+    await page.keyboard.press('Control+k');
+    await dialog.getByLabel('Search commands').fill('Export SARIF');
+    const [download]=await Promise.all([page.waitForEvent('download'),dialog.getByRole('button',{name:'Export SARIF'}).click()]);
+    expect(download.suggestedFilename()).toBe('veriops.sarif');
+    await page.keyboard.press('Control+k');
+    await dialog.getByLabel('Search commands').fill('Run Environment Doctor');
+    await dialog.getByRole('button',{name:'Run Environment Doctor'}).click();
+    await expect(page.getByRole('heading',{name:'python',exact:true})).toBeVisible();
+  }finally{rmSync(root,{recursive:true,force:true})}
+});
