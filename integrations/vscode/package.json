@@ -1,0 +1,45 @@
+{
+  "name": "veriops-audit",
+  "displayName": "VeriOps Audit",
+  "description": "Connect an IDE to an authorized VeriOps enterprise workspace",
+  "version": "0.1.0",
+  "publisher": "veriops-local",
+  "engines": {
+    "vscode": "^1.96.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onCommand:veriops.connect",
+    "onCommand:veriops.scan",
+    "onCommand:veriops.evidence"
+  ],
+  "contributes": {
+    "configuration": {
+      "title": "VeriOps",
+      "properties": {
+        "veriops.apiUrl": {
+          "type": "string",
+          "default": "http://127.0.0.1:8080",
+          "description": "VeriOps API HTTPS URL or loopback development URL."
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "veriops.connect",
+        "title": "VeriOps: Connect Workspace"
+      },
+      {
+        "command": "veriops.scan",
+        "title": "VeriOps: Queue Repository Scan"
+      },
+      {
+        "command": "veriops.evidence",
+        "title": "VeriOps: View Audit Evidence"
+      }
+    ]
+  }
+}

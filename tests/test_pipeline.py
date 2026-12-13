@@ -8,7 +8,7 @@ from veriops.pipeline import heal, GateError
 ROOT = Path(__file__).resolve().parents[1]
 
 def test_discovery_inventory():
-    result = scan(ROOT)
+    result = scan(ROOT / 'tests/fixtures/legacy')
     assert len(result["routes"]) == 2
     assert len(result["consumers"]) == 1
     assert len(result["database_models"]) == 3
@@ -17,8 +17,8 @@ def test_discovery_inventory():
 
 @pytest.fixture
 def demo_recipe(tmp_path):
-    recipe = json.loads((ROOT / "recipes/demo.json").read_text())
-    (tmp_path / "demo.patch").write_bytes((ROOT / "recipes/demo.patch").read_bytes())
+    recipe = json.loads((ROOT / "tests/fixtures/replay/demo.json").read_text())
+    (tmp_path / "demo.patch").write_bytes((ROOT / "tests/fixtures/replay/demo.patch").read_bytes())
     path = tmp_path / "demo.json"
     path.write_text(json.dumps(recipe))
     return path

@@ -1,0 +1,408 @@
+"""Tenant-scoped, read-only enterprise control plane. No seeded data or implicit credentials."""
+import argparse
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import time
+from uuid import uuid4
+
+import psycopg
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+from fastapi import FastAPI, Header, HTTPException, Request, Depends
+from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
+from pydantic import BaseModel, ConfigDict, Field
+from typing import Annotated
+
+from .projects import inventory, revision, git
+
+SHA = re.compile(r"[0-9a-f]{40}")
+REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+KEY = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS tenants (
+ id TEXT PRIMARY KEY
+);
+CREATE TABLE IF NOT EXISTS api_keys (
+ digest TEXT PRIMARY KEY,
+ tenant_id TEXT NOT NULL REFERENCES tenants(id),
+ role TEXT NOT NULL CHECK(role IN ('viewer','operator')),
+ created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS projects (
+ id TEXT PRIMARY KEY,
+ tenant_id TEXT NOT NULL REFERENCES tenants(id),
+ name TEXT NOT NULL,
+ root TEXT NOT NULL,
+ revision TEXT NOT NULL,
+ repo_name TEXT,
+ installation_id BIGINT,
+ UNIQUE(tenant_id,id),
+ UNIQUE(root),
+ UNIQUE(installation_id,repo_name)
+);
+CREATE TABLE IF NOT EXISTS runs (
+ id TEXT PRIMARY KEY,
+ tenant_id TEXT NOT NULL,
+ project_id TEXT NOT NULL,
+ revision TEXT NOT NULL,
+ trigger TEXT NOT NULL,
+ pr_number BIGINT,
+ request_key TEXT NOT NULL,
+ fingerprint TEXT NOT NULL,
+ status TEXT NOT NULL CHECK(status IN ('queued','running','scanned','blocked')),
+ result JSONB,
+ error TEXT,
+ attempts INTEGER NOT NULL DEFAULT 0,
+ lease TEXT,
+ lease_until TIMESTAMPTZ,
+ created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+ finished_at TIMESTAMPTZ,
+ FOREIGN KEY(tenant_id,project_id) REFERENCES projects(tenant_id,id),
+ UNIQUE(tenant_id,request_key)
+);
+CREATE INDEX IF NOT EXISTS runs_queue_idx ON runs(status,created_at);
+CREATE INDEX IF NOT EXISTS runs_tenant_idx ON runs(tenant_id,created_at DESC);
+CREATE TABLE IF NOT EXISTS audit_events (
+ id BIGSERIAL PRIMARY KEY,
+ tenant_id TEXT NOT NULL REFERENCES tenants(id),
+ actor TEXT NOT NULL,
+ action TEXT NOT NULL,
+ subject TEXT NOT NULL,
+ created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS events_tenant_idx ON audit_events(tenant_id,id DESC);
+"""
+
+class NotFound(ValueError):
+    pass
+
+class Conflict(ValueError):
+    pass
+
+def digest(token):
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+def require_sha(value):
+    if not isinstance(value,str) or not SHA.fullmatch(value):
+        raise ValueError("A full lowercase commit SHA is required.")
+    return value
+
+def public_run(row):
+    return {k:v for k,v in row.items() if k not in {"tenant_id","request_key","fingerprint","lease","lease_until"}}
+
+class Store:
+    def __init__(self, dsn, repository_root=None):
+        if not dsn:
+            raise ValueError("VERIOPS_DATABASE_URL is required.")
+        self.dsn=dsn
+        self.repository_root=Path(repository_root).resolve() if repository_root else None
+
+    def connect(self):
+        return psycopg.connect(self.dsn,row_factory=dict_row,connect_timeout=5)
+
+    def initialize(self):
+        with self.connect() as conn:
+            conn.execute(SCHEMA)
+
+    @staticmethod
+    def event(conn,tenant,actor,action,subject):
+        conn.execute("INSERT INTO audit_events(tenant_id,actor,action,subject) VALUES (%s,%s,%s,%s)",(tenant,actor,action,subject))
+
+    def provision(self,tenant,role,token):
+        if not isinstance(tenant,str) or not KEY.fullmatch(tenant) or role not in {"viewer","operator"} or not isinstance(token,str) or len(token)<32 or len(token)>256 or not token.isascii():
+            raise ValueError("Invalid tenant, role or token.")
+        with self.connect() as conn:
+            conn.execute("INSERT INTO tenants(id) VALUES (%s) ON CONFLICT DO NOTHING",(tenant,))
+            conn.execute("INSERT INTO api_keys(digest,tenant_id,role) VALUES (%s,%s,%s)",(digest(token),tenant,role))
+            self.event(conn,tenant,"administrator","key.created",role)
+
+    def revoke(self,tenant,token):
+        with self.connect() as conn:
+            row=conn.execute("DELETE FROM api_keys WHERE tenant_id=%s AND digest=%s RETURNING role",(tenant,digest(token))).fetchone()
+            if row:
+                self.event(conn,tenant,"administrator","key.revoked",row["role"])
+            return bool(row)
+
+    def authenticate(self,authorization):
+        if not authorization or not authorization.startswith("Bearer ") or not 32<=len(authorization[7:])<=256:
+            return None
+        with self.connect() as conn:
+            return conn.execute("SELECT tenant_id,role FROM api_keys WHERE digest=%s",(digest(authorization[7:]),)).fetchone()
+
+    def checked_root(self,root):
+        root=Path(root).resolve(strict=True)
+        if self.repository_root and not root.is_relative_to(self.repository_root):
+            raise ValueError("Repository must be inside the configured worker repository root.")
+        return root
+
+    def register(self,tenant,name,root,repo_name=None,installation_id=None):
+        if not isinstance(name,str) or not 1<=len(name.strip())<=120:
+            raise ValueError("Project name required.")
+        if bool(repo_name)!=bool(installation_id) or (repo_name and not REPO.fullmatch(repo_name)) or (installation_id and (type(installation_id) is not int or installation_id<1)):
+            raise ValueError("A GitHub repository and positive installation ID must be configured together.")
+        root=self.checked_root(root)
+        if Path(git(root,"rev-parse","--show-toplevel").decode().strip()).resolve()!=root:
+            raise ValueError("Register the actual Git repository root.")
+        ref=require_sha(revision(root))
+        project=uuid4().hex
+        with self.connect() as conn:
+            if not conn.execute("SELECT 1 FROM tenants WHERE id=%s",(tenant,)).fetchone():
+                raise NotFound("Tenant not found.")
+            conn.execute("INSERT INTO projects(id,tenant_id,name,root,revision,repo_name,installation_id) VALUES (%s,%s,%s,%s,%s,%s,%s)",(project,tenant,name,str(root),ref,repo_name.lower() if repo_name else None,installation_id))
+            self.event(conn,tenant,"administrator","project.registered",project)
+        return project
+
+    def projects(self,tenant):
+        with self.connect() as conn:
+            return conn.execute("SELECT id,name,revision,repo_name FROM projects WHERE tenant_id=%s ORDER BY name,id",(tenant,)).fetchall()
+
+    def enqueue(self,tenant,project,ref,key,actor,trigger="manual",pr_number=None):
+        if not KEY.fullmatch(key):
+            raise ValueError("Invalid idempotency key.")
+        ref=require_sha(ref)
+        fingerprint=digest(json.dumps([project,ref,trigger,pr_number],separators=(",",":")))
+        with self.connect() as conn:
+            if not conn.execute("SELECT 1 FROM projects WHERE tenant_id=%s AND id=%s",(tenant,project)).fetchone():
+                raise NotFound("Project not found.")
+            inserted=conn.execute(
+                """INSERT INTO runs(id,tenant_id,project_id,revision,trigger,pr_number,request_key,fingerprint,status)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'queued')
+                   ON CONFLICT(tenant_id,request_key) DO NOTHING RETURNING *""",
+                (uuid4().hex,tenant,project,ref,trigger,pr_number,key,fingerprint)).fetchone()
+            if inserted:
+                self.event(conn,tenant,actor,"run.queued",inserted["id"])
+                return public_run(inserted)
+            existing=conn.execute("SELECT * FROM runs WHERE tenant_id=%s AND request_key=%s",(tenant,key)).fetchone()
+            if existing["fingerprint"]!=fingerprint:
+                raise Conflict("Idempotency key is bound to a different request.")
+            return public_run(existing)
+
+    def webhook(self,installation,repo,ref,delivery,pr_number):
+        if type(installation) is not int or installation<1 or not isinstance(repo,str) or not REPO.fullmatch(repo) or type(pr_number) is not int or pr_number<1:
+            raise ValueError("Invalid pull request event.")
+        with self.connect() as conn:
+            project=conn.execute("SELECT id,tenant_id FROM projects WHERE installation_id=%s AND repo_name=%s",(installation,repo.lower())).fetchone()
+        if not project:
+            raise NotFound("Repository installation is not registered.")
+        return self.enqueue(project["tenant_id"],project["id"],ref,"github:"+delivery,"github","pull_request",pr_number)
+
+    def runs(self,tenant):
+        with self.connect() as conn:
+            return [public_run(r) for r in conn.execute("SELECT id,tenant_id,project_id,revision,trigger,pr_number,status,error,attempts,created_at,finished_at FROM runs WHERE tenant_id=%s ORDER BY created_at DESC,id LIMIT 200",(tenant,)).fetchall()]
+
+    def run(self,tenant,run_id):
+        with self.connect() as conn:
+            row=conn.execute("SELECT * FROM runs WHERE tenant_id=%s AND id=%s",(tenant,run_id)).fetchone()
+            if row is None:
+                raise NotFound("Run not found.")
+            return public_run(row)
+
+    def events(self,tenant):
+        with self.connect() as conn:
+            return conn.execute("SELECT id,actor,action,subject,created_at FROM audit_events WHERE tenant_id=%s ORDER BY id DESC LIMIT 200",(tenant,)).fetchall()
+
+    def claim(self,lease_seconds=1800):
+        token=uuid4().hex
+        with self.connect() as conn:
+            expired=conn.execute("""UPDATE runs SET status='blocked',error='Retry budget exhausted.',finished_at=now(),lease=NULL,lease_until=NULL
+                WHERE status='running' AND lease_until<=now() AND attempts>=3 RETURNING tenant_id,id""").fetchall()
+            for r in expired:
+                self.event(conn,r["tenant_id"],"worker","run.blocked",r["id"])
+            job=conn.execute("""WITH picked AS (
+                    SELECT id FROM runs WHERE status='queued' OR (status='running' AND lease_until<=now() AND attempts<3)
+                    ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
+                ) UPDATE runs r SET status='running',attempts=r.attempts+1,lease=%s,lease_until=now()+(%s * interval '1 second')
+                  FROM picked WHERE r.id=picked.id RETURNING r.*""",(token,lease_seconds)).fetchone()
+            if not job:
+                return None
+            row=conn.execute("SELECT root FROM projects WHERE tenant_id=%s AND id=%s",(job["tenant_id"],job["project_id"])).fetchone()
+            self.event(conn,job["tenant_id"],"worker","run.claimed",job["id"])
+            return {**job,"root":row["root"]}
+
+    def finish(self,job,result=None,error=None):
+        state="scanned" if result is not None and error is None else "blocked"
+        with self.connect() as conn:
+            row=conn.execute("""UPDATE runs SET status=%s,result=%s,error=%s,finished_at=now(),lease=NULL,lease_until=NULL
+                    WHERE id=%s AND tenant_id=%s AND status='running' AND lease=%s AND lease_until>now() RETURNING id""",
+                (state,Jsonb(result) if result is not None else None,error,job["id"],job["tenant_id"],job["lease"])).fetchone()
+            if row:
+                self.event(conn,job["tenant_id"],"worker","run."+state,job["id"])
+            return bool(row)
+
+def work_once(store):
+    job=store.claim()
+    if not job:
+        return False
+    try:
+        root=store.checked_root(job["root"])
+        ref=require_sha(job["revision"])
+        if git(root,"cat-file","-t",ref).decode().strip()!="commit":
+            raise ValueError("Missing commit.")
+        result=inventory(root,ref)
+        store.finish(job,result=result)
+    except Exception:
+        # No raw Git output, filesystem paths or source in the error message.
+        store.finish(job,error="Source scan unavailable; ensure the registered checkout contains this commit.")
+    return True
+
+class ScanRequest(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    project_id: str=Field(min_length=1,max_length=64)
+    revision: str=Field(min_length=40,max_length=40)
+
+def create_app(store,webhook_secret=None,dist=None):
+    app=FastAPI(title="VeriOps Enterprise Control Plane",version="1.0.0")
+    def principal(authorization: Annotated[str|None,Header()]=None):
+        value=store.authenticate(authorization)
+        if not value:
+            raise HTTPException(401,"Authentication required.")
+        return value
+    def operator(p=Depends(principal)):
+        if p["role"]!="operator":
+            raise HTTPException(403,"Operator role required.")
+        return p
+    def error(exc):
+        if isinstance(exc,NotFound):
+            return HTTPException(404,str(exc))
+        if isinstance(exc,Conflict):
+            return HTTPException(409,str(exc))
+        return HTTPException(400,str(exc))
+
+    @app.get("/v1/health")
+    def health():
+        with store.connect() as conn:
+            conn.execute("SELECT 1")
+        return {"status":"ok","mode":"enterprise-scan"}
+
+    @app.middleware("http")
+    async def no_cache(request,call_next):
+        response=await call_next(request)
+        response.headers["Cache-Control"]="no-store"
+        response.headers["X-Content-Type-Options"]="nosniff"
+        response.headers["X-Frame-Options"]="DENY"
+        return response
+
+    @app.get("/v1/me")
+    def identity(p=Depends(principal)):
+        return {"tenant_id":p["tenant_id"],"role":p["role"]}
+
+    @app.get("/v1/projects")
+    def projects(p=Depends(principal)):
+        return store.projects(p["tenant_id"])
+
+    @app.get("/v1/runs")
+    def runs(p=Depends(principal)):
+        return store.runs(p["tenant_id"])
+
+    @app.get("/v1/runs/{run_id}")
+    def run(run_id:str,p=Depends(principal)):
+        try:
+            return store.run(p["tenant_id"],run_id)
+        except ValueError as exc:
+            raise error(exc) from None
+
+    @app.post("/v1/runs",status_code=202)
+    def enqueue(body:ScanRequest,idempotency_key:Annotated[str,Header(min_length=1,max_length=120)],p=Depends(operator)):
+        try:
+            return store.enqueue(p["tenant_id"],body.project_id,body.revision,'manual:'+idempotency_key,p["role"])
+        except ValueError as exc:
+            raise error(exc) from None
+
+    @app.get("/v1/events")
+    def events(p=Depends(principal)):
+        return store.events(p["tenant_id"])
+
+    @app.post("/v1/webhooks/github",status_code=202)
+    async def webhook(request:Request):
+        if not webhook_secret:
+            raise HTTPException(503,"Webhook integration not configured.")
+        raw=bytearray()
+        async for chunk in request.stream():
+            raw.extend(chunk)
+            if len(raw)>1024*1024:
+                raise HTTPException(413,"Webhook payload too large.")
+        expected="sha256="+hmac.new(webhook_secret.encode(),raw,hashlib.sha256).hexdigest()
+        supplied=request.headers.get("X-Hub-Signature-256","")
+        if not supplied.isascii() or not hmac.compare_digest(expected,supplied):
+            raise HTTPException(401,"Invalid webhook signature.")
+        if request.headers.get("X-GitHub-Event")!="pull_request":
+            return {"status":"ignored"}
+        delivery=request.headers.get("X-GitHub-Delivery","")
+        if not KEY.fullmatch(delivery) or len(delivery)>100:
+            raise HTTPException(400,"Invalid delivery identifier.")
+        try:
+            payload=json.loads(raw)
+            if payload["action"] not in {"opened","reopened","synchronize","ready_for_review"}:
+                return {"status":"ignored"}
+            event=payload["pull_request"]
+            result=await run_in_threadpool(store.webhook,payload["installation"]["id"],payload["repository"]["full_name"],event["head"]["sha"],delivery,event["number"])
+            return {"id":result["id"]}
+        except ValueError as exc:
+            raise error(exc) from None
+        except (KeyError,TypeError):
+            raise HTTPException(400,"Malformed webhook payload.") from None
+    if dist and (Path(dist)/"index.html").is_file():
+        dist=Path(dist)
+        @app.get("/",include_in_schema=False)
+        def root():
+            return RedirectResponse("/enterprise")
+        @app.get("/enterprise",include_in_schema=False)
+        def dashboard():
+            return FileResponse(dist/"index.html")
+        if (dist/"assets").is_dir():
+            app.mount("/assets",StaticFiles(directory=dist/"assets"),name="assets")
+    return app
+
+def configured_store():
+    return Store(os.environ.get("VERIOPS_DATABASE_URL"),os.environ.get("VERIOPS_REPOSITORY_ROOT"))
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    sub=parser.add_subparsers(dest="command",required=True)
+    sub.add_parser("init")
+    tenant=sub.add_parser("key-create")
+    tenant.add_argument("tenant")
+    tenant.add_argument("--role",choices=["viewer","operator"],required=True)
+    reg=sub.add_parser("project-add")
+    reg.add_argument("tenant")
+    reg.add_argument("name")
+    reg.add_argument("root")
+    reg.add_argument("--github-repo")
+    reg.add_argument("--installation-id",type=int)
+    api=sub.add_parser("serve")
+    api.add_argument("--host",default="127.0.0.1")
+    api.add_argument("--port",type=int,default=8080)
+    api.add_argument("--dist",default="frontend/dist")
+    worker=sub.add_parser("worker")
+    worker.add_argument("--once",action="store_true")
+    args=parser.parse_args()
+    store=configured_store()
+    if args.command=="init":
+        store.initialize()
+    elif args.command=="key-create":
+        token=secrets.token_urlsafe(40)
+        store.provision(args.tenant,args.role,token)
+        print(token)
+    elif args.command=="project-add":
+        print(store.register(args.tenant,args.name,args.root,args.github_repo,args.installation_id))
+    elif args.command=="serve":
+        import uvicorn
+        uvicorn.run(create_app(store,os.environ.get("VERIOPS_GITHUB_WEBHOOK_SECRET"),args.dist),host=args.host,port=args.port,access_log=False)
+    elif args.once:
+        work_once(store)
+    else:
+        while True:
+            if not work_once(store):
+                time.sleep(2)
+
+if __name__=="__main__":
+    main()

@@ -6,10 +6,17 @@ import threading
 import time
 from urllib.request import Request, urlopen
 from veriops.server import AuditStore, make_server
+from veriops.projects import ProjectRegistry
+import subprocess
+import sys
 
 root = Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory() as tmp:
-    store = AuditStore(root, tmp)
+    target = Path(tmp)/'target'
+    recipe = subprocess.check_output([sys.executable,str(root/'tests/qa_checkout.py'),str(target)],text=True).strip()
+    registry = ProjectRegistry(Path(tmp)/'projects.json')
+    registry.add('qa-target',target,recipe,trusted=True)
+    store = AuditStore(root, Path(tmp)/'runs', registry=registry)
     with make_server(store, port=0, dist=root / 'frontend/dist') as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -17,9 +24,9 @@ with tempfile.TemporaryDirectory() as tmp:
         try:
             with urlopen(base + '/', timeout=10) as response:
                 assert '<div id="root">' in response.read().decode()
-            with urlopen(base + '/api/system-map', timeout=10) as response:
-                assert len(json.load(response)['routes']) == 2
-            req = Request(base + '/api/runs', data=b'{"recipe":"demo"}', headers={'Content-Type':'application/json'})
+            with urlopen(base + '/api/system-map?project=qa-target', timeout=10) as response:
+                assert json.load(response)['services'][0]['file']=='src/service.py'
+            req = Request(base + '/api/runs', data=b'{"project_id":"qa-target","mode":"heal"}', headers={'Content-Type':'application/json'})
             with urlopen(req, timeout=10) as response:
                 assert response.status == 202
                 run_id = json.load(response)['id']

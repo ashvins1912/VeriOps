@@ -1,4 +1,4 @@
-"""Local-only HTTP dashboard for the trusted demo recipe."""
+"""Local-only HTTP dashboard for explicitly registered repositories."""
 import argparse
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -38,7 +38,7 @@ class AuditStore:
         self.directory = Path(directory).resolve()
         self.directory.mkdir(parents=True, exist_ok=True)
         self.runner = runner
-        self.registry = registry or ProjectRegistry(self.root / '.veriops/projects.json', self.root)
+        self.registry = registry or ProjectRegistry(self.root / '.veriops/projects.json')
         self.lock = threading.RLock()
         self.active = None
         for run in self.list():
@@ -54,7 +54,7 @@ class AuditStore:
     def list(self, project_id=None):
         with self.lock:
             records = [read_json(p) for p in self.directory.glob('*/run.json')]
-            return sorted((r for r in records if isinstance(r, dict) and 'created_at' in r and (project_id is None or r.get('project_id','demo') == project_id)), key=lambda r: r['created_at'], reverse=True)
+            return sorted((r for r in records if isinstance(r, dict) and 'created_at' in r and (project_id is None or r.get('project_id') == project_id)), key=lambda r: r['created_at'], reverse=True)
 
     def detail(self, run_id):
         if not re.fullmatch(r'[0-9a-f]{32}', run_id):
@@ -83,7 +83,7 @@ class AuditStore:
                 result['candidate_recipe'] = read_json(folder / 'proposal/recipe.json')
             return result
 
-    def start(self, project_id='demo', mode='heal'):
+    def start(self, project_id, mode='heal'):
         project = self.registry.get(project_id)
         if mode not in ('scan','heal') or (mode == 'heal' and (not project['recipe'] or not project['trusted'])):
             raise ValueError('Project is not enabled for this operation.')
@@ -104,7 +104,7 @@ class AuditStore:
         if not isinstance(body,dict) or set(body) != required or body['send_source'] is not True:
             raise ValueError('Explicit source disclosure consent is required.')
         project_id, kind = body['project_id'], body['kind']
-        if not isinstance(project_id,str) or project_id == 'demo' or kind not in ('test','patch') or body['adapter'] not in ADAPTERS:
+        if not isinstance(project_id,str) or kind not in ('test','patch') or body['adapter'] not in ADAPTERS:
             raise ValueError('Select a real project and supported proposal type.')
         project = self.registry.get(project_id)
         if kind == 'patch' and not project['trusted']:
@@ -207,7 +207,7 @@ def make_server(store, port=8000, dist=None, access=None):
                 return
             parsed = urlsplit(self.path)
             path = parsed.path
-            project_id = parse_qs(parsed.query).get('project', ['demo'])[0]
+            project_id = parse_qs(parsed.query).get('project', [''])[0]
             role = self.authorized('read') if path.startswith('/api/') else None
             if path.startswith('/api/') and role is None:
                 return
@@ -265,9 +265,7 @@ def make_server(store, port=8000, dist=None, access=None):
                     except RuntimeError:
                         self.error(409, 'An audit is already running.')
                     return
-                if body == {'recipe': 'demo'}:
-                    project_id, mode = 'demo', 'heal'
-                elif isinstance(body, dict) and set(body) == {'project_id', 'mode'} and isinstance(body['project_id'], str) and isinstance(body['mode'], str):
+                if isinstance(body, dict) and set(body) == {'project_id', 'mode'} and isinstance(body['project_id'], str) and isinstance(body['mode'], str):
                     project_id, mode = body['project_id'], body['mode']
                 else:
                     raise ValueError()
@@ -289,8 +287,6 @@ def main():
     parser.add_argument('--port', type=int, default=8000)
     args = parser.parse_args()
     root = Path(args.root).resolve()
-    if not (root / 'recipes/demo.json').is_file():
-        parser.error('Run from a full VeriOps Git checkout.')
     store = AuditStore(root, root / '.veriops/runs')
     with make_server(store, args.port, root / 'frontend/dist') as server:
         print(f'VeriOps API: http://127.0.0.1:{server.server_port}', flush=True)
