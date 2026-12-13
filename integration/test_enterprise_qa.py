@@ -189,7 +189,9 @@ def test_tenant_worker_budget_and_queued_cancellation(tmp_path,monkeypatch):
     project=store.register(tenant,"Budget fixture",root)
     ids=[store.enqueue(tenant,project,ref,"budget-"+uuid4().hex,"operator")["id"] for _ in range(3)]
     other=str(uuid4());store.provision(other,"operator",secrets.token_urlsafe(40))
-    other_project=store.register(other,"Second budget fixture",root)
+    other_root=tmp_path/"other-repo"
+    subprocess.run(["git","clone","--local","-q",str(root),str(other_root)],check=True)
+    other_project=store.register(other,"Second budget fixture",other_root)
     other_id=store.enqueue(other,other_project,ref,"budget-"+uuid4().hex,"operator")["id"]
     monkeypatch.setenv("VERIOPS_TENANT_ACTIVE_SCANS","1")
     with ThreadPoolExecutor(max_workers=3) as pool:
