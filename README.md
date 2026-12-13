@@ -262,8 +262,9 @@ The local registry and audit-run indexes now use SQLite in .veriops/veriops.db (
 the legacy files remain as migration backups, not authoritative records. Exact
 verified patches and evidence artifacts remain in the existing run directories.
 Back up the state directory before upgrading. Stop the old server before migration.
-Metadata hashes detect accidental corruption, not a malicious writer who can also
-rewrite the hash. SQLite is local-only; the enterprise service still uses PostgreSQL.
+Metadata hashes and a chained local event ledger detect ordinary corruption or
+inconsistent modification. An attacker with database write access can recompute
+the chain; external signed anchoring is still required for adversarial tamper evidence. SQLite is local-only; the enterprise service still uses PostgreSQL.
 
 ~~~bash
 python -m veriops.doctor
@@ -284,8 +285,9 @@ coverage. It does not scan uncommitted changes or distinguish pre-existing findi
 within changed files. With no explicit base it uses GitLab merge-request base,
 GitHub target ref, or the first parent of HEAD. Fetch adequate history before CI.
 The SARIF report contains static review leads; source-located taint chains are
-included only when the analyzer supplies them, not invented. Existing heuristics
-do not provide complete interprocedural taint analysis.
+included only when the analyzer supplies them, not invented. The Python PHI logging analyzer additionally traces bounded, statically resolved
+same-module direct calls (up to four call transitions); dynamic dispatch, imports,
+cross-language and cross-service propagation remain outside that coverage.
 
 ### GitHub Actions example
 
@@ -344,11 +346,14 @@ versions and failed-job ingestion behavior. Live external uploads are not verifi
 
 Ctrl+K / Cmd+K opens the command palette; search and Enter selects the first
 enabled command, Escape closes the dialog. The onboarding checklist guides real
-repo connection, scan and reproduction. Triage shows structural evidence and
-a source location, pre-fills a fix plan, and copies a scoped MCP prompt. RED
+repo connection, scan and reproduction. Triage shows structural evidence and a source location, optionally requests an
+operator-only current-commit preview with literals/comments masked, displays actual
+bounded taint chains, pre-fills a fix plan, and copies a scoped MCP prompt. RED
 evidence and execution/source disclosure consent are still required. The scorecard
 uses latest complete scanned snapshots and historical verified patch outcomes;
 no scan or missing denominator is shown as not measured. It is not HIPAA
 certification, ROI savings, or a measure of actual production incidents.
 See docs/ARCHITECTURE_AND_GAP_AUDIT.md for prioritized findings and outstanding
 enterprise, accessibility and sandbox gates.
+
+Legacy backup JSON files are retained for rollback and may contain historical material; inspect and securely archive them. Stop old servers before migration. POSIX dead-process recovery uses PID checks; on Windows or PID reuse, stale reservations may need explicit offline recovery. The SQLite reservations coordinate local API instances using the same state namespace, not arbitrary external Git clients or untrusted test processes.

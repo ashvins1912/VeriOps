@@ -92,7 +92,7 @@ def inventory(root, ref=None, policy_rules=None, snapshot=None):
     out["policy_violations"]=evaluate(sources,policy_rules if policy_rules is not None else load_packs())
     out["policy_skipped_files"]=skipped
     out.update(revision=ref,languages=languages,scanned_files=len(sources),skipped_files=skipped,
-               coverage="Committed tracked sources; Python AST and Java/JS/TS/SQL heuristics. Review leads are not confirmed vulnerabilities.")
+               coverage="Committed tracked sources; Python AST, bounded same-module direct-call PHI traces, and Java/JS/TS/SQL heuristics. Review leads are not confirmed vulnerabilities.")
     return out
 
 class ProjectRegistry:

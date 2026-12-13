@@ -20,7 +20,8 @@ def test_migration_and_concurrent_transactions(tmp_path):
     store.migrate_projects(legacy)
     records=store.projects(str(legacy))
     assert len(records)==21 and "auth_token" not in records["old"]
-    with store.connect() as conn:
+    from contextlib import closing
+    with closing(store.connect()) as conn:
         assert conn.execute("PRAGMA journal_mode").fetchone()[0]=="wal"
         assert conn.execute("PRAGMA busy_timeout").fetchone()[0]==5000
 
@@ -102,3 +103,17 @@ def test_http_rate_limit(tmp_path):
             assert err.value.code==429
         finally:
             server.shutdown();thread.join(timeout=5)
+
+
+def test_local_audit_chain_detects_metadata_event_tampering(tmp_path):
+    state=StateStore(tmp_path/"veriops.db")
+    with state.edit_projects("registry") as projects:
+        projects["actual"]={"root":"/repo","recipe":None}
+    record={"id":"a"*32,"status":"running","created_at":"2026-01-01"}
+    state.save_run("runs",record)
+    state.save_run("runs",{**record,"status":"verified"})
+    result=state.audit_integrity()
+    assert result["valid"] and result["events_checked"]==3
+    with state.transaction() as conn:
+        conn.execute("UPDATE audit_events SET action='modified' WHERE seq=2")
+    assert not state.audit_integrity()["valid"]

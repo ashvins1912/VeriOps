@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 import threading
 from urllib.parse import urlsplit, parse_qs
-from .projects import ProjectRegistry
+from .projects import ProjectRegistry,revision
 from .access import AccessPolicy
 from uuid import uuid4
 
@@ -342,7 +342,18 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
                 except Exception:
                     self.error(503,'Finding preview unavailable.')
             elif path == '/api/metrics':
-                self.send_data(200,scorecard(store.registry.list(),store.list(),store.detail))
+                try:
+                    projects=store.registry.list()
+                    for project in projects:
+                        try:
+                            project['current_revision']=revision(store.registry.get(project['id'])['root'])
+                        except Exception:
+                            project['current_revision']='unavailable'
+                    result=scorecard(projects,store.list(),store.detail)
+                    result['audit_integrity']=store.state.audit_integrity()
+                    self.send_data(200,result)
+                except Exception:
+                    self.error(503,'Metrics or metadata integrity unavailable.')
             elif path == '/api/export/sarif':
                 try:
                     self.send_data(200,export_sarif(store.registry.inventory(project_id)))
