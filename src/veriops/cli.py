@@ -129,6 +129,8 @@ def main():
             from .provenance import verify
             claimed=json.loads(read_spec(args.manifest))
             patch=Path(args.patch).read_bytes() if args.patch else None
+            if isinstance(claimed,dict) and "provenance" in claimed:
+                claimed=claimed["provenance"]
             valid=verify(Path(args.root),claimed,patch)
             emit({"valid":valid,"coverage_complete":bool(claimed.get("complete")) if valid else False},args.output)
             return 0 if valid else 1

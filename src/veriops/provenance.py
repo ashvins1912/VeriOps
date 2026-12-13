@@ -4,6 +4,7 @@ import hmac
 import json
 import os
 import re
+import subprocess
 from .projects import git,revision
 from .policy_engine import load_packs,gate_packs
 
@@ -39,4 +40,4 @@ def verify(root,claimed,patch=None):
     try:
         expected=manifest(root,claimed["revision"],claimed["policy_packs"],patch)
         return hmac.compare_digest(canonical(expected),canonical(claimed))
-    except (KeyError,ValueError,OSError):return False
+    except (KeyError,ValueError,OSError,subprocess.SubprocessError,TypeError):return False

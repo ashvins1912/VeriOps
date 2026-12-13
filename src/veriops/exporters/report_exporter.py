@@ -17,11 +17,11 @@ def build_report(root,packs=None):
     rows=[]
     for group in (snap["policy_violations"],snap.get("findings",[]),defects["findings"],migrations["findings"]):
         for item in group:
-            rows.append({"rule_id":item.get("rule_id",item.get("rule","REVIEW")),"severity":item.get("severity","MEDIUM"),"file":item.get("file",""),"line":item.get("line",1),"remediation":item.get("remediation_principle", "Review the indicated static lead and reproduce before changing source.")})
+            rows.append({"rule_id":item.get("rule_id",item.get("rule","REVIEW")),"severity":item.get("severity","MEDIUM"),"file":item.get("file",""),"line":item.get("line",1),"remediation":item.get("remediation_principle", "Review the indicated static lead and reproduce before changing source."),"taint_locations":[{"file":step["file"],"line":step["line"]} for step in item.get("taint_chain",[])]})
     # AIBOM inventory is independent; refuse mixed revisions.
     bom=aibom(root)
     if next((p["value"] for p in bom["metadata"]["properties"] if p["name"]=="veriops:revision"),None)!=ref:raise ValueError("Revision changed during report.")
-    return redact_data({"revision":ref,"severity_counts":dict(Counter(x["severity"] for x in rows)),"findings":rows,"aibom":[{"name":x["name"],"type":x["type"]} for x in bom["components"]],"provenance":manifest(root,ref,packs),"limitations":"Static review leads only. No raw source or candidate diff is included; use existing verified patch evidence separately."})
+    return redact_data({"revision":ref,"coverage":{"source_files":snap["scanned_files"],"source_skipped":snap.get("skipped_files",0),"policy_skipped":snap.get("policy_skipped_files",0),"defect_skipped":defects["skipped"],"migration_skipped":migrations["skipped"],"parse_error_count":len(snap.get("parse_errors",[])),"historical_fix_rate":None},"severity_counts":dict(Counter(x["severity"] for x in rows)),"findings":rows,"aibom":[{"name":x["name"],"type":x["type"]} for x in bom["components"]],"provenance":manifest(root,ref,packs),"limitations":"Static review leads only. No raw source or candidate diff is included; use existing verified patch evidence separately."})
 
 def render(report,format):
     report=redact_data(report)
@@ -46,7 +46,7 @@ def render(report,format):
         ws.freeze_panes="A2";ws.auto_filter.ref=ws.dimensions
         for i,width in enumerate(widths,1):ws.column_dimensions[get_column_letter(i)].width=width
         return ws
-    sheet("Executive Summary",["Metric","Value"],[["Revision",report["revision"]],*report["severity_counts"].items(),["Manifest SHA-256",report["provenance"]["manifest_sha256"]],["Scope",report["limitations"]]],[30,95])
+    sheet("Executive Summary",["Metric","Value"],[["Revision",report["revision"]],*report["severity_counts"].items(),["Manifest SHA-256",report["provenance"]["manifest_sha256"]],*report["coverage"].items(),["Scope",report["limitations"]]],[30,95])
     fs=report["findings"]
     ws=sheet("Defects & Findings",["Rule","Severity","File","Line","Remediation"],[[f[k] for k in ("rule_id","severity","file","line","remediation")] for f in fs],[24,16,55,12,90])
     for row in ws.iter_rows(min_row=2):

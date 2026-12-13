@@ -518,3 +518,87 @@ Open Repository status from the sidebar or command palette to see every connecte
 ## Universal VeriOps 4.0
 
 See [Universal workspace, AI security, AIBOM, migration, requirements and QA Lab guide](docs/UNIVERSAL_4.md) for supported commands, setup and limitations.
+
+## VeriOps 5.0 release candidate — defect review, scoped repair and reports
+
+The release branch extends the existing workspace, provider, compliance, QA Lab,
+repository milestones and Docker workflows. Use the Docker quick start above;
+no API key or database is required for local scans. The enterprise QA Compose
+profile remains separate. Local startup is not a public SaaS deployment.
+
+### Defects, cryptography and reports
+
+~~~bash
+veriops defect-audit --root /path/to/repo
+veriops discover --root /path/to/repo --policy-pack hipaa_phi,tenant_isolation,change_guardrails,ai_security,pqc_and_zero_trust
+veriops export --root /path/to/repo --format md --output report.md
+veriops export --root /path/to/repo --format json --output report.json
+veriops export --root /path/to/repo --format xlsx --output report.xlsx
+veriops verify-provenance --root /path/to/repo --manifest report.json
+veriops generate-shield --root /path/to/repo --output reviewed-shield
+~~~
+
+Choose the optional PQC/zero-trust pack in Workspace & QA Lab and save the
+repository profile to apply it to verification. It flags recognizable legacy
+crypto, weak key configuration and disabled TLS verification; it does not
+certify cryptographic or post-quantum readiness. Defect analysis is bounded
+AST/pattern matching, not universal control-flow analysis.
+
+Reports combine current committed static findings, policy findings, migration
+risks and AIBOM references. Excel has four styled/filterable sheets. No raw
+source, provider credentials, test fixtures or candidate diff bytes are included
+in these reports; use the existing separately verified patch download. Source
+paths and model names may still be sensitive; treat exports as confidential.
+Pattern redaction cannot guarantee detection of arbitrary PII/PHI. Coverage
+limits and unavailable historical measures are explicit.
+
+Provenance includes SHA-256 hashes of bounded tracked Git blobs, an ordered
+Merkle tree, selected policy digests and an optional exact patch digest.
+Omitted blobs are counted and completeness is false when any are omitted.
+Set a separate high-entropy VERIOPS_PROVENANCE_HMAC_KEY (at least 32 characters)
+in the trusted local environment for authenticated manifests; verify with the
+same key. Without it the manifest is an integrity checksum, not a signature;
+HMAC is not a public-key signature, external attestation or immutable ledger.
+Verification reconstructs the recorded commit and current policy definitions,
+not the mutable working tree. Keep the original manifest and exact patch bytes.
+
+Runtime Shield generates deliberately restrictive deny-all NetworkPolicy and
+seccomp scaffolds plus a checklist, **not deployable workload-specific profiles**.
+No network-flow/syscall evidence has been measured. Review and test the actual
+workload's required connections and syscall allowlist before applying anything.
+
+### Scoped zero-test repair (host CLI with Docker)
+
+The initial autonomous repair capability recognizes only a narrow, simple
+Python function with an empty mutable list default, one literal append and
+return of the same list. It creates a fixed synthetic characterization and
+reproduction harness and attempts up to three discovered candidates. It requires
+explicit trusted execution, an immutable local Docker image ID, no existing
+recognized test suite and complete bounded Python inventory. It does not invent
+tests for arbitrary Java/JS/SQL or use AI-generated executable code.
+
+~~~bash
+docker build -t veriops:local .
+export VERIOPS_HEAL_SANDBOX_IMAGE="$(docker image inspect --format '{{.Id}}' veriops:local)"
+veriops auto-heal --root /path/to/repo --confirm-trusted-code --output scoped-result.json
+~~~
+
+Run this CLI from the host with the native Python package installed. The
+sandbox uses --network none, read-only filesystem and input mount, no
+capabilities, non-root UID, PID/memory/CPU/time bounds and no implicit image
+pull. The local dashboard container intentionally has no Docker socket; do
+not mount it to enable repair. A host-native dashboard can invoke the configured
+sandbox with explicit repository authorization. Docker access itself is a
+privileged host operation: use a reviewed local runtime and image, not a
+remote/untrusted daemon.
+
+A result of verified_scoped means the fixed harness failed RED and passed GREEN,
+preserved caller-provided list identity and data, and passed static candidate
+policy gates. It is not a full application regression or a general verified
+remediation. No changes are applied to the live checkout. Existing test suites
+must use the reviewed full RED/GREEN verification workflow instead. Unsupported
+cases fail closed. The Docker job runs a real isolated scoped reproduction test;
+ordinary pytest runs skip it unless an approved image is configured.
+
+See [release assessment](docs/RELEASE_5_ASSESSMENT.md) for explicit acceptance
+gates and outstanding enterprise engineering boundaries.

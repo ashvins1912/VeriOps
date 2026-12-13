@@ -101,6 +101,8 @@ def auto_heal(root,confirm_trusted_code=False,packs=None):
                 if sandbox_test(image,(checkout/option["file"]).read_text(encoding="utf-8"),option)!=0:
                     evidence.append({"file":option["file"],"status":"green_failed"});continue
                 diff=option["diff"]
+                if redact_secrets(diff)!=diff:
+                    evidence.append({"file":option["file"],"status":"sensitive_patch_blocked"});continue
                 digest=hashlib.sha256(diff.encode()).hexdigest()
                 evidence.append({"file":option["file"],"status":"verified_scoped","red_exit":17,"green_exit":0,"patch_sha256":digest})
                 verified.append((static["blast_radius"]["lines_changed"],option["file"],diff,digest))
@@ -108,4 +110,5 @@ def auto_heal(root,confirm_trusted_code=False,packs=None):
             evidence.append({"file":option["file"],"status":"sandbox_or_gate_unavailable"})
     if not verified:return {"status":"blocked","revision":ref,"candidates":evidence,"reason":"No candidate passed the isolated scoped checks."}
     _,file,diff,digest=min(verified)
-    return {"status":"verified_scoped","revision":ref,"file":file,"patch":diff,"patch_sha256":digest,"candidates":evidence,"coverage":"Fixed characterization and reproduction for one simple Python function; not a full application regression or semantic approval. Review manually before applying."}
+    from .provenance import manifest
+    return {"status":"verified_scoped","revision":ref,"file":file,"provenance":manifest(root,ref,packs,diff.encode()),"patch":diff,"patch_sha256":digest,"candidates":evidence,"coverage":"Fixed characterization and reproduction for one simple Python function; not a full application regression or semantic approval. Review manually before applying."}

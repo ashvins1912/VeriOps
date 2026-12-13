@@ -62,6 +62,16 @@ test('guided onboarding, keyboard palette, actual triage and measured scorecard'
     await page.getByLabel('Audit type').selectOption('aibom');
     await page.getByRole('button',{name:'Run AI bill of materials'}).click();
     await expect(page.getByRole('heading',{name:'AI bill of materials results',level:3,exact:true})).toBeVisible();
+    await page.getByLabel('Audit type').selectOption('defects');
+    await page.getByRole('button',{name:'Run Static defect diagnosis'}).click();
+    await expect(page.getByRole('heading',{name:'Static defect diagnosis results'})).toBeVisible();
+    await page.getByLabel('Audit type').selectOption('runtime-shield');
+    await page.getByRole('button',{name:'Run Runtime security templates'}).click();
+    await expect(page.getByRole('button',{name:'NetworkPolicy template'})).toBeVisible();
+    const [xlsx]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Export report XLSX',exact:true}).click()]);
+    expect(xlsx.suggestedFilename()).toBe('veriops-report.xlsx');
+    await page.getByLabel('Audit type').selectOption('auto-heal');
+    await expect(page.getByRole('button',{name:'Run Scoped zero-test repair'})).toBeDisabled();
     await page.getByLabel('Audit type').selectOption('load-test');
     await expect(page.getByRole('button',{name:'Run Load test'})).toBeDisabled();
   }finally{rmSync(root,{recursive:true,force:true})}
