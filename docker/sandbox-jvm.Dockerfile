@@ -1,0 +1,16 @@
+# QA fixture dependencies only. Production use requires a separately reviewed image.
+FROM gradle:8.14.3-jdk17 AS gradle
+FROM maven:3.9.9-eclipse-temurin-17
+COPY --from=gradle /opt/gradle /opt/gradle
+ENV PATH="/opt/gradle/bin:${PATH}"
+RUN apt-get update && apt-get install -y --no-install-recommends python3 && ln -s /usr/bin/python3 /usr/local/bin/python && rm -rf /var/lib/apt/lists/*
+COPY docker/sandbox-jvm-fixture /fixture
+WORKDIR /fixture
+RUN mkdir -p /opt/veriops/m2 /opt/veriops/gradle-cache \
+ && mvn --batch-mode --no-transfer-progress -Dmaven.repo.local=/opt/veriops/m2 clean verify \
+ && gradle --no-daemon --console=plain --gradle-user-home /opt/veriops/gradle-cache clean test \
+ && rm -rf /opt/veriops/gradle-cache/daemon /opt/veriops/gradle-cache/workers \
+ && find /opt/veriops/gradle-cache -name '*.lock' -delete \
+ && chmod -R a+rX /opt/veriops
+WORKDIR /
+USER 65534:65534

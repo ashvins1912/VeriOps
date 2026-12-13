@@ -46,13 +46,13 @@ def parse_reports(paths, exit_code):
 
 def native_run(root, output, name, adapter, config=None):
     if isolated_enabled():
-        if adapter!="node":raise ValueError("Selected adapter is unavailable in offline Docker execution mode; no native fallback.")
+        if adapter not in {"node","maven","gradle","playwright"}:raise ValueError("Selected adapter is unavailable in offline Docker execution mode; no native fallback.")
         root,output=Path(root).resolve(),Path(output).resolve()
         output.mkdir(parents=True,exist_ok=True)
         xml=output/f"{name}.xml"
         xml.unlink(missing_ok=True)
         try:
-            result=run_isolated(root,adapter,xml)
+            result=run_isolated(root,adapter,xml,config=config)
             evidence=parse_reports([xml],result.returncode)
         finally:
             xml.unlink(missing_ok=True)
