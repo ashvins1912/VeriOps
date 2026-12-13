@@ -111,7 +111,7 @@ class ProjectRegistry:
         validate_project_id(project_id)
         root=Path(root).resolve(strict=True)
         fields={"provider","remote_url","default_branch","clone_mode","connected_via","last_synced_at","trust_execution"}
-        if set(metadata)!=fields:
+        if not fields<=set(metadata) or set(metadata)-fields-{"ref_type","checked_out_ref","head_sha","pinned_immutable_ref"}:
             raise ValueError("Invalid managed metadata.")
         revision(root)
         with self.lock, self.state.edit_projects(self.namespace) as records:
@@ -121,7 +121,7 @@ class ProjectRegistry:
         return self.public(project_id)
 
     def update_managed(self,project_id,metadata):
-        if set(metadata)-{"clone_mode","last_synced_at"}:
+        if set(metadata)-{"clone_mode","last_synced_at","ref_type","checked_out_ref","head_sha","pinned_immutable_ref","default_branch","trusted","trust_execution","recipe"}:
             raise ValueError("Invalid update.")
         with self.lock, self.state.edit_projects(self.namespace) as records:
             if project_id not in records or records[project_id].get("connected_via")!="web":
@@ -170,7 +170,7 @@ class ProjectRegistry:
         return {**record,"root":Path(record["root"]),"recipe":Path(record["recipe"]) if record["recipe"] else None,"trusted":record.get("trusted",bool(record["recipe"]))}
     def public(self,project_id):
         item=self.get(project_id)
-        metadata={k:item[k] for k in ("provider","remote_url","default_branch","clone_mode","last_synced_at") if k in item}
+        metadata={k:item[k] for k in ("provider","remote_url","default_branch","clone_mode","last_synced_at","ref_type","checked_out_ref","head_sha","pinned_immutable_ref","trusted_at","trusted_head_sha","starter_recipe") if k in item}
         return {"id":project_id,"name":project_id,
                 "can_heal":item["recipe"] is not None and item["trusted"],"can_execute":item["trusted"],"kind":"repository","connected_via":item.get("connected_via","cli"),"trust_execution":item["trusted"],**metadata}
     def list(self):

@@ -43,6 +43,8 @@ class Handler(socketserver.StreamRequestHandler):
                 return
             # Each credential can be retrieved once for this invocation.
             data=broker.values.pop(kind)
+            if broker.used is not None:
+                broker.used.append(kind)
             try:
                 self.wfile.write(data);self.wfile.write(b"\n")
             finally:
@@ -51,7 +53,7 @@ class Handler(socketserver.StreamRequestHandler):
             pass
 
 @contextmanager
-def askpass_env(username,token,ttl=180):
+def askpass_env(username,token,ttl=180,used=None):
     if token is None:
         yield {}
         return
@@ -65,7 +67,7 @@ def askpass_env(username,token,ttl=180):
                 fd=os.open(file,os.O_CREAT|os.O_EXCL|os.O_WRONLY,mode)
                 with os.fdopen(fd,"w",encoding="utf-8",newline="\n") as out:out.write(content)
             with Broker(("127.0.0.1",0),Handler) as broker:
-                broker.values=values;broker.nonce=secrets.token_urlsafe(32);broker.deadline=time.monotonic()+ttl
+                broker.values=values;broker.used=used;broker.nonce=secrets.token_urlsafe(32);broker.deadline=time.monotonic()+ttl
                 thread=threading.Thread(target=broker.serve_forever,kwargs={"poll_interval":.05},daemon=True);thread.start()
                 try:
                     yield {"GIT_ASKPASS":launcher.as_posix(),"VERIOPS_ASKPASS_PORT":str(broker.server_address[1]),"VERIOPS_ASKPASS_NONCE":broker.nonce}
