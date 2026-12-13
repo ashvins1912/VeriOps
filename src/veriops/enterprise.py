@@ -10,7 +10,7 @@ import secrets
 import subprocess
 import time
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager,asynccontextmanager
 from psycopg import sql
 from uuid import uuid4
 
@@ -393,9 +393,14 @@ class ScanRequest(BaseModel):
     revision: str=Field(min_length=40,max_length=40)
 
 def create_app(store,webhook_secret=None,dist=None):
-    app=FastAPI(title="VeriOps Enterprise Control Plane",version="1.0.0")
+    @asynccontextmanager
+    async def lifespan(app):
+        try:
+            yield
+        finally:
+            store.tracing.shutdown()
+    app=FastAPI(title="VeriOps Enterprise Control Plane",version="1.0.0",lifespan=lifespan)
     telemetry=RequestMetrics()
-    app.add_event_handler('shutdown',store.tracing.shutdown)
     def principal(authorization: Annotated[str|None,Header()]=None):
         value=store.authenticate(authorization)
         if not value:

@@ -337,10 +337,15 @@ def test_trace_context_crosses_durable_scan_queue_without_public_metadata(tmp_pa
         with tracing.span("http.request"):
             queued=store.enqueue(tenant,project,ref,"trace-"+uuid4().hex,"operator")
         assert "traceparent" not in queued
+        # The global queue must be clean before claiming this test's job.
+        # Never silently consume another test's job or skip the worker path.
         assert work_once(store)
         assert store.run(tenant,queued["id"])["status"]=="scanned"
         assert "traceparent" not in store.run(tenant,queued["id"])
         parent,child=exporter.get_finished_spans()
         assert child.name=="scan.execute" and child.context.trace_id==parent.context.trace_id
         assert child.parent.span_id==parent.context.span_id
-    finally:tracing.shutdown()
+    finally:
+        if "queued" in locals() and store.run(tenant,queued["id"])["status"]=="queued":
+            store.cancel_queued(tenant,queued["id"],"operator")
+        tracing.shutdown()

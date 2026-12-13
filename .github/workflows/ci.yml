@@ -168,7 +168,14 @@ jobs:
           python -m pytest -q tests/test_isolated_adapters.py
       - name: Build reviewed JVM fixture image and verify offline adapters
         run: |
-          docker build -f docker/sandbox-jvm.Dockerfile -t veriops:jvm-fixture .
+          # Retry only the dependency-image preparation, never a failed verification.
+          for attempt in 1 2 3; do
+            if docker build -f docker/sandbox-jvm.Dockerfile -t veriops:jvm-fixture .; then
+              break
+            fi
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            sleep "$((attempt * 30))"
+          done
           export VERIOPS_JVM_SANDBOX_IMAGE=$(docker image inspect --format '{{.Id}}' veriops:jvm-fixture)
           VERIOPS_EXECUTION_MODE=docker python -m pytest -q integration/test_native.py -k "maven or gradle"
       - name: Build preserved enterprise target
