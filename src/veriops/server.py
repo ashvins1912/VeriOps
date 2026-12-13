@@ -10,6 +10,8 @@ import mimetypes
 from pathlib import Path
 import re
 import threading
+import time
+from .telemetry import RequestMetrics
 import logging
 import sqlite3
 import subprocess
@@ -339,6 +341,7 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
     access = access if access is not None else AccessPolicy.from_env()
     dist = Path(dist).resolve() if dist else None
     limiter=limiter if limiter is not None else RateLimiter()
+    telemetry=RequestMetrics()
 
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
@@ -352,8 +355,10 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
             if isinstance(body, dict) or isinstance(body, list):
                 body = json.dumps(redact_data(body)).encode()
             self._response_started=True
+            self._status_code=status
             self.send_response(status)
             self.send_header('Content-Type', kind)
+            self.send_header('X-Request-ID',getattr(self,'_request_id',uuid4().hex))
             self.send_header('Content-Length', str(len(body)))
             self.send_header('Cache-Control', 'no-store')
             self.send_header('X-Content-Type-Options', 'nosniff')
@@ -362,7 +367,7 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
             self.wfile.write(body)
 
         def error(self, status, message):
-            self.send_data(status, {'error': message})
+            self.send_data(status, {'error': message,'request_id':getattr(self,'_request_id',None),'retryable':status in (408,429,503,504)})
 
         def allowed(self):
             hosts = {f'127.0.0.1:{self.server.server_port}', f'localhost:{self.server.server_port}'}
@@ -391,6 +396,9 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
 
         def dispatch(self,handler):
             self._response_started=False
+            self._request_id=uuid4().hex
+            self._status_code=None
+            started=time.monotonic()
             try:
                 handler()
             except (BrokenPipeError,ConnectionResetError):
@@ -404,6 +412,8 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
                         self.error(503,'Operation unavailable. Check local repository and state, then retry.')
                     except OSError:
                         pass
+            finally:
+                telemetry.observe(self._status_code,time.monotonic()-started)
 
         def do_GET(self):
             self.dispatch(self.get_request)
@@ -489,6 +499,8 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
             elif path == '/api/accuracy-benchmark':
                 from .accuracy_benchmark import benchmark
                 self.send_data(200,benchmark())
+            elif path == '/api/telemetry':
+                self.send_data(200,telemetry.prometheus(),'text/plain; version=0.0.4; charset=utf-8')
             elif path == '/api/metrics':
                 try:
                     projects=store.registry.list()
@@ -523,7 +535,13 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
             elif path == '/api/runs':
                 try:
                     store.registry.get(project_id)
-                    self.send_data(200, store.list(project_id))
+                    params=parse_qs(parsed.query)
+                    if 'limit' in params or 'before' in params:
+                        limit=int(params.get('limit',['100'])[0])
+                        before=params.get('before',[None])[0]
+                        self.send_data(200,store.state.runs_page(store.namespace,project_id,limit,before))
+                    else:
+                        self.send_data(200, store.list(project_id))
                 except ValueError:
                     self.error(400, 'Unknown project.')
             elif path.startswith('/api/runs/'):

@@ -33,7 +33,7 @@ def redact_data(value):
     if isinstance(value,list):
         return [redact_data(v) for v in value]
     if isinstance(value,dict):
-        return {k:("[REDACTED]" if k.lower() in {"auth_token","api_key","password","authorization","access_token"} else redact_data(v)) for k,v in value.items()}
+        return {k:("[REDACTED]" if k.lower() in {"auth_token","api_key","password","authorization","access_token","refresh_token","client_secret","private_key","jira_api_token","git_pat","ssn","aadhaar","aadhaar_number","pan_card","passport_no","card_number","cvv","track_data","date_of_birth","dob","mrn","patient_id","medical_record_number"} else redact_data(v)) for k,v in value.items()}
     return value
 
 def assert_within_base(base_dir,target_path):

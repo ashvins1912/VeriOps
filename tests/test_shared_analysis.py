@@ -38,3 +38,16 @@ def test_batched_manifest_matches_original_leaf_order(tmp_path):
             data=raw_git(root,"cat-file","blob",sha.decode())
             leaves.append(digest(b"\x00"+mode+b"\0"+path+b"\0"+hashlib.sha256(data).digest()))
     assert manifest(root,ref)["tree_merkle_sha256"]==merkle(leaves)
+
+
+def test_identical_committed_blobs_read_once_per_batch(tmp_path):
+    root=fixture(tmp_path/"repo",{"src/a.py":"x=1\n","src/b.py":"x=1\n"})
+    ref=revision(root)
+    baseline=tracked(root,ref,lambda p:p.endswith(".py"))
+    with analysis_scope(root,ref) as ctx:
+        assert tracked(root,ref,lambda p:p.endswith(".py"))==baseline
+        assert ctx.stats["blobs_read"]==1
+        assert len(ctx.blobs)==1
+        assert ctx.payload_bytes==len(b"x=1\n")
+        assert tracked(root,ref,lambda p:p.endswith(".py"))==baseline
+        assert ctx.stats["blobs_read"]==1

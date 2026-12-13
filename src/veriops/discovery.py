@@ -1,5 +1,6 @@
 """Conservative static inventory and review leads; not a proof of exploitability."""
 import ast
+from .analysis_context import parse_source
 import json
 import re
 from pathlib import Path
@@ -40,7 +41,7 @@ def scan(root, sources=None):
         sources = ((p.relative_to(root).as_posix(), p.read_text(encoding="utf-8", errors="replace")) for p in sorted((root / "src").rglob("*.py")) if not p.is_symlink())
     for rel, source in sources:
         try:
-            tree = ast.parse(source)
+            tree = parse_source(source)
         except (SyntaxError, UnicodeError) as exc:
             out["parse_errors"].append({"file": rel, "error": type(exc).__name__})
             continue

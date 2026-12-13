@@ -87,6 +87,10 @@ def main():
             cmd.add_argument("--patch")
     bench=commands.add_parser("benchmark",help="Run labeled synthetic accuracy smoke benchmark")
     bench.add_argument("--output")
+    bench.add_argument("--dataset",help="Locally labeled JSON benchmark cases")
+    scale=commands.add_parser("scale-profile",help="Measure bounded synthetic repository scans")
+    scale.add_argument("--files",type=int,default=1000)
+    scale.add_argument("--output")
     for name in ("semantic-index","impact-analysis","contract-diff","performance-profile"):
         cmd=commands.add_parser(name)
         cmd.add_argument("--root",default=".")
@@ -129,9 +133,14 @@ def main():
             registry=ProjectRegistry(args.registry)
             emit(compare_workspace(registry,registry.workspace(args.workspace)["projects"]),args.output);return 0
         if args.command=="benchmark":
-            from .accuracy_benchmark import benchmark
-            emit(benchmark(),args.output)
+            from .accuracy_benchmark import benchmark,external_benchmark
+            emit(external_benchmark(args.dataset) if args.dataset else benchmark(),args.output)
             return 0
+        if args.command=="scale-profile":
+            from .performance_profile import scale_profile
+            result=scale_profile(args.files)
+            emit(result,args.output)
+            return 0 if result["full_scan_equivalent"] else 1
         if args.command=="defect-audit":
             from .defect_analyzer import defect_audit
             emit(defect_audit(Path(args.root)),args.output)

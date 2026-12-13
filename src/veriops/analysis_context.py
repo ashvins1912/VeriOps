@@ -3,6 +3,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 import re
+import ast
+import hashlib
 
 _current=ContextVar("analysis_context",default=None)
 class AnalysisContext:
@@ -13,7 +15,9 @@ class AnalysisContext:
         self.blobs={}
         self.payload_bytes=0
         self.tree=None
-        self.stats={"tree_reads":0,"tree_reuses":0,"blob_batches":0,"blobs_read":0,"blobs_reused":0}
+        self.asts={}
+        self.ast_nodes=0
+        self.stats={"tree_reads":0,"tree_reuses":0,"blob_batches":0,"blobs_read":0,"blobs_reused":0,"ast_parses":0,"ast_reuses":0}
     def matches(self,root,ref):
         return self.root==Path(root).resolve() and self.ref==ref
     def read_tree(self,read):
@@ -24,7 +28,15 @@ class AnalysisContext:
         if len(tree)<=4*1024*1024:self.tree=tree
         return tree
     def read_blobs(self,root,entries,read):
-        missing=[entry for entry in entries if (entry[1],entry[2]) not in self.blobs]
+        # Deduplicate identical committed objects even within the first batch.
+        # Keep the first path only for the underlying read; results retain all paths.
+        missing=[]
+        seen=set(self.blobs)
+        for entry in entries:
+            key=(entry[1],entry[2])
+            if key not in seen:
+                missing.append(entry)
+                seen.add(key)
         fresh={}
         if missing:
             data=read(root,missing)
@@ -45,6 +57,22 @@ class AnalysisContext:
             result.append((path,value))
         return result
 
+def parse_source(source):
+    """Read-only AST reuse, confined to a single analysis scope."""
+    ctx=_current.get()
+    if ctx is None:return ast.parse(source)
+    key=hashlib.sha256(source.encode("utf-8")).hexdigest()
+    if key in ctx.asts:
+        ctx.stats["ast_reuses"]+=1
+        return ctx.asts[key]
+    tree=ast.parse(source)
+    ctx.stats["ast_parses"]+=1
+    if len(ctx.asts)<200:
+        count=sum(1 for _ in ast.walk(tree))
+        if ctx.ast_nodes+count<=100000:
+            ctx.asts[key]=tree;ctx.ast_nodes+=count
+    return tree
+
 def current(root,ref):
     ctx=_current.get()
     return ctx if ctx is not None and ctx.matches(root,ref) else None
@@ -56,5 +84,5 @@ def analysis_scope(root,ref):
     try:
         yield ctx
     finally:
-        ctx.blobs.clear();ctx.tree=None;ctx.payload_bytes=0
+        ctx.blobs.clear();ctx.tree=None;ctx.payload_bytes=0;ctx.asts.clear();ctx.ast_nodes=0
         _current.reset(token)

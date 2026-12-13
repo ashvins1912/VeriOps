@@ -649,3 +649,27 @@ are not reclaimed. No automatic interrupted mutation retry is performed. Inspect
 evidence and any remaining test processes before retrying.
 
 See docs/ARCHITECTURE_RELIABILITY_REVIEW.md for remaining architecture work.
+
+## Optional production foundation controls
+
+Offline reviewed test execution on a trusted host:
+
+```bash
+docker build -t veriops:local .
+export VERIOPS_EXECUTION_MODE=docker
+export VERIOPS_TEST_SANDBOX_IMAGE="$(docker image inspect --format '{{.Id}}' veriops:local)"
+veriops heal --recipe /path/to/reviewed/recipe.json --output evidence
+```
+
+Pytest and dependency-free Node are supported offline; other adapters fail closed. Native execution remains trusted-development-only. No Docker socket should be mounted in the dashboard container.
+
+Enterprise RLS is opt-in: initialize the schema with the administrative DSN, create a dedicated restricted database login through your database administrator, run `python -m veriops.enterprise init-rls --role <restricted_role>`, and configure `VERIOPS_TENANT_DATABASE_URL` for the tenant API. Keep administrative and tenant credentials separate and out of source control. The existing read-only scan queue renews fenced leases; queued jobs can be cancelled via POST /v1/runs/{id}/cancel. Configure the same VERIOPS_TENANT_ACTIVE_SCANS (default 2) on every worker.
+
+Authenticated /api/telemetry (local) and /v1/telemetry (enterprise) expose aggregate Prometheus request metrics. Existing startup requires no collector. Audit history supports pages of 100; the UI loads older pages on demand.
+
+```bash
+veriops benchmark --dataset cases.json --output accuracy.json
+veriops scale-profile --files 1000 --output scale.json
+```
+
+See [production foundation acceptance](docs/PRODUCTION_FOUNDATION.md) for setup constraints, measurement methodology and remaining production boundaries.

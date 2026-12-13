@@ -81,6 +81,8 @@ def test_real_qa_lifecycle(tmp_path):
             conn.execute("UPDATE runs SET lease_until=now()-interval '1 second' WHERE id=%s",(ids[0],))
         second_lease=store.claim()
         assert second_lease["id"]==ids[0] and second_lease["lease"]!=first_lease["lease"]
+        assert not store.renew(first_lease)
+        assert store.renew(second_lease)
         assert not store.finish(first_lease,error="stale worker")
         from veriops.projects import inventory
         assert store.finish(second_lease,result=inventory(root,sha))
@@ -138,3 +140,73 @@ def test_real_qa_lifecycle(tmp_path):
         server.should_exit=True
         thread.join(timeout=10)
         sock.close()
+        # The browser intentionally queues a scan without a worker. Do not
+        # leave this tenant's queued fixtures for later global scheduler tests.
+        for run in store.runs(tenant_a):
+            if run["status"]=="queued":
+                store.cancel_queued(tenant_a,run["id"],"operator")
+
+def test_database_rls_without_application_filter(tmp_path):
+    from veriops.enterprise import Store
+    from psycopg import sql
+    store=Store(DSN);store.initialize()
+    tenant_a,tenant_b=str(uuid4()),str(uuid4())
+    store.provision(tenant_a,"operator",secrets.token_urlsafe(40))
+    store.provision(tenant_b,"operator",secrets.token_urlsafe(40))
+    role="tenant_"+uuid4().hex[:12]
+    with store.connect() as conn:
+        conn.execute(sql.SQL("CREATE ROLE {} NOLOGIN").format(sql.Identifier(role)))
+    try:
+        store.initialize_rls(role)
+        with store.connect() as conn:
+            conn.execute("INSERT INTO audit_events(tenant_id,actor,action,subject) VALUES (%s,'qa','test','a'),(%s,'qa','test','b')",(tenant_a,tenant_b))
+            conn.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(role)))
+            conn.execute("SELECT set_config('veriops.tenant_id',%s,true)",(tenant_a,))
+            assert conn.execute("SELECT row_security_active('audit_events') AS active").fetchone()["active"]
+            assert {r["tenant_id"] for r in conn.execute("SELECT tenant_id FROM audit_events").fetchall()}=={tenant_a}
+            conn.execute("SELECT set_config('veriops.tenant_id','',true)")
+            assert conn.execute("SELECT count(*) AS n FROM audit_events").fetchone()["n"]==0
+    finally:
+        with store.connect() as conn:
+            for table in ("projects","runs","audit_events"):
+                for policy in ("veriops_tenant_scope","veriops_tenant_guard"):
+                    conn.execute(sql.SQL("DROP POLICY IF EXISTS {} ON {}").format(sql.Identifier(policy),sql.Identifier(table)))
+                conn.execute(sql.SQL("ALTER TABLE {} DISABLE ROW LEVEL SECURITY").format(sql.Identifier(table)))
+            conn.execute(sql.SQL("DROP OWNED BY {}").format(sql.Identifier(role)))
+            conn.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(role)))
+
+
+def test_tenant_worker_budget_and_queued_cancellation(tmp_path,monkeypatch):
+    from veriops.enterprise import Store
+    store=Store(DSN);store.initialize()
+    tenant=str(uuid4());store.provision(tenant,"operator",secrets.token_urlsafe(40))
+    root=tmp_path/"repo";root.mkdir()
+    subprocess.run(["git","init","-q",str(root)],check=True)
+    (root/"app.py").write_text("x=1\n")
+    subprocess.run(["git","-C",str(root),"add","."],check=True)
+    subprocess.run(["git","-C",str(root),"-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","fixture"],check=True)
+    ref=subprocess.check_output(["git","-C",str(root),"rev-parse","HEAD"],text=True).strip()
+    project=store.register(tenant,"Budget fixture",root)
+    ids=[store.enqueue(tenant,project,ref,"budget-"+uuid4().hex,"operator")["id"] for _ in range(3)]
+    other=str(uuid4());store.provision(other,"operator",secrets.token_urlsafe(40))
+    other_root=tmp_path/"other-repo"
+    subprocess.run(["git","clone","--local","-q",str(root),str(other_root)],check=True)
+    other_project=store.register(other,"Second budget fixture",other_root)
+    other_id=store.enqueue(other,other_project,ref,"budget-"+uuid4().hex,"operator")["id"]
+    monkeypatch.setenv("VERIOPS_TENANT_ACTIVE_SCANS","1")
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        jobs=[x for x in pool.map(lambda _:store.claim(),range(3)) if x is not None]
+    own=[job for job in jobs if job["tenant_id"]==tenant]
+    second=[job for job in jobs if job["tenant_id"]==other]
+    # A cap of one is per tenant, not a cap of one across the global queue.
+    assert len(own)==1 and own[0]["id"] in ids
+    assert len(second)==1 and second[0]["id"]==other_id
+    assert len(jobs)==2
+    assert store.claim() is None
+    remaining=[i for i in ids if i!=own[0]["id"]]
+    assert store.cancel_queued(tenant,remaining[0],"operator")["status"]=="blocked"
+    assert store.finish(second[0],error="QA fixture")
+    assert store.finish(own[0],error="QA fixture")
+    next_job=store.claim()
+    assert next_job["id"]==remaining[1]
+    assert store.finish(next_job,error="QA fixture")

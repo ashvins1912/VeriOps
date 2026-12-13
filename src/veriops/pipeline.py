@@ -9,6 +9,7 @@ import tempfile
 from .discovery import write_map
 from .progress import stage
 from .process_tree import run_owned
+from .isolated_tests import enabled as isolated_enabled,run_isolated
 from .security import assert_within_base,evidence_path,redact_secrets
 from .policy_engine import load_packs,new_high,gate_packs
 from .adapters import native_run, source_allowed, parse_reports, ADAPTERS
@@ -26,7 +27,10 @@ def pytest_run(root, output, name, paths):
     env = {k: v for k, v in os.environ.items() if k.upper() in allow}
     env["PYTHONPATH"] = str(root / "src")
     try:
-        result = run_owned([sys.executable, "-m", "pytest", "-q", *paths, f"--junitxml={xml}"], cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+        if isolated_enabled():
+            result=run_isolated(root,"pytest",xml,paths)
+        else:
+            result = run_owned([sys.executable, "-m", "pytest", "-q", *paths, f"--junitxml={xml}"], cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
     except BaseException:
         xml.unlink(missing_ok=True)
         raise

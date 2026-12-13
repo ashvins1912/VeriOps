@@ -1,5 +1,6 @@
 """Declared dependency delta and exact normalized Python duplicate-body leads."""
 import ast
+from .analysis_context import parse_source
 import json
 import re
 import hashlib
@@ -37,7 +38,7 @@ def duplicate_functions(items):
     bodies={}
     for path,source in items:
         if not path.endswith(".py"): continue
-        try: tree=ast.parse(source)
+        try: tree=parse_source(source)
         except SyntaxError:continue
         for node in ast.walk(tree):
             if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef)) and len(node.body)>1:

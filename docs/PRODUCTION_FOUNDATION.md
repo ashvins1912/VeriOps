@@ -1,0 +1,77 @@
+# Production foundation: architecture acceptance and remaining boundaries
+
+Base: merged PR 17, commit 7c00e92db6e300dbc4aa66a39613cb894993b2c7.
+The earlier release passed all nine jobs on both push and PR workflows.
+This increment adds the next set of implementation controls. No production
+deployment, live third-party test or independent certification is implied.
+
+| Priority | New implementation | Remaining acceptance boundary |
+|---|---|---|
+| P0 isolation | Explicit offline Docker mode for pytest and dependency-free Node, bounded committed/worktree snapshot, no network, non-root, immutable local image, limited writable evidence file, resource bounds, fail closed | Maven/Gradle/Playwright offline dependencies and isolation, adversarial evidence validation, VM/microVM isolation, host Git toolchain and worktree safety, externally reviewed security |
+| P0 job lifecycle | Existing PostgreSQL lease fencing plus heartbeat, queued cancellation, tenant-scoped active lease budget; PR17 local process identity recovery | Local durable leases/heartbeats, cancellation of running jobs, persistent job orchestration for all audits, hard resource scheduling and crash reconciliation |
+| P0 sensitive data | Explicit structured sensitive-field redaction plus existing secret patterns, no raw source exported in evaluation | Arbitrary PII/PHI in free text or source, historical data cleanup, encryption/retention and independent DLP; no compliance certification |
+| P0 tenant RLS | Opt-in dedicated tenant database login and restrictive policy for project/run/event access, row_security_active check | Privileged provisioning/authentication/webhook/worker plane remains distinct only in code, not fully separate services; OIDC, credential lifecycle, production role and isolation review |
+| P1 shared AST | Bounded read-only Python AST reuse inside existing revision-bound analysis scope | Whole-program semantic graph, Java/TS compiler adapters, dependency-aware persistent parse index |
+| P1 dashboard | Existing adaptive polling plus cursor-based run history pages and scoped older-page requests | Full UI conditional fetch and stale-state design, real large-history usability tests |
+| P1 accuracy | Local operator-labeled benchmark intake with explicit abstentions, no source export | Independently curated real-world holdout corpus, per-language coverage calibration, hidden candidate behavioral tests, general mutation testing and accuracy targets |
+| P2 observability | Fixed-cardinality Prometheus HTTP counters/histograms and request IDs in local/enterprise modes | OpenTelemetry spans and exporters, queue/candidate/resource metrics, Grafana deployment, distributed aggregation and alerts |
+| P2 distributed workers | Existing PostgreSQL read-only scan queue with fenced renewal, per-tenant active budget and queued cancellation | Distributed isolated test/candidate workers, weighted resource budgets, fault tolerance and enterprise feature parity |
+| P2 performance | 1,000-file synthetic CI scale fixture, cold/warm/incremental timings, full-scan equality, lifetime RSS where supported | Real repositories, concurrency/load, long-running memory and storage retention, capacity targets |
+
+## Configuration and operational safety
+
+For offline native test execution, build the existing local image on a trusted
+host and set VERIOPS_EXECUTION_MODE=docker and VERIOPS_TEST_SANDBOX_IMAGE to its
+local image ID. No implicit pulls, arbitrary commands, or Docker socket inside
+the dashboard container. Offline mode refuses unsupported adapters and missing
+dependencies rather than reverting to native execution. The snapshot intentionally
+excludes .git metadata, untracked files and symlinks; tests requiring these or
+network access may fail closed. The user must review the image and recipe.
+Native mode remains the default for backward compatibility; it executes trusted
+code and is NOT a sandbox. JUnit evidence is produced by the reviewed test
+suite, not an adversarially independent attestation.
+
+For RLS, initialize the existing enterprise schema using the admin DSN,
+provision a dedicated non-owner, non-superuser, non-BYPASSRLS login externally,
+then use the enterprise init-rls --role command and configure
+VERIOPS_TENANT_DATABASE_URL for tenant-facing operations. The admin DSN is
+still required for authentication and read-only scan workers. The tenant role
+must not be exposed to end users: the trusted API sets a transaction-local
+tenant context. RLS protects against missing tenant predicates, not compromise
+of the trusted API or privileged role. Use an isolated QA database first;
+review existing policies/grants and back up before changing production roles.
+Only queued scans may be cancelled; interrupted read-only scans can be retried
+by the pre-existing lease budget. Never automatically replay unknown mutations.
+Set the same VERIOPS_TENANT_ACTIVE_SCANS value (default 2; range 1–8) in every
+worker. This caps active leases, not CPU or memory across a cluster.
+
+Authenticated local /api/telemetry and enterprise /v1/telemetry expose
+Prometheus text metrics; no source paths, request bodies, tenant labels or
+secrets are included. Counters reset per process restart. These endpoints expose
+aggregate operational information; restrict scraper access and do not publish
+them on the internet. No OpenTelemetry collector or Grafana service is required
+for local startup.
+
+## Evaluation
+
+veriops benchmark --dataset cases.json --output result.json
+
+The JSON dataset is a list of objects with language (py/js/ts/java/sql), source,
+rule_id and expected (boolean). Keep source in a protected local file; report
+uses hashes and labels rather than raw source. Do not include real credentials,
+PII or PHI. Invalid syntax and explicitly unsupported cases abstain; report
+metrics are conditional on evaluated cases and target-rule presence. The
+operator must independently establish accurate labels and supported rule/language
+scope. No candidate accuracy estimate is generated.
+
+veriops scale-profile --files 1000 --output scale.json
+
+The synthetic fixture lives in a temporary Git repo and does not mutate a
+registered repository. The profile compares actual cold/warm/incremental
+observations and full result equality. Peak RSS is process-lifetime high-water
+and may include earlier work. No real-world throughput claim is made.
+
+Merge only after all required jobs for the exact final candidate pass. Keep
+legacy native commands, local zero-configuration startup and enterprise QA
+profile operational. Review and test outstanding production boundaries before
+advertising universal accuracy or fully isolated autonomous execution.

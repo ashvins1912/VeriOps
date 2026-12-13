@@ -1,5 +1,6 @@
 """Declarative static policy leads. No repository code is executed; not a HIPAA certification."""
 import ast
+from .analysis_context import parse_source
 from collections import Counter
 import hashlib
 import json
@@ -192,7 +193,7 @@ def evaluate(sources,rules):
         tree=None
         if suffix==".py":
             try:
-                tree=ast.parse(source)
+                tree=parse_source(source)
             except (SyntaxError,ValueError,RecursionError):
                 continue
         frontend=bool(set(Path(path).parts)&{"frontend","client","web","ui"})
