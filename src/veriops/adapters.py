@@ -29,12 +29,21 @@ def source_allowed(path, adapter):
     return p.suffix.lower() in EXT.get(adapter,set()) and (adapter not in {"maven","gradle"} or "main" in parts)
 
 def parse_reports(paths, exit_code):
-    cases=[]
+    cases=[];total=0
     for path in paths:
         if path.is_symlink() or path.stat().st_size>8*1024*1024:
             raise ValueError("Unsafe or oversized test report.")
-        root=ET.parse(path).getroot()
+        with path.open("rb") as stream:
+            raw=stream.read(8*1024*1024+1)
+        total+=len(raw)
+        if total>16*1024*1024 or len(raw)>8*1024*1024:raise ValueError("Test evidence exceeds aggregate budget.")
+        # JUnit evidence has no need for DTDs or entities. Reject before parsing,
+        # including UTF-16/32 encodings, rather than expanding attacker data.
+        if b"\0" in raw or b"<!DOCTYPE" in raw.upper() or b"<!ENTITY" in raw.upper():raise ValueError("Unsupported JUnit XML declaration.")
+        root=ET.fromstring(raw)
+        if root.tag not in {"testsuite","testsuites"}:raise ValueError("Invalid JUnit root.")
         cases.extend(root.iter("testcase"))
+        if len(cases)>20000:raise ValueError("Test case count exceeds budget.")
     names=[f"{c.get('classname','')}::{c.get('name','')}" for c in cases]
     if any(redact_secrets(n)!=n for n in names):
         raise ValueError("Sensitive test identifier; evidence refused.")

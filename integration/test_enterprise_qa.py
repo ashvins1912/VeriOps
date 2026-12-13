@@ -210,3 +210,51 @@ def test_tenant_worker_budget_and_queued_cancellation(tmp_path,monkeypatch):
     next_job=store.claim()
     assert next_job["id"]==remaining[1]
     assert store.finish(next_job,error="QA fixture")
+
+
+def test_running_cancel_fences_results_and_expired_jobs(tmp_path,monkeypatch):
+    from veriops.enterprise import Store,create_app
+    from fastapi.testclient import TestClient
+    store=Store(DSN);store.initialize()
+    tenant,other=str(uuid4()),str(uuid4())
+    operator,viewer,outsider=(secrets.token_urlsafe(40) for _ in range(3))
+    store.provision(tenant,"operator",operator)
+    store.provision(tenant,"viewer",viewer)
+    store.provision(other,"operator",outsider)
+    root=tmp_path/"repo";root.mkdir()
+    subprocess.run(["git","init","-q",str(root)],check=True)
+    (root/"app.py").write_text("x=1\n")
+    subprocess.run(["git","-C",str(root),"add","."],check=True)
+    subprocess.run(["git","-C",str(root),"-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","fixture"],check=True)
+    ref=subprocess.check_output(["git","-C",str(root),"rev-parse","HEAD"],text=True).strip()
+    project=store.register(tenant,"Cancellation fixture",root)
+    monkeypatch.setenv("VERIOPS_TENANT_ACTIVE_SCANS","1")
+    first=store.enqueue(tenant,project,ref,"cancel-"+uuid4().hex,"operator")["id"]
+    second=store.enqueue(tenant,project,ref,"cancel-"+uuid4().hex,"operator")["id"]
+    job=store.claim()
+    assert job["id"]==first
+    with TestClient(create_app(store)) as client:
+        headers=lambda token:{"Authorization":"Bearer "+token}
+        url="/v1/runs/"+first+"/cancel"
+        assert client.post(url,headers=headers(viewer)).status_code==403
+        assert client.post(url,headers=headers(outsider)).status_code==404
+        for _ in range(2):
+            response=client.post(url,headers=headers(operator))
+            assert response.status_code==200 and response.json()["cancel_requested"] is True
+            assert response.json()["status"]=="running"
+        assert store.claim() is None # live worker still occupies the slot
+        assert store.renew(job)
+        assert store.finish(job,result={"revision":ref})
+        row=store.run(tenant,first)
+        assert row["status"]=="blocked" and row["result"] is None
+        assert not store.finish(job,result={"revision":ref})
+        assert client.post(url,headers=headers(operator)).json()["status"]=="blocked"
+        next_job=store.claim()
+        assert next_job["id"]==second
+        assert client.post("/v1/runs/"+second+"/cancel",headers=headers(operator)).status_code==200
+        with store.connect() as conn:
+            conn.execute("UPDATE runs SET lease_until=now()-interval '1 second' WHERE id=%s",(second,))
+        assert store.claim() is None
+        assert store.run(tenant,second)["status"]=="blocked"
+        assert not store.finish(next_job,result={"revision":ref})
+    assert sum(x["action"]=="run.cancel_requested" for x in store.events(tenant))==2

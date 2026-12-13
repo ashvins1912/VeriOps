@@ -27,6 +27,8 @@ jobs:
           veriops semantic-index --output .veriops/ci/semantic.json
           veriops performance-profile --iterations 3 --output .veriops/ci/performance.json
           veriops scale-profile --files 1000 --output .veriops/ci/scale.json
+      - name: Enforce synthetic accuracy and incremental equivalence
+        run: python scripts/release_evidence_gate.py .veriops/ci
       - run: python -m veriops.doctor --json
       - run: python -m veriops.doctor
       - run: veriops export --format sarif --output .veriops/ci/veriops.sarif
@@ -174,3 +176,24 @@ jobs:
           python-version: '3.13'
       - run: python -m pip install -e '.[test]'
       - run: python -m pytest -q tests/test_process_tree.py tests/test_playwright_adapter.py
+
+  release-acceptance:
+    runs-on: ubuntu-latest
+    if: ${{ always() }}
+    needs: [backend, frontend, native-adapters, enterprise-qa, docker-local, process-tree-platforms]
+    steps:
+      - name: Require every verification job
+        env:
+          BACKEND: ${{ needs.backend.result }}
+          FRONTEND: ${{ needs.frontend.result }}
+          NATIVE: ${{ needs.native-adapters.result }}
+          ENTERPRISE: ${{ needs.enterprise-qa.result }}
+          DOCKER: ${{ needs.docker-local.result }}
+          PLATFORMS: ${{ needs.process-tree-platforms.result }}
+        run: |
+          for gate in BACKEND FRONTEND NATIVE ENTERPRISE DOCKER PLATFORMS; do
+            if [ "${!gate}" != success ]; then
+              echo "::error::$gate did not succeed"
+              exit 1
+            fi
+          done

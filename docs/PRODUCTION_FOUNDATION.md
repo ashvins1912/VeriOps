@@ -75,3 +75,22 @@ Merge only after all required jobs for the exact final candidate pass. Keep
 legacy native commands, local zero-configuration startup and enterprise QA
 profile operational. Review and test outstanding production boundaries before
 advertising universal accuracy or fully isolated autonomous execution.
+
+## Release acceptance and running scan cancellation
+
+The new aggregate release-acceptance CI job fails on failed, skipped or
+cancelled required jobs. Each Python backend job checks authored smoke
+accuracy and synthetic incremental/full-scan equivalence against explicit
+evidence gates; this is not an independent real-world benchmark. Configure
+repository branch rules to require release-acceptance and pull requests,
+including for administrators. The workflow itself does not set branch rules.
+
+Apply the additive enterprise schema migration with the existing init command
+before deploying the new worker/API, and rerun init-rls for configured tenant
+roles. A running read-only scan cancellation marks cancel_requested while
+retaining the worker lease and active quota. Completion discards its result;
+expired cancelled leases become blocked rather than being retried. A running
+status with cancel_requested=true means cancellation is pending, not that the
+worker was killed. This is result fencing, not preemptive process cancellation.
+Deploy workers and API together after migration; older workers do not enforce
+the new cancellation field. No production database has been changed here.
