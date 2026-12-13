@@ -8,9 +8,17 @@ import { fileURLToPath } from 'node:url';
 test('start a real audit, inspect history and export verified evidence', async ({page}) => {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
+  const workspace = fileURLToPath(new URL('../..', import.meta.url));
+  const root = mkdtempSync(join(tmpdir(),'veriops-verified-'));
+  const id = 'verified-'+Date.now();
+  const target=join(root,'target');
+  const recipe=execFileSync('python',[join(workspace,'tests/qa_checkout.py'),target],{encoding:'utf8'}).trim();
+  execFileSync('python',['-m','veriops.projects','add',id,target,'--recipe',recipe,'--trust-execution'],{cwd:workspace});
+  try {
   await page.goto('/');
+  await page.getByLabel('Connected repository').selectOption(id);
   await expect(page.getByRole('heading', {name:'Overview', exact:true})).toBeVisible();
-  const run = page.getByRole('button', {name:'Run demo audit'});
+  const run = page.getByRole('button', {name:'Verify remediation'});
   await expect(run).toBeEnabled();
   const response = page.waitForResponse(r => r.url().endsWith('/api/runs') && r.request().method() === 'POST');
   await run.click();
@@ -20,12 +28,12 @@ test('start a real audit, inspect history and export verified evidence', async (
   await expect(page.locator('.hero-result .status')).toHaveText('verified');
   await page.getByRole('button', {name:/Findings/}).click();
   await expect(page.getByRole('heading', {name:'Static review leads'})).toBeVisible();
-  await expect(page.locator('.finding')).toHaveCount(3);
+  await expect(page.locator('.finding')).toHaveCount(0);
   await page.getByLabel('Audit phase').selectOption('after');
   await expect(page.locator('.finding')).toHaveCount(0);
   await page.getByRole('button', {name:/System map/}).click();
   await expect(page.getByRole('heading', {name:'API routes', exact:true})).toBeVisible();
-  await expect(page.getByText('/orders/{order_id}', {exact:true})).toBeVisible();
+  await expect(page.getByText('src/service.py', {exact:true})).toBeVisible();
   await page.getByRole('button', {name:/Audit history/}).click();
   await page.getByRole('row').filter({hasText:record.id.slice(0,8)}).getByRole('button', {name:'Inspect'}).click();
   await expect(page.getByRole('heading', {name:'Verified source diff'})).toBeVisible();
@@ -35,6 +43,7 @@ test('start a real audit, inspect history and export verified evidence', async (
   expect(download.suggestedFilename()).toBe('verified.patch');
   expect(await download.failure()).toBeNull();
   expect(errors).toEqual([]);
+  } finally {rmSync(root,{recursive:true,force:true});}
 });
 
 test('connect and scan an actual second Git repository in the browser', async ({page}) => {

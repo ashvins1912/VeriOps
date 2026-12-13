@@ -47,7 +47,7 @@ def checkout(tmp_path):
 
 def test_real_repository_registration_and_verification(tmp_path, checkout):
     root, recipe, ref = checkout
-    registry = ProjectRegistry(tmp_path / "registry.json", demo_root=Path.cwd())
+    registry = ProjectRegistry(tmp_path / "registry.json")
     registry.add("actual", root)
     assert registry.public("actual")["can_heal"] is False
     assert registry.inventory("actual")["revision"] == ref
@@ -55,7 +55,7 @@ def test_real_repository_registration_and_verification(tmp_path, checkout):
     with pytest.raises(ValueError):
         registry.add("unsafe", root, recipe=recipe)
     registry.add("actual", root, recipe=recipe, trusted=True)
-    registry = ProjectRegistry(tmp_path / "registry.json", demo_root=Path.cwd())
+    registry = ProjectRegistry(tmp_path / "registry.json")
     store = AuditStore(Path.cwd(), tmp_path / "runs", registry=registry)
     run = store.start("actual", "heal")
     for _ in range(300):
@@ -82,7 +82,7 @@ def test_multilanguage_scan_and_readonly_execution(tmp_path, checkout):
     (root / "api/model.sql").write_text("CREATE TABLE orders (id INT);\n")
     (root / "api/secret.env").write_text("SECRET=private-data")
     commit(root, "Add real sources")
-    registry = ProjectRegistry(tmp_path / "registry.json", demo_root=Path.cwd())
+    registry = ProjectRegistry(tmp_path / "registry.json")
     registry.add("external", root)
     result = registry.inventory("external")
     assert {r["path"] for r in result["routes"]} >= {"/orders", "/items"}
@@ -105,7 +105,7 @@ def test_multilanguage_scan_and_readonly_execution(tmp_path, checkout):
 
 def test_project_api_rejects_arbitrary_path(tmp_path, checkout):
     root, _, _ = checkout
-    registry = ProjectRegistry(tmp_path / "registry.json", demo_root=Path.cwd())
+    registry = ProjectRegistry(tmp_path / "registry.json")
     registry.add("actual", root)
     store = AuditStore(Path.cwd(), tmp_path / "runs", registry=registry)
     with make_server(store, port=0) as server:

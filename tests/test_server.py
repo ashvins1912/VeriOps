@@ -8,6 +8,16 @@ from urllib.request import Request, urlopen
 import pytest
 
 from veriops.server import AuditStore, make_server
+from veriops.projects import ProjectRegistry
+from pathlib import Path
+
+ROOT=Path(__file__).resolve().parents[1]
+
+def registry_for(tmp_path):
+    registry=ProjectRegistry(tmp_path/'projects.json')
+    registry.add('fixture',ROOT,ROOT/'tests/fixtures/replay/demo.json',trusted=True)
+    return registry
+
 
 @pytest.fixture
 def api(tmp_path):
@@ -16,7 +26,7 @@ def api(tmp_path):
         (output / "system-map.json").write_text('{"findings":[]}')
         (output / "verified.patch").write_text("demo diff")
         return {"status":"verified","patch_sha256":hashlib.sha256(b"demo diff").hexdigest(),"red":{"exit_code":1,"tests":6,"failures":["a"]},"green":{"exit_code":0,"tests":10}}
-    store = AuditStore(tmp_path, tmp_path / "runs", runner=runner)
+    store = AuditStore(tmp_path, tmp_path / "runs", runner=runner,registry=registry_for(tmp_path))
     server = make_server(store, port=0)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -35,7 +45,7 @@ def request(base, path, body=None, headers=None):
 def test_run_lifecycle_and_persistence(api):
     base, store = api
     assert request(base, "/api/health")[1]["status"] == "ok"
-    status, run = request(base, "/api/runs", {"recipe":"demo"})
+    status, run = request(base, "/api/runs", {"project_id":"fixture","mode":"heal"})
     assert status == 202
     for _ in range(100):
         _, detail = request(base, "/api/runs/" + run["id"])
@@ -55,7 +65,7 @@ def test_rejects_untrusted_recipe_origin_and_path(api):
     base, _ = api
     for path, body, headers, expected in [
         ("/api/runs", {"recipe":"../../anything"}, {}, 400),
-        ("/api/runs", {"recipe":"demo"}, {"Origin":"https://evil.example"}, 403),
+        ("/api/runs", {"project_id":"fixture","mode":"heal"}, {"Origin":"https://evil.example"}, 403),
         ("/api/runs/not-a-run", None, {}, 404),
         ("/api/health", None, {"Host":"evil.example"}, 403),
     ]:
@@ -66,8 +76,8 @@ def test_rejects_untrusted_recipe_origin_and_path(api):
 def test_worker_failure_is_sanitized(tmp_path):
     def broken(*args):
         raise RuntimeError("secret-token")
-    store = AuditStore(tmp_path, tmp_path / "runs", runner=broken)
-    run = store.start()
+    store = AuditStore(tmp_path, tmp_path / "runs", runner=broken,registry=registry_for(tmp_path))
+    run = store.start('fixture')
     for _ in range(100):
         detail = store.detail(run["id"])
         if detail["status"] == "blocked":

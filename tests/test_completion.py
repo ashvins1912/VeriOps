@@ -121,7 +121,7 @@ def test_real_http_provider_red_and_green(tmp_path,target,monkeypatch):
             result=heal(root,tmp_path/"patch-proposal/recipe.json",tmp_path/"verified")
             assert result["status"]=="verified"
             assert result["green"]["exit_code"]==0
-            registry=ProjectRegistry(tmp_path/"provider-projects.json",Path.cwd())
+            registry=ProjectRegistry(tmp_path/"provider-projects.json")
             registry.add("actual",root,trusted=True)
             store=AuditStore(Path.cwd(),tmp_path/"provider-runs",registry=registry)
             body={"project_id":"actual","kind":"test","files":["src/service.py"],"finding":"Unexpected state","adapter":"pytest","expected_failures":[],"send_source":True}
@@ -140,7 +140,7 @@ def test_real_http_provider_red_and_green(tmp_path,target,monkeypatch):
 
 def test_http_roles_and_proposal_boundary(tmp_path,target):
     root,_,_=target
-    registry=ProjectRegistry(tmp_path/"projects.json",Path.cwd())
+    registry=ProjectRegistry(tmp_path/"projects.json")
     registry.add("actual",root,trusted=True)
     assert registry.public("actual")["can_execute"] is True
     assert registry.public("actual")["can_heal"] is False
