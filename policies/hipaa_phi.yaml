@@ -12,7 +12,7 @@ rules:
     kind: phi_sink
     severity: HIGH
     identifiers: [ssn, dob, patient_id, mrn, diagnosis, aadhaar, puid]
-    sinks: [write, write_text, writeFile, writeFileSync, setItem, setex]
+    sinks: [write, write_text, writeFile, writeFileSync, setItem, setex, execute, executemany, query, insert, save]
     safeguards: [encrypt, seal, redact, mask]
     principle: Use approved encrypted storage and minimize stored PHI; verify key management.
   - id: PHI_ERROR

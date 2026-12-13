@@ -99,10 +99,70 @@ def phi_python(tree,rule,emit):
                 break
         for n in items:
             if isinstance(n,ast.Call) and call_name(n.func) in sinks and any(refs(a,tainted) for a in [*n.args,*(k.value for k in n.keywords)]):
+                if rule["id"]=="PHI_STORAGE" and call_name(n.func) in {"execute","executemany","query"} and n.args and isinstance(n.args[0],ast.Constant) and isinstance(n.args[0].value,str) and not re.match(r"\s*(?:insert|update|replace)\b",n.args[0].value,re.I):
+                    continue
                 emit(n.lineno,call_name(n.func)+"(<sensitive identifier>)",ast.dump(n,include_attributes=False))
 
 def sql_unscoped(sql,scope):
-    return bool(re.match(r"\s*(?:select|update|delete)\b",sql,re.I) and not scope.search(re.split(r"\bwhere\b",sql,maxsplit=1,flags=re.I)[-1] if re.search(r"\bwhere\b",sql,re.I) else ""))
+    # Scope must be a predicate, not a comment, SELECT column, or ORDER BY token.
+    sql=re.sub(r"/\*[\s\S]*?\*/|--[^\n]*"," ",sql)
+    sql=re.sub(r"'(?:''|[^'])*'","''",sql)
+    if not re.match(r"\s*(?:select|update|delete)\b",sql,re.I):
+        return False
+    if re.match(r"\s*select\b",sql,re.I) and not re.search(r"\bfrom\b",sql,re.I):
+        return False
+    where=re.search(r"\bwhere\b(.*)",sql,re.I|re.S)
+    if not where:
+        return True
+    predicate=re.split(r"\b(?:order\s+by|group\s+by|limit|offset|returning|having|union)\b",where[1],maxsplit=1,flags=re.I)[0]
+    return not re.search(r"(?:"+scope.pattern+r")\s*[\x22\x60]?\s*(?:=(?!=)|in\s*\()",predicate,re.I)
+
+def masked_code(source):
+    """Preserve offsets, code identifiers and bracket keys; mask comments/literal text."""
+    pattern=re.compile(r"//[^\n]*|/\*[\s\S]*?\*/|'(?:\\.|[^'\\])*'|\x22(?:\\.|[^\x22\\])*\x22|\x60(?:\\.|[^\x60\\])*\x60")
+    def blank(value):
+        return "".join("\n" if c=="\n" else " " for c in value)
+    def replacement(m):
+        raw=m[0]
+        if raw[0] in {"'",'"'} and source[:m.start()].rstrip().endswith("[") and source[m.end():].lstrip().startswith("]"):
+            return raw
+        if raw.startswith(chr(96)):
+            result=list(blank(raw))
+            for expr in re.finditer(r"\$\{([^{}]*)\}",raw):
+                result[expr.start(1):expr.end(1)]=list(expr[1])
+            return "".join(result)
+        return blank(raw)
+    return pattern.sub(replacement,source)
+
+def phi_nonpython(source,rule,emit):
+    code=masked_code(source)
+    ident=token_pattern(rule["identifiers"])
+    safeguards=rule.get("safeguards",[])
+    def unsafe(args):
+        if safeguards:
+            args=re.sub(r"\b(?:"+"|".join(re.escape(s) for s in safeguards)+r")\s*\([^()]*\)","",args)
+        return bool(ident.search(args) or token_pattern(aliases).search(args))
+    aliases=set()
+    assignments=list(re.finditer(r"\b([A-Za-z_$][\w$]*)\s*=(?!=)\s*([^\n;]+)",code))
+    for _ in range(8):
+        previous=len(aliases)
+        for assignment in assignments:
+            if unsafe(assignment[2]):
+                aliases.add(assignment[1])
+        if len(aliases)==previous:
+            break
+    sinks="|".join(re.escape(s) for s in rule["sinks"])
+    for match in re.finditer(r"(?<![\w$])("+sinks+r")\s*\(",code):
+        end=match.end();depth=1
+        while end<len(code) and end-match.end()<8192 and depth:
+            depth+=(code[end]=="(")-(code[end]==")")
+            end+=1
+        if depth:
+            continue
+        if rule["id"]=="PHI_STORAGE" and match[1] in {"execute","executemany","query"} and not re.search(r"\b(?:insert|update|replace)\b",source[match.end():end],re.I):
+            continue
+        if unsafe(code[match.end():end-1]):
+            emit(code.count("\n",0,match.start())+1,match[1]+"(<sensitive identifier>)",code[match.start():end].strip())
 
 def evaluate(sources,rules):
     hits=[]
@@ -134,8 +194,11 @@ def evaluate(sources,rules):
                 hits.append({"rule_id":rule["id"],"severity":rule["severity"],"file":path,"line":line,"evidence_snippet":description,"remediation_principle":rule["principle"],"fingerprint":fingerprint})
             kind=rule["kind"]
             ident=token_pattern(rule.get("identifiers",[]))
-            if kind=="phi_sink" and tree is not None:
-                phi_python(tree,rule,emit)
+            if kind=="phi_sink":
+                if tree is not None:
+                    phi_python(tree,rule,emit)
+                elif suffix!=".sql":
+                    phi_nonpython(source,rule,emit)
                 continue
             if tree is not None and kind=="tenant_query":
                 for n in ast.walk(tree):
@@ -156,18 +219,7 @@ def evaluate(sources,rules):
                 s=line.strip()
                 if not s or s.startswith(("#","//","--","*")):
                     continue
-                if kind=="phi_sink":
-                    assignment=re.search(r"\b([A-Za-z_$][\w$]*)\s*=\s*(.+)",s)
-                    if assignment and (ident.search(assignment[2]) or token_pattern(aliases).search(assignment[2])):
-                        aliases.add(assignment[1])
-                    for sink in rule["sinks"]:
-                        match=re.search(r"(?<![\w])"+re.escape(sink)+r"\s*\((.*)",s)
-                        if match:
-                            args=match[1]
-                            args=re.sub(r"\b(?:"+"|".join(rule.get("safeguards",[]) or ["NEVER_MATCH"])+r")\s*\([^()]*\)","",args)
-                            if ident.search(args) or token_pattern(aliases).search(args):
-                                emit(no,sink+"(<sensitive identifier>)",s)
-                elif kind=="tenant_query":
+                if kind=="tenant_query":
                     sql=re.search(r"\b(?:SELECT|UPDATE|DELETE)\b.*",s,re.I)
                     if sql and (suffix==".sql" or re.search(r"\b(?:execute|query|@Query)\s*\(",s)) and sql_unscoped(sql[0],ident):
                         emit(no,"SQL data access without recognized scope predicate",s)

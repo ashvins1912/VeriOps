@@ -89,9 +89,11 @@ def scan(root, sources=None):
     return out
 
 def write_map(root, output, policy_rules=None):
-    from .policy_engine import inspect_checkout
-    result = scan(root)
-    result.update(inspect_checkout(root,policy_rules))
+    from .policy_engine import tracked_sources
+    from .projects import inventory
+    result = inventory(root,policy_rules=policy_rules,snapshot=tracked_sources(root))
+    result["snapshot"]="tracked_worktree"
+    result["policy_parse_errors"]=[p["file"] for p in result["parse_errors"]]
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
