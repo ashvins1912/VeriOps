@@ -24,6 +24,9 @@ from .adapters import ADAPTERS
 from .git_connector import GitConnector,GitFailure,GitConflict,providers
 from .store import StateStore
 from .security import evidence_path,redact_data,redact_secrets,RateLimiter
+from .doctor import diagnose
+from .metrics import scorecard
+from .exporters.sarif import export_sarif
 
 
 def now():
@@ -296,6 +299,15 @@ def make_server(store, port=8000, dist=None, access=None):
                     self.send_data(200,providers())
                 except ValueError:
                     self.error(503,'Invalid Git host configuration.')
+            elif path == '/api/doctor':
+                self.send_data(200,diagnose(store.root))
+            elif path == '/api/metrics':
+                self.send_data(200,scorecard(store.registry.list(),store.list(),store.detail))
+            elif path == '/api/export/sarif':
+                try:
+                    self.send_data(200,export_sarif(store.registry.inventory(project_id)))
+                except (ValueError,OSError):
+                    self.error(400,'Repository export unavailable.')
             elif path == '/api/policies':
                 self.send_data(200, pack_catalog())
             elif path == '/api/projects':
