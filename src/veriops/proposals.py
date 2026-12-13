@@ -91,6 +91,7 @@ def reproduce(root,ref,adapter,expected,output,config=None):
 
 def create_proposal(root, output, kind, files, finding, adapter="pytest", expected=None):
     """Create an unverified proposal; caller must enforce source/execute consent."""
+    stage("context")
     root, output = Path(root).resolve(), Path(output).resolve()
     if kind not in {"test","patch"} or adapter not in ADAPTERS:
         raise ValueError("Unsupported proposal type or adapter.")
@@ -107,7 +108,6 @@ def create_proposal(root, output, kind, files, finding, adapter="pytest", expect
     if output.is_relative_to(root):
         raise ValueError("Keep proposals outside the target repository.")
     output.mkdir(parents=True,exist_ok=False)
-    stage('context')
     context=source_context(root,ref,files)
     if kind=='patch':
         stage('reproduce')
@@ -142,6 +142,7 @@ def validate_qa_plan(value,files):
 
 def create_qa_plan(root,output,files,finding,adapter="pytest",expected=None,config=None):
     """Caller must explicitly authorize provider disclosure and trusted local execution."""
+    stage("context")
     from .guardrails import audit_diff,path_allowed
     root,output=Path(root).resolve(),Path(output).resolve()
     config=dict(config or {})
@@ -155,7 +156,6 @@ def create_qa_plan(root,output,files,finding,adapter="pytest",expected=None,conf
     if output.is_relative_to(root):
         raise ValueError("Keep proposal output outside the target checkout.")
     output.mkdir(parents=True,exist_ok=False)
-    stage('context')
     context=source_context(root,ref,files)
     stage('reproduce')
     red=reproduce(root,ref,adapter,expected,output,config)
