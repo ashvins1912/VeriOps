@@ -59,3 +59,14 @@ The API never exposes the epoch. Redaction recognizes normalized structured
 sensitive field aliases, credential-bearing database URIs, common compact JWTs
 and explicitly labeled SSN/Aadhaar text. This is bounded pattern-based
 redaction, not arbitrary PII detection, encryption or compliance certification.
+
+P0 durable local read-only scan queue: `veriops --registry PATH local-scan-queue enqueue
+--project ID --revision SHA --request-key KEY`, then `local-scan-queue
+work-once` with the same registry, and status/cancel with --job ID.
+SQLite persists pending scans, idempotency keys, lease tokens and attempt
+counts; a worker must acquire the existing exclusive local operation lock.
+Expired leases are replayed only after confirmed process-owner exit,
+and only for committed-source scans. Running cancellation fences publication,
+not preemptive process termination. The queue is opt-in CLI only, does not
+replace existing dashboard job execution, and never queues healing mutations.
+Backup verification includes its stored payloads. No production data changed.

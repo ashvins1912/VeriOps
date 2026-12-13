@@ -95,6 +95,13 @@ def main():
     drill=commands.add_parser("state-recovery-drill",help="Verify a backup and restore only into a temporary isolated database")
     drill.add_argument("--backup",required=True)
     drill.add_argument("--sha256",required=True)
+    local_queue=commands.add_parser("local-scan-queue",help="Durable read-only local scan queue; worker executes at most one job")
+    local_queue.add_argument("action",choices=["enqueue","work-once","status","cancel"])
+    local_queue.add_argument("--project")
+    local_queue.add_argument("--revision")
+    local_queue.add_argument("--request-key")
+    local_queue.add_argument("--job")
+    local_queue.add_argument("--output")
     scale=commands.add_parser("scale-profile",help="Measure bounded synthetic repository scans")
     scale.add_argument("--files",type=int,default=1000)
     scale.add_argument("--output")
@@ -124,6 +131,17 @@ def main():
                 text=stream.read(100001)
             if len(text)>100000:raise ValueError("Spec exceeds limit.")
             return text
+        if args.command=="local-scan-queue":
+            from .local_scan_queue import LocalScanQueue
+            queue=LocalScanQueue(ProjectRegistry(args.registry))
+            if args.action=="enqueue":
+                result=queue.enqueue(args.project,args.revision,args.request_key)
+            elif args.action=="work-once":
+                result=queue.work_once()
+            elif args.action=="status":
+                result=queue.status(args.job)
+            else:result=queue.cancel(args.job)
+            emit(result,args.output);return 0
         if args.command=="state-backup":
             from .state_backup import backup_state
             emit(backup_state(args.database,args.destination));return 0
