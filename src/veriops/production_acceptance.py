@@ -86,19 +86,32 @@ def _keys(raw):
 def _ci_report(raw,revision):
     """Machine-check the governance reviewer's normalized, signed CI export."""
     report=_decode(raw)
-    if not isinstance(report,dict) or set(report)!={"revision","push","pull_request","main"} or report["revision"]!=revision:
+    if not isinstance(report,dict) or set(report)!={"revision","candidate_sha","source_tree","push","pull_request","main"} or report["revision"]!=revision or not _hex(report["candidate_sha"],SHA) or not _hex(report["source_tree"],SHA):
         raise ValueError("CI export scope invalid.")
+    run_ids=set()
     for event in ("push","pull_request","main"):
         record=report[event]
-        if not isinstance(record,dict) or set(record)!={"sha","run_ids","jobs"} or record["sha"]!=revision:
-            raise ValueError("CI export commit mismatch.")
-        # For a merge commit, use a separately reviewed exact-commit PR verification
-        # procedure; tree equivalence alone is intentionally not treated as exact SHA.
+        expected=revision if event=="main" else report["candidate_sha"]
+        if not isinstance(record,dict) or set(record)!={"sha","tree","run_ids","jobs"} or record["sha"]!=expected or record["tree"]!=report["source_tree"]:
+            raise ValueError("CI export commit/tree mismatch.")
         ids=record["run_ids"]
-        if not isinstance(ids,list) or not ids or any(type(v) is not int or v<=0 for v in ids) or len(set(ids))!=len(ids):raise ValueError("Missing workflow identifiers.")
+        if not isinstance(ids,list) or not ids or any(type(v) is not int or v<=0 for v in ids) or len(set(ids))!=len(ids) or run_ids.intersection(ids):raise ValueError("Missing or reused workflow identifiers.")
+        run_ids.update(ids)
         jobs=record["jobs"]
         if not isinstance(jobs,dict) or set(jobs)!=REQUIRED_JOBS or any(v!="success" for v in jobs.values()):
             raise ValueError("Required CI job absent or not successful.")
+
+def _governance_report(raw):
+    report=_decode(raw)
+    fields={"branch","require_pull_request","strict_up_to_date","admin_bypass_disabled","force_push_disabled","deletion_disabled","required_checks"}
+    if not isinstance(report,dict) or set(report)!=fields or report["branch"]!="main":
+        raise ValueError("Invalid branch governance evidence.")
+    if any(report[k] is not True for k in fields-{"branch","required_checks"}):
+        raise ValueError("Required branch protections are not enforced.")
+    checks=report["required_checks"]
+    if not isinstance(checks,list) or not all(isinstance(v,str) for v in checks) or not {"release-acceptance","postgres-recovery-qa"}<=set(checks):
+        raise ValueError("Missing required release checks.")
+
 
 def verify(bundle,policy_path,policy_sha256,revision,image_digest,environment,now=None):
     """Verify externally issued Ed25519 reviews bound to the exact release."""
@@ -141,10 +154,19 @@ def verify(bundle,policy_path,policy_sha256,revision,image_digest,environment,no
             if hashlib.sha256(raw).hexdigest()!=s["artifact_sha256"]:
                 status[gate]="artifact_mismatch";continue
             if gate=="exact_ci":_ci_report(raw,revision)
+            if gate=="branch_protection":_governance_report(raw)
             if gate in {"detector_holdout","candidate_holdout"}:
                 report=_decode(raw)
-                if not isinstance(report,dict) or report.get("passed") is not True or not isinstance(report.get("gates"),dict) or not report["gates"] or any(x is not True for x in report["gates"].values()) or not _hex(report.get("dataset_sha256")):
+                expected={"dataset_digest_matches","language_scope_matches"} if gate=="detector_holdout" else {"dataset_digest","positive_sample","negative_sample","top1_lower","safe_rejection_lower"}
+                if not isinstance(report,dict) or report.get("passed") is not True or not isinstance(report.get("gates"),dict) or set(report["gates"])!=expected or any(x is not True for x in report["gates"].values()) or not _hex(report.get("dataset_sha256")):
                     raise ValueError("Holdout did not pass.")
+                if gate=="detector_holdout":
+                    languages=report.get("by_language")
+                    if not isinstance(languages,dict) or not languages or any(lang not in {"py","js","ts","java","sql"} for lang in languages):
+                        raise ValueError("Missing holdout language results.")
+                    for item in languages.values():
+                        if not isinstance(item,dict) or not isinstance(item.get("gates"),dict) or set(item["gates"])!={"positives","negatives","precision","recall","coverage"} or any(v is not True for v in item["gates"].values()):
+                            raise ValueError("Language holdout did not pass.")
             status[gate]="accepted"
         except (InvalidSignature,ValueError,TypeError,OSError):
             status[gate]="invalid_evidence"

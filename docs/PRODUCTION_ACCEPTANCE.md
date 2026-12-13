@@ -29,8 +29,8 @@ bounded to 16 MiB; no artifact bodies are printed.
 
 | Gate | Review evidence required |
 |---|---|
-| exact_ci | Normalized push, pull_request, main CI export; exact commit SHA and every required job successful, including postgres-recovery-qa. Each event object contains sha, run_ids and jobs mapping. Use a release workflow that verifies the same immutable commit on all events; ordinary merge commits need fresh exact-commit verification. |
-| branch_protection | Actual repository rule review, administrator bypass disabled, required checks and protected release branch; repository administrators configure this externally. |
+| exact_ci | Normalized push, pull_request, main CI export with revision (release SHA), candidate_sha and source_tree. Each event object contains sha, tree, run_ids and jobs mapping. Both pre-merge candidate workflows must be green at the exact candidate SHA; post-merge main CI must be green at the release SHA and the Git trees must be identical. Every required job must succeed, including postgres-recovery-qa. |
+| branch_protection | Normalized signed rule review: branch=main, require_pull_request, strict_up_to_date, admin_bypass_disabled, force_push_disabled, deletion_disabled all true, and required_checks containing release-acceptance and postgres-recovery-qa. Administrators configure this externally. |
 | sandbox_security | Independent escape/threat-model review, approved immutable images, offline execution, isolation level appropriate to risk. |
 | data_protection | Encryption at rest/in transit, retention, credential rotation, DLP review. |
 | identity_integration | Approved IdP integration, issuer/key rotation, tenant separation and revocation tests. |

@@ -20,8 +20,10 @@ def fixture(tmp_path):
     for gate,role in GATES.items():
         report={"synthetic_fixture":True}
         if gate=="exact_ci":
-            report={"revision":REV,**{event:{"sha":REV,"run_ids":[i+1],"jobs":dict.fromkeys(REQUIRED_JOBS,"success")} for i,event in enumerate(("push","pull_request","main"))}}
-        if gate in {"detector_holdout","candidate_holdout"}:report={"passed":True,"gates":{"sample":True},"dataset_sha256":"c"*64}
+            report={"revision":REV,"candidate_sha":"d"*40,"source_tree":"e"*40,**{event:{"sha":REV if event=="main" else "d"*40,"tree":"e"*40,"run_ids":[i*2+1,i*2+2],"jobs":dict.fromkeys(REQUIRED_JOBS,"success")} for i,event in enumerate(("push","pull_request","main"))}}
+        if gate=="branch_protection":report={"branch":"main","require_pull_request":True,"strict_up_to_date":True,"admin_bypass_disabled":True,"force_push_disabled":True,"deletion_disabled":True,"required_checks":["release-acceptance","postgres-recovery-qa"]}
+        if gate=="detector_holdout":report={"passed":True,"gates":dict.fromkeys(("dataset_digest_matches","language_scope_matches"),True),"by_language":{"py":{"gates":dict.fromkeys(("positives","negatives","precision","recall","coverage"),True)}},"dataset_sha256":"c"*64}
+        if gate=="candidate_holdout":report={"passed":True,"gates":dict.fromkeys(("dataset_digest","positive_sample","negative_sample","top1_lower","safe_rejection_lower"),True),"dataset_sha256":"c"*64}
         raw=canonical(report);(bundle/(gate+".json")).write_bytes(raw)
         s={"gate":gate,"reviewer":role,"revision":REV,"image_sha256":IMAGE,"environment":"synthetic","artifact_sha256":hashlib.sha256(raw).hexdigest(),"issued_at":"2026-01-09T00:00:00Z","expires_at":"2026-01-20T00:00:00Z","passed":True}
         reviews.append({"statement":s,"signature":base64.b64encode(keys[role].sign(canonical(s))).decode()})
@@ -61,3 +63,15 @@ def test_wrong_revision_and_untrusted_policy_fail(tmp_path):
     bundle,_,_,_,_,path,digest=fixture(tmp_path)
     assert not verify(bundle,path,digest,"d"*40,IMAGE,"synthetic",NOW)["passed"]
     with pytest.raises(ValueError):verify(bundle,path,"0"*64,REV,IMAGE,"synthetic",NOW)
+
+
+def test_signed_ci_tree_mismatch_and_branch_bypass_fail(tmp_path):
+    bundle,reviews,write,check,keys,*_=fixture(tmp_path)
+    for gate,change in (("exact_ci",lambda report:report["main"].update(tree="f"*40)),("branch_protection",lambda report:report.update(admin_bypass_disabled=False))):
+        file=bundle/(gate+".json");report=json.loads(file.read_bytes());change(report)
+        raw=canonical(report);file.write_bytes(raw)
+        review=next(r for r in reviews if r["statement"]["gate"]==gate)
+        review["statement"]["artifact_sha256"]=hashlib.sha256(raw).hexdigest()
+        review["signature"]=base64.b64encode(keys["governance"].sign(canonical(review["statement"]))).decode()
+        write()
+        assert check()["gates"][gate]=="invalid_evidence"

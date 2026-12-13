@@ -8,13 +8,19 @@ import time
 from uuid import uuid4
 
 def docker(*args,input=None,timeout=90):
-    result=subprocess.run(["docker",*args],input=input,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=timeout,check=True)
+    result=subprocess.run(["docker","--host",local_endpoint(),*args],input=input,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=timeout,check=True)
     return result.stdout
+
+def local_endpoint():
+    result=subprocess.run(["docker","context","inspect","--format","{{.Endpoints.docker.Host}}"],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=5,check=True)
+    endpoint=result.stdout.decode().strip()
+    if not endpoint.startswith("unix:///") or any(x.isspace() for x in endpoint):raise ValueError("Local Unix Docker socket required.")
+    return endpoint
 
 def ready(name):
     for _ in range(60):
         try:
-            docker("exec","-u","postgres",name,"pg_isready","-U","postgres",timeout=5)
+            docker("exec","-u","postgres",name,"sh","-c",'[ "$(cat /proc/1/comm)" = postgres ] && pg_isready -U postgres -d veriops_qa',timeout=5)
             return
         except (subprocess.SubprocessError,OSError):time.sleep(.5)
     raise RuntimeError("Synthetic PostgreSQL did not become ready.")
