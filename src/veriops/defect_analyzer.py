@@ -1,5 +1,6 @@
 """Conservative static defect leads. Only a narrow deterministic fix is automatic."""
 import ast
+from .analysis_context import parse_source
 import re
 from .tracked import tracked
 from .security import redact_data
@@ -24,7 +25,7 @@ def analyze_sources(items):
         hits.append({"file":path,"line":line,"rule_id":rule,"severity":"MEDIUM","remediation_principle":description,"automatic_candidate":auto})
     for path,source in items:
         if path.endswith(".py"):
-            try:tree=ast.parse(source)
+            try:tree=parse_source(source)
             except (SyntaxError,ValueError,RecursionError):continue
             async_names={n.name for n in tree.body if isinstance(n,ast.AsyncFunctionDef)}
             for node in ast.walk(tree):

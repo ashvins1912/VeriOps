@@ -1,6 +1,7 @@
 """Static migration deployment-risk leads; never executes migrations."""
 import re
 import ast
+from .analysis_context import parse_source
 from pathlib import PurePosixPath
 from .tracked import tracked
 from .security import redact_data
@@ -24,7 +25,7 @@ def migration_audit(root,ref=None):
                 add(path,code.count("\n",0,m.start())+1,rule,severity,message)
         if path.endswith(".py"):
             try:
-                tree=ast.parse(source)
+                tree=parse_source(source)
             except SyntaxError:
                 skipped+=1
                 continue

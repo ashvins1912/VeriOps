@@ -535,7 +535,13 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
             elif path == '/api/runs':
                 try:
                     store.registry.get(project_id)
-                    self.send_data(200, store.list(project_id))
+                    params=parse_qs(parsed.query)
+                    if 'limit' in params or 'before' in params:
+                        limit=int(params.get('limit',['100'])[0])
+                        before=params.get('before',[None])[0]
+                        self.send_data(200,store.state.runs_page(store.namespace,project_id,limit,before))
+                    else:
+                        self.send_data(200, store.list(project_id))
                 except ValueError:
                     self.error(400, 'Unknown project.')
             elif path.startswith('/api/runs/'):

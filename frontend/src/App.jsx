@@ -52,6 +52,10 @@ export default function App(){
   const [projectId,setProjectId] = useState(null);
   const project = projects.find(p=>p.id===projectId);
   const [runs,setRuns] = useState([]);
+  const [olderRuns,setOlderRuns]=useState([]);
+  const [historyBusy,setHistoryBusy]=useState(false);
+  const [historyEnd,setHistoryEnd]=useState(false);
+  const historyRows=[...runs,...olderRuns.filter(r=>!runs.some(x=>x.id===r.id))];
   const [selected,setSelected] = useState(null);
   const [detail,setDetail] = useState(null);
   const [error,setError] = useState('');
@@ -83,6 +87,7 @@ export default function App(){
   const [guardBusy,setGuardBusy]=useState(false);
   const [phase,setPhase] = useState('before');
   const running = runs.some(r=>r.status==='running') || repositoryStatuses.some(p=>p.latest_run?.status==='running') || starting;
+  useEffect(()=>{setOlderRuns([]);setHistoryEnd(false);setHistoryBusy(false)},[projectId,authVersion]);
   useEffect(()=>{let stopped=false,timer;async function tick(){try{const data=await api('/repository-status');if(!stopped){setRepositoryStatuses(data);setStatusStale(false)}}catch(e){if(!stopped)setStatusStale(true)}finally{if(!stopped)timer=setTimeout(tick,document.hidden?15000:2000)}}tick();return()=>{stopped=true;clearTimeout(timer)}},[authVersion]);
   useEffect(()=>{const listener=e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();if(!connector&&!triage)setPalette(v=>!v)}};window.addEventListener('keydown',listener);return()=>window.removeEventListener('keydown',listener)},[connector,triage]);
   useEffect(()=>{if(tab!=='proposals'||!projectId)return;let live=true;api('/workspaces').then(ws=>{if(live)setProposalWorkspaces(ws.filter(w=>w.projects.includes(projectId)))}).catch(()=>{});return()=>{live=false}},[tab,projectId,authVersion]);
@@ -100,8 +105,8 @@ export default function App(){
         if(!pid){setProjectId(null);setMap(null);setRuns([]);setDetail(null);setOnline(health.status==='ok');setRole(health.role||'');setCanRun(health.can_run===true);setAiConfigured(health.ai_configured===true);setGithubAvailable(health.github_cli_available===true);setConnectionError('');return;}
         if(pid!==projectId){setProjectId(pid);setSelected(null);return;}
         const suffix='?project='+encodeURIComponent(pid);
-        const [history,inventory]=await Promise.all([api('/runs'+suffix),api('/system-map'+suffix)]);
-        const id = history.some(r=>r.id===selected)?selected:history[0]?.id;
+        const [history,inventory]=await Promise.all([api('/runs'+suffix+'&limit=100'),api('/system-map'+suffix)]);
+        const id = selected&&(history.some(r=>r.id===selected)||olderRuns.some(r=>r.id===selected))?selected:history[0]?.id;
         active=history.some(r=>r.status==='running');
         const run = id ? await api('/runs/'+id) : null;
         if(!stopped){setOnline(health.status==='ok');setRole(health.role||'');setAiConfigured(health.ai_configured===true);setGithubAvailable(health.github_cli_available===true);setCanRun(health.can_run===true);setRuns(history);setMap(inventory);setDetail(run);setConnectionError('');}
@@ -109,7 +114,16 @@ export default function App(){
       finally{if(!stopped)timer=setTimeout(tick,document.hidden?15000:active?1800:5000);}
     }
     tick();return ()=>{stopped=true;clearTimeout(timer);};
-  },[selected,projectId,authVersion]);
+  },[selected,projectId,authVersion,olderRuns]);
+  async function loadOlder(){
+    if(historyBusy||historyEnd||!projectId||!historyRows.length)return;
+    setHistoryBusy(true);
+    try{
+      const page=await api('/runs?'+new URLSearchParams({project:projectId,limit:'100',before:historyRows.at(-1).id}));
+      setOlderRuns(old=>[...old,...page.filter(r=>!old.some(x=>x.id===r.id))]);
+      setHistoryEnd(page.length<100);
+    }catch(e){setError(e.message)}finally{setHistoryBusy(false)}
+  }
   async function runDoctor(probe=false){
     setTab('doctor');setDoctorBusy(true);
     try{setDiagnostics(await api('/doctor'+(probe===true?'?probe_provider=1':'')))}catch(e){setError(e.message)}finally{setDoctorBusy(false)}
@@ -205,7 +219,7 @@ export default function App(){
       </>}
       {tab==='findings' && <section className="panel"><div className="section-head"><h2>Static review leads</h2><div className="actions"><select aria-label="Audit phase" value={phase} onChange={e=>setPhase(e.target.value)}><option value="before">Before patch</option><option value="after">After patch</option></select><input aria-label="Search findings" placeholder="Search findings…" value={query} onChange={e=>setQuery(e.target.value)}/></div></div><p className="muted">{detail?.[phase] ? 'Selected run snapshot' : 'Current checkout — run an audit for historical evidence'}. Findings are review leads, not a comprehensive security verdict.</p>{findings.length?findings.map((f,i)=><article className="finding" key={i}><div className="section-head"><h3>{rules[f.rule]?.[0]||f.rule}</h3><span className="tag">Review required</span></div><p>{f.summary}</p><code>{f.file}:{f.line}</code><p className="muted">{rules[f.rule]?.[2]}</p><button onClick={()=>setTriage(f)}>Triage finding</button><button disabled={!projectId} onClick={()=>{setFiles(f.file);setFinding(f.summary);setKind('test');setConsent(false);setTab('proposals');}}>Prepare reproduction proposal</button></article>):<Empty>No matching review leads.</Empty>}</section>}
       {tab==='map' && <><div className="section-head"><h2>Current source inventory</h2><div className="actions"><button disabled={!map} onClick={()=>download('system-map.json',pretty(map))}>Export JSON</button><button disabled={!projectId} onClick={exportSarif}>Export SARIF</button></div></div><section className="panel">{map?.revision&&<><p className="muted">Commit: <code>{map.revision}</code></p><p className="muted">{map.coverage} Scanned: {map.scanned_files}; skipped by limits: {map.skipped_files}.</p></>}<h3>Service entry points</h3><Table headers={['Source file','Entry points']} rows={map?.services?.map(s=>[<code>{s.file}</code>,s.entry_points.join(', ')||'—'])}/><h3>API routes</h3><Table headers={['Method','Path','Handler']} rows={map?.routes?.map(r=>[<span className="tag">{r.method}</span>,<code>{r.path}</code>,r.handler])}/><h3>Queue consumers</h3><Table headers={['Topic','Handler','Source']} rows={map?.consumers?.map(r=>[r.topic,r.handler,r.file])}/><h3>Database models</h3><Table headers={['Table','Source']} rows={map?.database_models?.map(r=>[r.table,r.file])}/><h3>Sensitive flow candidates</h3><Table headers={['Ingress fields','Sink','Source']} rows={map?.sensitive_flow_candidates?.map(r=>[r.ingress_names.join(', '),r.sink,r.file+':'+r.line])}/><h3>Parse errors</h3><Table headers={['Source','Error']} rows={map?.parse_errors?.map(r=>[r.file,r.error])}/></section></>}
-      {tab==='runs' && <section className="panel"><div className="section-head"><h2>Audit runs</h2><span className="muted">{runs.length} recorded</span></div><Table headers={['Run ID','Created','Status','Action']} rows={runs.map(r=>[<code>{r.id.slice(0,8)}</code>,formatDate(r.created_at),<Status value={r.status}/>,<button onClick={()=>{setSelected(r.id);setDetail(r);setTab(r.mode?.startsWith('propose_')?'proposals':'evidence');}}>Inspect</button>])}/></section>}
+      {tab==='runs' && <section className="panel"><div className="section-head"><h2>Audit runs</h2><span className="muted">{historyRows.length} loaded</span></div><Table headers={['Run ID','Created','Status','Action']} rows={historyRows.map(r=>[<code>{r.id.slice(0,8)}</code>,formatDate(r.created_at),<Status value={r.status}/>,<button onClick={()=>{setSelected(r.id);setDetail(r);setTab(r.mode?.startsWith('propose_')?'proposals':'evidence');}}>Inspect</button>])}/>{runs.length===100&&!historyEnd&&<button onClick={loadOlder} disabled={historyBusy}>{historyBusy?'Loading…':'Load older runs'}</button>}</section>}
       {tab==='compliance'&&<section className="panel"><div className="section-head"><h2>Compliance &amp; Policy Violations</h2><div className="actions"><select aria-label="Policy severity" value={severity} onChange={e=>setSeverity(e.target.value)}>{['ALL','BLOCKER','HIGH','MEDIUM'].map(v=><option key={v}>{v}</option>)}</select><select aria-label="Policy snapshot" value={phase} onChange={e=>setPhase(e.target.value)}><option value="before">Before / current</option><option value="after">After patch</option></select></div></div><p className="muted">Static review leads, not certification of HIPAA compliance. Evidence descriptions omit literal identifiers and credential values.</p><div className="actions">{policyPacks.map(p=><span className="tag" key={p.name}>{p.name} · {p.rule_count} rules</span>)}</div>{inventory?.policy_skipped_files>0&&<p className="alert">Incomplete scan: {inventory.policy_skipped_files} files exceeded limits.</p>}{violations.length?violations.map((v,i)=><article className="finding" key={v.fingerprint+':'+i}><div className="section-head"><h3>{v.rule_id}</h3><span className={"severity "+v.severity}>{v.severity}</span></div><code>{v.file}:{v.line}</code><p>{v.evidence_snippet}</p><p className="muted">{v.remediation_principle}</p><button onClick={()=>setTriage(v)}>Triage finding</button><button disabled={!projectId} onClick={()=>{setFiles(v.file);setFinding(v.remediation_principle);setKind('test');setConsent(false);setTab('proposals')}}>Prepare reproduction proposal</button></article>):<Empty>{inventory?'No matching policy leads in this snapshot.':'Connect and scan a repository first.'}</Empty>}</section>}
       {tab==='guardrail'&&<section className="panel"><h2>Diff Guardrail Sandbox</h2><p className="muted">Paste a Git unified diff for the committed repository HEAD. The static gate never modifies your live checkout or executes tests. Limit: 5 source files, 250 added/deleted lines. A static pass is not a verified fix.</p><form className="proposal-form" onSubmit={checkDiff}><label>Candidate unified diff<textarea rows={14} value={candidate} maxLength={262144} required onChange={e=>{setCandidate(e.target.value);setGuardResult(null)}} placeholder="diff --git a/src/... b/src/..."/></label><button className="primary" disabled={!canRun||!projectId||!candidate.trim()||guardBusy}>{guardBusy?'Checking…':'Audit candidate diff'}</button></form>{guardResult&&<div className="panel"><div className="section-head"><h3>Guardrail result</h3><Status value={guardResult.allowed?'passed':'blocked'}/></div><p>{guardResult.reason}</p>{guardResult.revision&&<code>{guardResult.revision}</code>}{guardResult.blast_radius&&<p>Changed files: {guardResult.blast_radius.files} · Added/deleted lines: {guardResult.blast_radius.lines_changed} · Within budget: {String(guardResult.blast_radius.within_budget)}</p>}{guardResult.new_policy_violations?.map((v,i)=><article className="finding" key={i}><strong>{v.severity} · {v.rule_id}</strong><p><code>{v.file}:{v.line}</code> {v.evidence_snippet}</p><p>{v.remediation_principle}</p></article>)}</div>}</section>}
       {tab==='proposals' && <>

@@ -219,6 +219,17 @@ class StateStore:
                 if scan and scan!=latest:result.append(unpack(*scan))
             conn.commit()
         return result,counts
+    def runs_page(self,namespace,project_id,limit=100,before=None):
+        if type(limit) is not int or not 1<=limit<=100:raise ValueError("History page size must be 1–100.")
+        with closing(self.connect()) as conn:
+            args=[namespace,project_id]
+            query="SELECT payload,digest FROM runs WHERE namespace=? AND project_id=?"
+            if before is not None:
+                cursor=conn.execute("SELECT created_at,id FROM runs WHERE namespace=? AND project_id=? AND id=?",(namespace,project_id,before)).fetchone()
+                if not cursor:raise ValueError("Unknown history cursor.")
+                query+=" AND (created_at,id)<(?,?)"
+                args.extend(cursor)
+            return [unpack(p,d) for p,d in conn.execute(query+" ORDER BY created_at DESC,id DESC LIMIT ?",[*args,limit])]
     def runs(self,namespace,project_id=None):
         with closing(self.connect()) as conn:
             query="SELECT payload,digest FROM runs WHERE namespace=?"
