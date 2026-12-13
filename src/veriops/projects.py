@@ -10,7 +10,7 @@ import threading
 from .discovery import scan, SENSITIVE
 
 ID = re.compile(r"[a-z][a-z0-9_-]{0,47}")
-SOURCE = {".py":"Python", ".java":"Java", ".js":"JavaScript", ".jsx":"JavaScript", ".ts":"TypeScript", ".tsx":"TypeScript", ".sql":"SQL"}
+SOURCE = {".py":"Python", ".java":"Java", ".js":"JavaScript", ".jsx":"JavaScript", ".mjs":"JavaScript", ".cjs":"JavaScript", ".ts":"TypeScript", ".tsx":"TypeScript", ".sql":"SQL"}
 EXCLUDED = {"node_modules", "vendor", "dist", "build", "target", ".venv", "venv", ".git", "__pycache__", ".veriops"}
 
 def git(root, *args):
@@ -20,29 +20,32 @@ def git(root, *args):
 def revision(root):
     return git(root, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
 
-def inventory(root, ref=None):
+def inventory(root, ref=None, policy_rules=None, snapshot=None):
     ref = ref or revision(root)
-    sources = []
-    skipped = total = 0
-    for entry in git(root, "ls-tree", "-r", "-l", "-z", ref).split(b"\0"):
-        if not entry:
-            continue
-        meta, raw = entry.split(b"\t", 1)
-        mode, kind, sha, size = meta.decode().split()
-        name = raw.decode("utf-8", errors="replace")
-        path = Path(name)
-        if mode not in {"100644","100755"} or kind != "blob" or path.suffix.lower() not in SOURCE or set(path.parts) & EXCLUDED:
-            continue
-        length = int(size)
-        if length > 262144 or len(sources) >= 1500 or total + length > 20 * 1024 * 1024:
-            skipped += 1
-            continue
-        data = git(root, "cat-file", "blob", sha)
-        if b"\0" in data:
-            skipped += 1
-            continue
-        total += length
-        sources.append((name, data.decode("utf-8", errors="replace")))
+    if snapshot is not None:
+        sources,skipped=snapshot
+    else:
+        sources = []
+        skipped = total = 0
+        for entry in git(root, "ls-tree", "-r", "-l", "-z", ref).split(b"\0"):
+            if not entry:
+                continue
+            meta, raw = entry.split(b"\t", 1)
+            mode, kind, sha, size = meta.decode().split()
+            name = raw.decode("utf-8", errors="replace")
+            path = Path(name)
+            if mode not in {"100644","100755"} or kind != "blob" or path.suffix.lower() not in SOURCE or set(path.parts) & EXCLUDED:
+                continue
+            length = int(size)
+            if length > 262144 or len(sources) >= 1500 or total + length > 20 * 1024 * 1024:
+                skipped += 1
+                continue
+            data = git(root, "cat-file", "blob", sha)
+            if b"\0" in data:
+                skipped += 1
+                continue
+            total += length
+            sources.append((name, data.decode("utf-8", errors="replace")))
     out = scan(root, [(p,s) for p,s in sources if Path(p).suffix.lower()==".py"])
     languages = {}
     for path, source in sources:
@@ -84,6 +87,9 @@ def inventory(root, ref=None):
             out["services"].append({"file":path,"entry_points":sorted(set(handlers))})
         for m in re.finditer(r'\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z_][\w.]*)',source,re.I):
             out["database_models"].append({"file":path,"line":source.count("\n",0,m.start())+1,"table":m[1]})
+    from .policy_engine import evaluate,load_packs
+    out["policy_violations"]=evaluate(sources,policy_rules if policy_rules is not None else load_packs())
+    out["policy_skipped_files"]=skipped
     out.update(revision=ref,languages=languages,scanned_files=len(sources),skipped_files=skipped,
                coverage="Committed tracked sources; Python AST and Java/JS/TS/SQL heuristics. Review leads are not confirmed vulnerabilities.")
     return out

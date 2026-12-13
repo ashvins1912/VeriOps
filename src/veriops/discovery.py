@@ -88,8 +88,12 @@ def scan(root, sources=None):
                     out["database_models"].append({"file": rel, "line": node.lineno, "table": table})
     return out
 
-def write_map(root, output):
-    result = scan(root)
+def write_map(root, output, policy_rules=None):
+    from .policy_engine import tracked_sources
+    from .projects import inventory
+    result = inventory(root,policy_rules=policy_rules,snapshot=tracked_sources(root))
+    result["snapshot"]="tracked_worktree"
+    result["policy_parse_errors"]=[p["file"] for p in result["parse_errors"]]
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")

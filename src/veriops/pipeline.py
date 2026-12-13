@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 from .discovery import write_map
+from .policy_engine import load_packs,new_high
 from .adapters import native_run, source_allowed, parse_reports, ADAPTERS
 
 class GateError(RuntimeError):
@@ -57,6 +58,7 @@ def heal(root, recipe, output):
         if patch.stat().st_size > 2 * 1024 * 1024:
             raise GateError("candidate patch exceeds size limit")
         patch_bytes = patch.read_bytes()
+        policy_rules=load_packs()
         summary.update(baseline_ref=ref, adapter=adapter)
         with tempfile.TemporaryDirectory(prefix="veriops-") as temp:
             checkout = Path(temp) / "checkout"
@@ -64,10 +66,10 @@ def heal(root, recipe, output):
             patch.write_bytes(patch_bytes)
             git(root, "worktree", "add", "--detach", str(checkout), ref)
             try:
-                before = write_map(checkout, output / "system-map.before.json")
-                if before["parse_errors"]:
+                before = write_map(checkout, output / "system-map.before.json",policy_rules)
+                if before["parse_errors"] or before["policy_parse_errors"] or before["policy_skipped_files"]:
                     raise GateError("discovery encountered parse errors")
-                red = pytest_run(checkout, output, "red", ["tests/veriops_audit/"]) if adapter == "pytest" else native_run(checkout, output, "red", adapter)
+                red = pytest_run(checkout, output, "red", ["tests/veriops_audit/"]) if adapter == "pytest" else native_run(checkout, output, "red", adapter,config)
                 summary["red"] = red
                 if red["exit_code"] != 1 or red["errors"] or red["skipped"] or red["failures"] != expected:
                     raise GateError("RED gate: expected exactly the declared failing tests, without errors or skips")
@@ -88,10 +90,13 @@ def heal(root, recipe, output):
                     if len(modes) != 2 or any(mode.lstrip(":") not in {"000000", "100644", "100755"} for mode in modes) or (modes[1] == "100755" and modes[0] != ":100755"):
                         raise GateError("unexpected patch file mode")
                 candidate_diff = git(checkout, "diff", "--cached", "--binary")
-                after = write_map(checkout, output / "system-map.json")
-                if after["parse_errors"]:
+                after = write_map(checkout, output / "system-map.json",policy_rules)
+                if after["parse_errors"] or after["policy_parse_errors"] or after["policy_skipped_files"]:
                     raise GateError("patched source has parse errors")
-                green = pytest_run(checkout, output, "green", []) if adapter == "pytest" else native_run(checkout, output, "green", adapter)
+                summary["new_policy_violations"]=new_high(before["policy_violations"],after["policy_violations"])
+                if summary["new_policy_violations"]:
+                    raise GateError("GREEN policy gate: new HIGH or BLOCKER violation")
+                green = pytest_run(checkout, output, "green", []) if adapter == "pytest" else native_run(checkout, output, "green", adapter,config)
                 summary["green"] = green
                 if green["exit_code"] != 0 or green["errors"] or green["failures"] or green["skipped"] or not set(red["test_ids"]).issubset(green["test_ids"]):
                     raise GateError("GREEN gate: complete suite must pass without skips")

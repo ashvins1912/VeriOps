@@ -72,3 +72,37 @@ test('connect and scan an actual second Git repository in the browser', async ({
     expect(download.suggestedFilename()).toBe('VERIOPS_REPORT.md');
   } finally {rmSync(root,{recursive:true,force:true});}
 });
+
+
+test('compliance and diff sandbox use live policy API and actual source', async ({page}) => {
+  const root=mkdtempSync(join(tmpdir(),'veriops-policy-'));
+  const workspace=fileURLToPath(new URL('../..',import.meta.url));
+  const id='policy-'+Date.now();
+  const git=(...args)=>execFileSync('git',['-C',root,...args],{encoding:'utf8'});
+  try {
+    git('init','-q');
+    const fs=await import('node:fs');
+    fs.mkdirSync(join(root,'src'));
+    const path=join(root,'src','service.py');
+    writeFileSync(path,"def status(ssn):\n    logger.info(ssn)\n    return True\n");
+    git('add','.');git('-c','user.name=CI','-c','user.email=ci@example.invalid','commit','-qm','actual source');
+    writeFileSync(path,"def status(ssn):\n    logger.info(ssn)\n    print(ssn)\n    return True\n");
+    const diff=git('diff');
+    git('restore','src/service.py');
+    execFileSync('python',['-m','veriops.projects','add',id,root],{cwd:workspace});
+    await page.goto('/');
+    await page.getByLabel('Connected repository').selectOption(id);
+    await page.getByRole('button',{name:/Compliance/}).click();
+    await page.getByRole('heading',{name:'Compliance & Policy Violations'}).waitFor();
+    await expect(page.getByText('PHI_LOG',{exact:true})).toBeVisible();
+    await page.getByLabel('Policy severity').selectOption('HIGH');
+    await expect(page.getByText('PHI_LOG',{exact:true})).toBeVisible();
+    await page.getByRole('button',{name:/Diff Guardrail Sandbox/}).click();
+    await page.getByLabel('Candidate unified diff').fill(diff);
+    await page.getByRole('button',{name:'Audit candidate diff'}).click();
+    await expect(page.getByRole('heading',{name:'Guardrail result'})).toBeVisible();
+    await expect(page.getByText('HIGH · PHI_LOG',{exact:true})).toBeVisible();
+    assertNoMutation();
+    function assertNoMutation(){if(git('status','--porcelain').trim())throw new Error('Live checkout mutated');}
+  } finally {rmSync(root,{recursive:true,force:true});}
+});

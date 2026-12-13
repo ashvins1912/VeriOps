@@ -1,0 +1,13 @@
+version: 1
+name: tenant_isolation
+rules:
+  - id: TENANT_QUERY
+    kind: tenant_query
+    severity: HIGH
+    identifiers: [tenant_id, tenantId, org_id, orgId, user_id, userId, organization_id, workspace_id, account_id]
+    principle: Bind an authenticated tenant or principal scope in each data access; verify database RLS.
+  - id: TENANT_ROUTE
+    kind: tenant_route
+    severity: MEDIUM
+    identifiers: [tenant_id, tenantId, org_id, orgId, user_id, userId, principal, auth, current_user, Depends, authorize, authenticated]
+    principle: Require an authenticated principal and explicit authorization at protected route boundaries.
