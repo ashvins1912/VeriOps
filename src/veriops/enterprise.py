@@ -145,6 +145,7 @@ class Store:
                     conn.execute(sql.SQL("CREATE POLICY {} ON {} AS {} TO {} USING (tenant_id = current_setting('veriops.tenant_id',true)) WITH CHECK (tenant_id = current_setting('veriops.tenant_id',true))").format(sql.Identifier(policy),ident,mode,sql.Identifier(role)))
             conn.execute(sql.SQL("GRANT SELECT ON projects,runs,audit_events TO {}").format(sql.Identifier(role)))
             conn.execute(sql.SQL("GRANT INSERT ON runs,audit_events TO {}").format(sql.Identifier(role)))
+            conn.execute(sql.SQL("GRANT UPDATE(status,error,finished_at) ON runs TO {}").format(sql.Identifier(role)))
             conn.execute(sql.SQL("GRANT USAGE ON SEQUENCE audit_events_id_seq TO {}").format(sql.Identifier(role)))
 
     def initialize(self):
@@ -249,17 +250,30 @@ class Store:
             return conn.execute("SELECT id,actor,action,subject,created_at FROM audit_events WHERE tenant_id=%s ORDER BY id DESC LIMIT 200",(tenant,)).fetchall()
 
     def claim(self,lease_seconds=1800):
+        if type(lease_seconds) is not int or not 1<=lease_seconds<=3600:raise ValueError("Invalid lease interval.")
+        cap=int(os.environ.get("VERIOPS_TENANT_ACTIVE_SCANS","2"))
+        if not 1<=cap<=8:raise ValueError("Tenant scan cap must be 1–8.")
         token=uuid4().hex
         with self.connect() as conn:
             expired=conn.execute("""UPDATE runs SET status='blocked',error='Retry budget exhausted.',finished_at=now(),lease=NULL,lease_until=NULL
                 WHERE status='running' AND lease_until<=now() AND attempts>=3 RETURNING tenant_id,id""").fetchall()
             for r in expired:
                 self.event(conn,r["tenant_id"],"worker","run.blocked",r["id"])
+            # Lock the tenant row while selecting its job. Concurrent workers
+            # cannot simultaneously exceed the tenant's active lease budget.
+            tenant=conn.execute("""SELECT t.id FROM tenants t
+                WHERE EXISTS (SELECT 1 FROM runs r WHERE r.tenant_id=t.id
+                    AND (r.status='queued' OR (r.status='running' AND r.lease_until<=now() AND r.attempts<3)))
+                AND (SELECT count(*) FROM runs r WHERE r.tenant_id=t.id AND r.status='running' AND r.lease_until>now())<%s
+                ORDER BY (SELECT min(r.created_at) FROM runs r WHERE r.tenant_id=t.id
+                    AND (r.status='queued' OR (r.status='running' AND r.lease_until<=now() AND r.attempts<3))),t.id
+                LIMIT 1 FOR UPDATE OF t SKIP LOCKED""",(cap,)).fetchone()
+            if not tenant:return None
             job=conn.execute("""WITH picked AS (
-                    SELECT id FROM runs WHERE status='queued' OR (status='running' AND lease_until<=now() AND attempts<3)
+                    SELECT id FROM runs WHERE tenant_id=%s AND (status='queued' OR (status='running' AND lease_until<=now() AND attempts<3))
                     ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
                 ) UPDATE runs r SET status='running',attempts=r.attempts+1,lease=%s,lease_until=now()+(%s * interval '1 second')
-                  FROM picked WHERE r.id=picked.id RETURNING r.*""",(token,lease_seconds)).fetchone()
+                  FROM picked WHERE r.id=picked.id RETURNING r.*""",(tenant["id"],token,lease_seconds)).fetchone()
             if not job:
                 return None
             row=conn.execute("SELECT root FROM projects WHERE tenant_id=%s AND id=%s",(job["tenant_id"],job["project_id"])).fetchone()
@@ -275,8 +289,7 @@ class Store:
             return bool(row)
 
     def cancel_queued(self,tenant,run_id,actor):
-        # Use the privileged control plane only for this tenant-filtered mutation.
-        with self.connect() as conn:
+        with self.tenant_connection(tenant) as conn:
             row=conn.execute("UPDATE runs SET status='blocked',error='Cancelled before execution.',finished_at=now() WHERE tenant_id=%s AND id=%s AND status='queued' RETURNING id",(tenant,run_id)).fetchone()
             if not row:raise Conflict("Only a queued run can be cancelled.")
             self.event(conn,tenant,actor,"run.cancelled",run_id)

@@ -169,3 +169,27 @@ def test_database_rls_without_application_filter(tmp_path):
                 conn.execute(sql.SQL("ALTER TABLE {} DISABLE ROW LEVEL SECURITY").format(sql.Identifier(table)))
             conn.execute(sql.SQL("DROP OWNED BY {}").format(sql.Identifier(role)))
             conn.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(role)))
+
+
+def test_tenant_worker_budget_and_queued_cancellation(tmp_path,monkeypatch):
+    from veriops.enterprise import Store
+    store=Store(DSN);store.initialize()
+    tenant=str(uuid4());store.provision(tenant,"operator",secrets.token_urlsafe(40))
+    root=tmp_path/"repo";root.mkdir()
+    subprocess.run(["git","init","-q",str(root)],check=True)
+    (root/"app.py").write_text("x=1\n")
+    subprocess.run(["git","-C",str(root),"add","."],check=True)
+    subprocess.run(["git","-C",str(root),"-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","fixture"],check=True)
+    ref=subprocess.check_output(["git","-C",str(root),"rev-parse","HEAD"],text=True).strip()
+    project=store.register(tenant,"Budget fixture",root)
+    ids=[store.enqueue(tenant,project,ref,"budget-"+uuid4().hex,"operator")["id"] for _ in range(3)]
+    monkeypatch.setenv("VERIOPS_TENANT_ACTIVE_SCANS","1")
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        jobs=[x for x in pool.map(lambda _:store.claim(),range(3)) if x is not None]
+    assert len(jobs)==1 and jobs[0]["tenant_id"]==tenant
+    remaining=[i for i in ids if i!=jobs[0]["id"]]
+    assert store.cancel_queued(tenant,remaining[0],"operator")["status"]=="blocked"
+    assert store.finish(jobs[0],error="QA fixture")
+    next_job=store.claim()
+    assert next_job["id"]==remaining[1]
+    assert store.finish(next_job,error="QA fixture")
