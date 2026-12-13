@@ -94,3 +94,16 @@ status with cancel_requested=true means cancellation is pending, not that the
 worker was killed. This is result fencing, not preemptive process cancellation.
 Deploy workers and API together after migration; older workers do not enforce
 the new cancellation field. No production database has been changed here.
+
+## Authorized QA deadline and measurement hardening
+
+The fixed-origin HTTP QA transport now bounds DNS waiting to three seconds,
+with at most four outstanding resolver calls; a stalled native resolver can
+retain its slot until the OS returns. Numeric socket addresses remain pinned.
+HTTP requests use a three-second total transport deadline with socket shutdown
+for trickling responses, including TLS and body reads. Load tests use a dedicated
+bounded executor, report observed peak client request concurrency and issuance
+completeness, and cannot pass the SLA if the request cap truncates measurement.
+The configured duration bounds issuance, not DNS or final request drain.
+Local synthetic regressions cover deadlines; no external target was contacted.
+These controls do not establish production throughput or network-wide deadlines.
