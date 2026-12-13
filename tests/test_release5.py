@@ -21,7 +21,9 @@ SOURCE="def collect(items=[]):\n    items.append(7)\n    return items\n"
 def test_defect_and_fail_closed_auto_heal(tmp_path,monkeypatch):
     root=fixture(tmp_path/"repo",{"src/collect.py":SOURCE})
     assert defect_audit(root)["findings"][0]["rule_id"]=="DEF-005"
-    assert candidates([("src/collect.py",SOURCE)])
+    proposal=candidates([("src/collect.py",SOURCE)])[0]
+    assert proposal["before_sha"]==hashlib.sha256(SOURCE.encode()).hexdigest()
+    assert proposal["after_sha"]!=proposal["before_sha"]
     assert not candidates([("src/collect.py","import os\n"+SOURCE)])
     with pytest.raises(ValueError):auto_heal(root)
     monkeypatch.delenv("VERIOPS_HEAL_SANDBOX_IMAGE",raising=False)

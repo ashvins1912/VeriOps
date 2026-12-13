@@ -44,7 +44,7 @@ def candidates(items):
         lines.insert(first.lineno-1,f"    if {name} is None:\n        {name} = []\n")
         changed="".join(lines)
         diff=f"diff --git a/{path} b/{path}\n"+"".join(difflib.unified_diff(source.splitlines(keepends=True),changed.splitlines(keepends=True),fromfile="a/"+path,tofile="b/"+path))
-        results.append({"file":path,"function":fn.name,"literal":value,"diff":diff})
+        results.append({"file":path,"function":fn.name,"literal":value,"diff":diff,"before_sha":hashlib.sha256(source.encode()).hexdigest(),"after_sha":hashlib.sha256(changed.encode()).hexdigest()})
     return results[:3]
 
 def sandbox_test(image,source,candidate):
@@ -67,14 +67,18 @@ sys.exit(0 if first is not second and first==[value] and second==[value] else 17
         (root/"harness.py").write_text(harness,encoding="utf-8")
         for path in root.iterdir():path.chmod(0o644)
         name="veriops-heal-"+uuid.uuid4().hex
-        args=["docker","run","--rm","--name",name,"--pull","never","--network","none","--read-only","--cap-drop","ALL","--security-opt","no-new-privileges","--pids-limit","64","--memory","256m","--cpus","1","--user","65534:65534","--tmpfs","/tmp:rw,noexec,nosuid,size=16m","--mount",f"type=bind,source={root},target=/case,readonly","--entrypoint","python",image,"-I","-B","/case/harness.py"]
-        # Do not forward provider credentials, Docker remote context or user env.
         env={k:v for k,v in os.environ.items() if k in {"PATH","HOME","USERPROFILE","SYSTEMROOT","WINDIR","TEMP","TMP","TMPDIR","LANG"}}
+        endpoint=subprocess.run(["docker","context","inspect","--format","{{.Endpoints.docker.Host}}"],env=env,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,timeout=10,check=True).stdout.strip()
+        if not (endpoint.startswith("unix:///") or endpoint.startswith("npipe:////./pipe/")) or any(c.isspace() for c in endpoint):
+            raise ValueError("Only a local Docker socket is accepted.")
+        docker=["docker","--host",endpoint]
+        args=[*docker,"run","--rm","--name",name,"--pull","never","--network","none","--read-only","--cap-drop","ALL","--security-opt","no-new-privileges","--pids-limit","64","--memory","256m","--cpus","1","--user","65534:65534","--tmpfs","/tmp:rw,noexec,nosuid,size=16m","--mount",f"type=bind,source={root},target=/case,readonly","--entrypoint","python",image,"-I","-B","/case/harness.py"]
+        # Do not forward provider credentials, Docker remote context or user env.
         try:
             proc=subprocess.run(args,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=30)
             return proc.returncode
         finally:
-            subprocess.run(["docker","rm","-f",name],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=15,check=False)
+            subprocess.run([*docker,"rm","-f",name],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=15,check=False)
 
 def auto_heal(root,confirm_trusted_code=False,packs=None):
     if confirm_trusted_code is not True:raise ValueError("Explicit trusted execution consent required.")
@@ -92,13 +96,18 @@ def auto_heal(root,confirm_trusted_code=False,packs=None):
     for option in options:
         try:
             with worktree(root,ref) as (checkout,temp):
-                source=(checkout/option["file"]).read_text(encoding="utf-8")
-                if sandbox_test(image,source,option)!=17:
+                source=(checkout/option["file"]).read_bytes()
+                if hashlib.sha256(source).hexdigest()!=option["before_sha"]:
+                    evidence.append({"file":option["file"],"status":"source_mismatch"});continue
+                if sandbox_test(image,source.decode("utf-8"),option)!=17:
                     evidence.append({"file":option["file"],"status":"red_not_reproduced"});continue
                 static=prepare(checkout,temp,option["diff"],load_packs(gate_packs(packs)),5,250)
                 if not static["allowed"]:
                     evidence.append({"file":option["file"],"status":"policy_blocked"});continue
-                if sandbox_test(image,(checkout/option["file"]).read_text(encoding="utf-8"),option)!=0:
+                changed=(checkout/option["file"]).read_bytes()
+                if hashlib.sha256(changed).hexdigest()!=option["after_sha"]:
+                    evidence.append({"file":option["file"],"status":"candidate_mismatch"});continue
+                if sandbox_test(image,changed.decode("utf-8"),option)!=0:
                     evidence.append({"file":option["file"],"status":"green_failed"});continue
                 diff=option["diff"]
                 if redact_secrets(diff)!=diff:
