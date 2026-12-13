@@ -23,9 +23,9 @@ def main():
     guard.add_argument("--root",default=".")
     guard.add_argument("--write",action="store_true",help="Create AGENTS.md and .cursorrules only if absent")
     export=commands.add_parser("export",help="Export static findings to SARIF 2.1.0")
-    export.add_argument("--format",choices=["sarif"],required=True)
+    export.add_argument("--format",choices=["sarif","md","json","xlsx"],required=True)
     export.add_argument("--root",default=".")
-    export.add_argument("--output",default="veriops.sarif")
+    export.add_argument("--output")
     check=commands.add_parser("ci-check",help="Gate changed committed files on policy findings")
     check.add_argument("--root",default=".")
     check.add_argument("--base",help="Base commit or ref; defaults to CI merge request base or first parent")
@@ -76,6 +76,15 @@ def main():
                 scope.add_argument("--issue")
                 scope.add_argument("--spec-file")
             else:cmd.add_argument("--incident-file",required=True)
+    for name in ("defect-audit","generate-shield","auto-heal","verify-provenance"):
+        cmd=commands.add_parser(name)
+        cmd.add_argument("--root",default=".")
+        cmd.add_argument("--output")
+        if name=="auto-heal":
+            cmd.add_argument("--confirm-trusted-code",action="store_true")
+        if name=="verify-provenance":
+            cmd.add_argument("--manifest",required=True)
+            cmd.add_argument("--patch")
     args = parser.parse_args()
     try:
         from .projects import ProjectRegistry
@@ -92,6 +101,48 @@ def main():
                 text=stream.read(100001)
             if len(text)>100000:raise ValueError("Spec exceeds limit.")
             return text
+        if args.command=="defect-audit":
+            from .defect_analyzer import defect_audit
+            emit(defect_audit(Path(args.root)),args.output)
+            return 0
+        if args.command=="auto-heal":
+            from .autonomous_healer import auto_heal
+            result=auto_heal(Path(args.root),args.confirm_trusted_code)
+            emit(result,args.output)
+            return 0 if result["status"]=="verified_scoped" else 1
+        if args.command=="generate-shield":
+            from .runtime_shield import generate_shield
+            import yaml
+            result=generate_shield(Path(args.root))
+            if args.output:
+                directory=Path(args.output)
+                directory.mkdir(parents=True,exist_ok=True)
+                for name,content in {
+                    "network-policy.yaml":yaml.safe_dump(result["network_policy"]),
+                    "seccomp-profile.json":json.dumps(result["seccomp_profile"],indent=2),
+                    "SECURITY_HARDENING_CHECKLIST.md":"# Review required\n\n"+"\n".join("- "+v for v in result["checklist"])+"\n"
+                }.items():
+                    with (directory/name).open("x",encoding="utf-8") as out:out.write(content)
+            else:emit(result)
+            return 0
+        if args.command=="verify-provenance":
+            from .provenance import verify
+            claimed=json.loads(read_spec(args.manifest))
+            patch=Path(args.patch).read_bytes() if args.patch else None
+            if isinstance(claimed,dict) and "provenance" in claimed:
+                claimed=claimed["provenance"]
+            valid=verify(Path(args.root),claimed,patch)
+            emit({"valid":valid,"coverage_complete":bool(claimed.get("complete")) if valid else False},args.output)
+            return 0 if valid else 1
+        if args.command=="export" and args.format!="sarif":
+            from .exporters.report_exporter import build_report,render
+            report=build_report(Path(args.root))
+            data,_=render(report,args.format)
+            destination=Path(args.output or ("veriops-report."+args.format))
+            destination.parent.mkdir(parents=True,exist_ok=True)
+            destination.write_bytes(data)
+            print(json.dumps({"revision":report["revision"],"output":str(destination)}))
+            return 0
         if args.command=="workspace":
             registry=ProjectRegistry(args.registry)
             if args.action=="add":
@@ -150,7 +201,7 @@ def main():
             else:
                 snapshot=inventory(Path(args.root))
                 result={"passed":True,"revision":snapshot["revision"]}
-                destination=Path(args.output)
+                destination=Path(args.output or "veriops.sarif")
             destination.parent.mkdir(parents=True,exist_ok=True)
             destination.write_text(json.dumps(redact_data(export_sarif(snapshot)),indent=2)+"\n",encoding="utf-8")
             print(json.dumps(result,indent=2))

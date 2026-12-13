@@ -387,6 +387,19 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
                     self.send_data(200,store.registry.workspace(path.removeprefix('/api/workspaces/')))
                 except ValueError:
                     self.error(404,'Unknown workspace.')
+            elif re.fullmatch(r'/api/projects/[A-Za-z0-9][A-Za-z0-9._-]{0,62}/export',path):
+                try:
+                    from .exporters.report_exporter import build_report,render
+                    fmt=parse_qs(parsed.query).get('format',['json'])[0]
+                    project=store.registry.get(path.split('/')[3])
+                    public=store.registry.public(path.split('/')[3])
+                    public['current_revision']=revision(project['root'])
+                    measured=scorecard([public],store.list(public['id']),store.detail)
+                    metrics={k:measured[k] for k in ('workspace_score','verified_fixes','gate_blocked_candidates','mttvf_seconds','regression_prevention_rate','duration_samples')}
+                    data,content_type=render(build_report(project['root'],project.get('policy_packs'),metrics),fmt)
+                    self.send_data(200,data,content_type)
+                except Exception:
+                    self.error(400,'Report unavailable; check format and current revision.')
             elif re.fullmatch(r'/api/projects/[A-Za-z0-9][A-Za-z0-9._-]{0,62}/aibom',path):
                 try:
                     self.send_data(200,universal_audit(store.registry,'aibom',{'project_id':path.split('/')[3]}))
@@ -501,7 +514,7 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
                 return self.error(404,'Not found.')
             self.git_request('delete',match[1])
 
-        def universal_request(self,kind):
+        def universal_request(self,kind,project_id=None):
             if self.headers.get_content_type()!='application/json':
                 return self.error(415,'JSON required.')
             owner=uuid4().hex;reserved=False
@@ -510,6 +523,10 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
                 if len(self.headers.get_all('Content-Length',[]))!=1 or self.headers.get('Transfer-Encoding') or not 0<size<=128*1024:
                     raise ValueError()
                 body=json.loads(self.rfile.read(size))
+                if project_id is not None:
+                    if not isinstance(body,dict) or 'project_id' in body:
+                        raise ValueError('Invalid project request.')
+                    body['project_id']=project_id
                 store.state.begin_operation(store.namespace,owner)
                 reserved=True
                 if kind=='workspace':
@@ -530,6 +547,9 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
                 return
             if self.authorized('run') is None:
                 return
+            match=re.fullmatch(r'/api/projects/([A-Za-z0-9][A-Za-z0-9._-]{0,62})/(auto-heal|runtime-shield)',self.path)
+            if match:
+                return self.universal_request(match[2],match[1])
             if self.path=='/api/workspaces':
                 return self.universal_request('workspace')
             if self.path.startswith('/api/audit/') and self.path.removeprefix('/api/audit/') in KINDS:

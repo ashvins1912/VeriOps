@@ -33,14 +33,27 @@ def audit(registry,kind,body):
             return analyze(registry,[body["project_id"]])
         raise ValueError("Select one project or workspace.")
     fields={"project_id"}
+    if kind=="auto-heal":fields|={"confirm_trusted_code"}
     if kind=="jira-verify":fields|={"spec","issue"}
     if kind=="incident-guard":fields|={"incident"}
     if kind=="supply-chain":fields|={"base","verify_registries"}
     if kind=="aibom":fields|={"approved"}
     if kind=="compliance":fields|={"policy_packs"}
-    if kind not in {"jira-verify","incident-guard","supply-chain","aibom","migrations","topology","compliance"} or set(body)-fields or "project_id" not in body:
+    if kind not in {"jira-verify","incident-guard","supply-chain","aibom","migrations","topology","compliance","defects","runtime-shield","auto-heal"} or set(body)-fields or "project_id" not in body:
         raise ValueError("Invalid audit parameters.")
-    root=registry.get(body["project_id"])["root"]
+    project=registry.get(body["project_id"])
+    root=project["root"]
+    if kind=="defects":
+        from .defect_analyzer import defect_audit
+        return defect_audit(root)
+    if kind=="runtime-shield":
+        from .runtime_shield import generate_shield
+        return generate_shield(root)
+    if kind=="auto-heal":
+        if not project["trusted"] or body.get("confirm_trusted_code") is not True:
+            raise ValueError("Authorize trusted execution and confirm the current revision.")
+        from .autonomous_healer import auto_heal
+        return auto_heal(root,True,project.get("policy_packs"))
     if kind=="compliance":
         from .projects import inventory
         from .policy_engine import load_packs,DEFAULT_PACKS,OPTIONAL_PACKS
@@ -68,4 +81,4 @@ def audit(registry,kind,body):
     ref,items,skipped=tracked(root)
     return {"revision":ref,"topology":detect_topology([p for p,_ in items]),"skipped":skipped,"confidence":"heuristic"}
 
-KINDS=("project-profile","remove-workspace","integration-gaps","jira-verify","pentest","load-test","chaos-test","aibom","supply-chain","migrations","incident-guard","topology","compliance")
+KINDS=("project-profile","remove-workspace","integration-gaps","jira-verify","pentest","load-test","chaos-test","aibom","supply-chain","migrations","incident-guard","topology","compliance","defects","runtime-shield","auto-heal")

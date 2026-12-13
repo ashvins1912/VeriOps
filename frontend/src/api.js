@@ -10,3 +10,10 @@ export function download(name, content, type = 'application/json') {
   const link = document.createElement('a'); link.href = url; link.download = name;
   link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
+export async function exportProjectReport(projectId,format){
+  const token=sessionStorage.getItem('veriops-token');
+  const response=await fetch('/api/projects/'+encodeURIComponent(projectId)+'/export?format='+encodeURIComponent(format),{headers:token?{Authorization:'Bearer '+token}:{},cache:'no-store'});
+  if(!response.ok)throw new Error('Report export failed ('+response.status+').');
+  download('veriops-report.'+format,await response.blob(),response.headers.get('Content-Type')||'application/octet-stream');
+}

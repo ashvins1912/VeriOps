@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "name": "pqc_and_zero_trust",
+  "rules": [
+    {
+      "id": "CRYPTO_LEGACY",
+      "kind": "crypto_review",
+      "severity": "HIGH",
+      "principle": "Review cryptographic purpose, approved algorithms, TLS verification, key sizes and crypto-agility. This is not proof of post-quantum readiness."
+    }
+  ]
+}
