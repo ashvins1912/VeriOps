@@ -59,7 +59,7 @@ export default function ConnectRepoModal({onClose,onConnected,project=null}){
     finally{delete body.auth_token;setBusy(false)}
   }
   const selected=catalog?.providers.find(p=>p.id===provider);
-  return <dialog ref={dialog} className="repo-dialog" onCancel={e=>{e.preventDefault();if(!busy)onClose()}}>
+  return <dialog ref={dialog} className="repo-dialog" aria-label={project?'Sync repository':'Connect Codebase'} onCancel={e=>{e.preventDefault();if(!busy)onClose()}}>
     <div className="section-head"><h2>{project?'Sync repository':'Connect Codebase'}</h2><button type="button" disabled={busy} onClick={onClose} aria-label="Close connector">Close</button></div>
     <p className="muted">{project?'Fetch the configured branch. Non-fast-forward and dirty checkouts are refused.':'Clone a real repository for local discovery and compliance scanning.'}</p>
     <form className="proposal-form" onSubmit={submit} autoComplete="off">

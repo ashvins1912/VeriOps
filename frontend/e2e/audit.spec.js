@@ -1,11 +1,11 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './fixtures.js';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-test('start a real audit, inspect history and export verified evidence', async ({page}) => {
+test('start a real audit, inspect history and export verified evidence', async ({page,repositoryServer}) => {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   const workspace = fileURLToPath(new URL('../..', import.meta.url));
@@ -13,9 +13,9 @@ test('start a real audit, inspect history and export verified evidence', async (
   const id = 'verified-'+Date.now();
   const target=join(root,'target');
   const recipe=execFileSync('python',[join(workspace,'tests/qa_checkout.py'),target],{encoding:'utf8'}).trim();
-  execFileSync('python',['-m','veriops.projects','add',id,target,'--recipe',recipe,'--trust-execution'],{cwd:workspace});
+  execFileSync('python',['-m','veriops.projects','--registry',repositoryServer.registry,'add',id,target,'--recipe',recipe,'--trust-execution'],{cwd:workspace});
   try {
-  await page.goto('/');
+  await page.goto(repositoryServer.base);
   await page.getByLabel('Connected repository').selectOption(id);
   await expect(page.getByRole('heading', {name:'Overview', exact:true})).toBeVisible();
   const run = page.getByRole('button', {name:'Verify remediation'});
@@ -46,7 +46,7 @@ test('start a real audit, inspect history and export verified evidence', async (
   } finally {rmSync(root,{recursive:true,force:true});}
 });
 
-test('connect and scan an actual second Git repository in the browser', async ({page}) => {
+test('connect and scan an actual second Git repository in the browser', async ({page,repositoryServer}) => {
   const root = mkdtempSync(join(tmpdir(),'veriops-e2e-'));
   const workspace = fileURLToPath(new URL('../..', import.meta.url));
   const id = 'repo-e2e-'+Date.now();
@@ -56,8 +56,8 @@ test('connect and scan an actual second Git repository in the browser', async ({
     writeFileSync(join(root,'server.js'),'router.get("/actual-orders", handler);\n');
     writeFileSync(join(root,'schema.sql'),'CREATE TABLE actual_orders (id INT);\n');
     git('add','.');git('-c','user.name=CI','-c','user.email=ci@example.invalid','commit','-qm','real source');
-    execFileSync('python',['-m','veriops.projects','add',id,root],{cwd:workspace});
-    await page.goto('/');
+    execFileSync('python',['-m','veriops.projects','--registry',repositoryServer.registry,'add',id,root],{cwd:workspace});
+    await page.goto(repositoryServer.base);
     await page.getByLabel('Connected repository').selectOption(id);
     await expect(page.getByRole('button',{name:'Verify remediation'})).toBeDisabled();
     await page.getByRole('button',{name:'Scan repository'}).click();
@@ -74,7 +74,7 @@ test('connect and scan an actual second Git repository in the browser', async ({
 });
 
 
-test('compliance and diff sandbox use live policy API and actual source', async ({page}) => {
+test('compliance and diff sandbox use live policy API and actual source', async ({page,repositoryServer}) => {
   const root=mkdtempSync(join(tmpdir(),'veriops-policy-'));
   const workspace=fileURLToPath(new URL('../..',import.meta.url));
   const id='policy-'+Date.now();
@@ -89,8 +89,8 @@ test('compliance and diff sandbox use live policy API and actual source', async 
     writeFileSync(path,"def status(ssn):\n    logger.info(ssn)\n    print(ssn)\n    return True\n");
     const diff=git('diff');
     git('restore','src/service.py');
-    execFileSync('python',['-m','veriops.projects','add',id,root],{cwd:workspace});
-    await page.goto('/');
+    execFileSync('python',['-m','veriops.projects','--registry',repositoryServer.registry,'add',id,root],{cwd:workspace});
+    await page.goto(repositoryServer.base);
     await page.getByLabel('Connected repository').selectOption(id);
     await page.getByRole('button',{name:/Compliance/}).click();
     await page.getByRole('heading',{name:'Compliance & Policy Violations'}).waitFor();

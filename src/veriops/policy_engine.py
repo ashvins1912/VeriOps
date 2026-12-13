@@ -184,19 +184,27 @@ def evaluate(sources,rules):
             lines=cleaned.splitlines()
         for rule in rules:
             seen=set()
-            def emit(line,description,signature):
+            def emit(line,description,signature,chain=None):
                 key=(line,signature)
                 if key in seen:
                     return
                 seen.add(key)
                 # Evidence is a generated structural description; never copy literal values.
                 fingerprint=hashlib.sha256(json.dumps([path,rule["id"],signature],ensure_ascii=True).encode()).hexdigest()
-                hits.append({"rule_id":rule["id"],"severity":rule["severity"],"file":path,"line":line,"evidence_snippet":description,"remediation_principle":rule["principle"],"fingerprint":fingerprint})
+                hits.append({"rule_id":rule["id"],"severity":rule["severity"],"file":path,"line":line,"evidence_snippet":description,"remediation_principle":rule["principle"],"fingerprint":fingerprint,**({"taint_chain":chain} if chain else {})})
             kind=rule["kind"]
             ident=token_pattern(rule.get("identifiers",[]))
             if kind=="phi_sink":
                 if tree is not None:
                     phi_python(tree,rule,emit)
+                    if rule["id"]=="PHI_LOG":
+                        from .taint import trace_phi
+                        for flow in trace_phi(tree,path,ident,set(rule["sinks"]),set(rule.get("safeguards",[]))):
+                            existing=next((h for h in hits if h["file"]==path and h["rule_id"]==rule["id"] and h["line"]==flow["line"]),None)
+                            if existing:
+                                existing.setdefault("taint_chain",flow["taint_chain"])
+                            else:
+                                emit(flow["line"],flow["description"],flow["signature"],flow["taint_chain"])
                 elif suffix!=".sql":
                     phi_nonpython(source,rule,emit)
                 continue

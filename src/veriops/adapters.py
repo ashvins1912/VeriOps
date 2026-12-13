@@ -5,6 +5,7 @@ from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
 import xml.etree.ElementTree as ET
+from .security import redact_secrets
 
 ADAPTERS = {"pytest","node","maven","gradle","playwright"}
 EXT = {"pytest":{".py"},"node":{".js",".mjs",".cjs",".ts",".tsx",".jsx"},"maven":{".java",".kt"},"gradle":{".java",".kt"},"playwright":{".py",".js",".mjs",".cjs",".ts",".tsx",".jsx",".html",".css",".java",".kt"}}
@@ -33,6 +34,8 @@ def parse_reports(paths, exit_code):
         root=ET.parse(path).getroot()
         cases.extend(root.iter("testcase"))
     names=[f"{c.get('classname','')}::{c.get('name','')}" for c in cases]
+    if any(redact_secrets(n)!=n for n in names):
+        raise ValueError("Sensitive test identifier; evidence refused.")
     if not cases or any(n.endswith("::") for n in names) or len(names)!=len(set(names)):
         raise ValueError("Missing or ambiguous test identifiers.")
     def marked(tag):

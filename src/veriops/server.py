@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 import threading
 from urllib.parse import urlsplit, parse_qs
-from .projects import ProjectRegistry
+from .projects import ProjectRegistry,revision
 from .access import AccessPolicy
 from uuid import uuid4
 
@@ -22,6 +22,12 @@ from .policy_engine import pack_catalog
 from .guardrails import audit_diff, MAX_DIFF
 from .adapters import ADAPTERS
 from .git_connector import GitConnector,GitFailure,GitConflict,providers
+from .store import StateStore
+from .security import evidence_path,redact_data,redact_secrets,RateLimiter
+from .doctor import diagnose
+from .metrics import scorecard
+from .exporters.sarif import export_sarif
+from .finding_context import finding_context
 
 
 def now():
@@ -45,29 +51,42 @@ class AuditStore:
         self.lock = threading.RLock()
         self.connector=GitConnector(self.registry)
         self.active = None
+        self.state=StateStore(self.directory.parent/"veriops.db")
+        self.namespace=str(self.directory)
+        self.state.migrate_runs(self.directory)
+        # Only recover a dead owner; a second store must not invalidate a live run.
         for run in self.list():
-            if run['status'] == 'running':
-                self._save({**run, 'status': 'blocked', 'finished_at': now(), 'error': 'Server interrupted the previous run.'})
+            if os.name=='posix' and run['status']=='running' and type(run.get('owner_pid')) is int and run['owner_pid']>0:
+                try:
+                    os.kill(run['owner_pid'],0)
+                except ProcessLookupError:
+                    self._save({**run,'status':'blocked','finished_at':now(),'error':'Previous audit process exited.'})
+                except PermissionError:
+                    pass
 
-    def _save(self, record):
-        path = self.directory / record['id'] / 'run.json'
-        temp = path.with_suffix('.tmp')
-        temp.write_text(json.dumps(record), encoding='utf-8')
-        temp.replace(path)
+    def _save(self, record, operation=None):
+        self.state.save_run(self.namespace,record,operation)
 
     def list(self, project_id=None):
-        with self.lock:
-            records = [read_json(p) for p in self.directory.glob('*/run.json')]
-            return sorted((r for r in records if isinstance(r, dict) and 'created_at' in r and (project_id is None or r.get('project_id') == project_id)), key=lambda r: r['created_at'], reverse=True)
+        return self.state.runs(self.namespace,project_id)
+
+    def is_busy(self):
+        return self.active is not None or any(r["status"]=="running" for r in self.list())
 
     def detail(self, run_id):
         if not re.fullmatch(r'[0-9a-f]{32}', run_id):
             return None
         with self.lock:
             folder = self.directory / run_id
-            record = read_json(folder / 'run.json')
+            record = self.state.run(self.namespace,run_id)
             if not record:
                 return None
+            try:
+                evidence_path(self.directory,folder)
+                for name in ('system-map.before.json','system-map.json','red.json','green.json','verified.patch','proposal/proposal.json','proposal/recipe.json'):
+                    evidence_path(self.directory,folder/name)
+            except ValueError:
+                return {**record,'status':'blocked','patch':None,'error':'Unsafe evidence path.'}
             result = dict(record)
             for key, name in [('before', 'system-map.before.json'), ('after', 'system-map.json'), ('red', 'red.json'), ('green', 'green.json')]:
                 if key not in result:
@@ -78,7 +97,12 @@ class AuditStore:
                 data = patch.read_bytes()
                 digest = result.get('patch_sha256')
                 if digest and hashlib.sha256(data).hexdigest() == digest:
-                    result['patch'] = data.decode('utf-8')
+                    decoded=data.decode('utf-8')
+                    if redact_secrets(decoded)==decoded:
+                        result['patch']=decoded
+                    else:
+                        result['status']='blocked'
+                        result['error']='Sensitive material in patch; export refused.'
                 elif digest:
                     result['status'] = 'blocked'
                     result['error'] = 'Verified patch integrity check failed.'
@@ -87,11 +111,11 @@ class AuditStore:
                 result['candidate_recipe'] = read_json(folder / 'proposal/recipe.json')
             result['policy_violations'] = (result.get('after') or result.get('before') or {}).get('policy_violations', [])
             result['remediation_steps'] = (result.get('proposal') or {}).get('remediation_steps', [])
-            return result
+            return redact_data(result)
 
-    def start(self, project_id, mode='heal'):
+    def start(self, project_id, mode='heal', operation=None):
         with self.lock:
-            if self.active:
+            if self.is_busy():
                 raise RuntimeError('An audit is already running.')
             project=self.registry.get(project_id)
             if mode not in ('scan','heal') or (mode == 'heal' and (not project['recipe'] or not project['trusted'])):
@@ -99,8 +123,12 @@ class AuditStore:
             run_id = uuid4().hex
             folder = self.directory / run_id
             folder.mkdir()
-            record = {'id': run_id, 'recipe': project_id, 'project_id': project_id, 'mode': mode, 'status': 'running', 'created_at': now()}
-            self._save(record)
+            record = {'id': run_id, 'recipe': project_id, 'project_id': project_id, 'mode': mode, 'status': 'running', 'created_at': now(), 'owner_pid':os.getpid()}
+            try:
+                self._save(record,operation)
+            except Exception:
+                folder.rmdir()
+                raise
             self.active = run_id
             threading.Thread(target=self._run, args=(record, folder, project), daemon=True).start()
             return record
@@ -120,13 +148,22 @@ class AuditStore:
         if not os.environ.get('VERIOPS_AI_BASE_URL') or not os.environ.get('VERIOPS_AI_MODEL'):
             raise ValueError('Configure the AI provider locally before generating proposals.')
         with self.lock:
-            if self.active:
+            if self.is_busy():
                 raise RuntimeError('An audit is already running.')
+            project=self.registry.get(project_id)
+            if kind in ('patch','qa-plan') and not project['trusted']:
+                raise ValueError('Enable local trusted execution before reproducing tests.')
+            if body['adapter']=='playwright' and kind=='qa-plan' and not project['recipe']:
+                raise ValueError('Register a reviewed Playwright recipe first.')
             run_id = uuid4().hex
             folder = self.directory / run_id
             folder.mkdir()
-            record = {'id':run_id,'project_id':project_id,'mode':'propose_'+kind,'status':'running','created_at':now(),'adapter':body['adapter']}
-            self._save(record)
+            record = {'id':run_id,'project_id':project_id,'mode':'propose_'+kind,'status':'running','created_at':now(),'owner_pid':os.getpid(),'adapter':body['adapter']}
+            try:
+                self._save(record)
+            except Exception:
+                folder.rmdir()
+                raise
             self.active = run_id
             threading.Thread(target=self._run_proposal,args=(record,folder,project,body),daemon=True).start()
             return record
@@ -135,15 +172,22 @@ class AuditStore:
         # Serialize against scans/heals and all managed checkout mutations.
         if not self.lock.acquire(blocking=False):
             raise GitConflict("Another repository operation is active.")
+        owner=uuid4().hex
+        reserved=False
         try:
-            if self.active:
+            if self.is_busy():
                 raise GitConflict("Wait until the active audit completes.")
+            try:
+                self.state.begin_operation(self.namespace,owner)
+                reserved=True
+            except RuntimeError:
+                raise GitConflict('Another audit or repository operation is active.') from None
             if operation=="connect":
                 if any(str(r.get("project_id","")).casefold()==str(body["project_id"]).casefold() for r in self.list()):
                     raise GitConflict("Choose a new project ID; existing audit history is retained.")
                 result=self.connector.connect(**body)
                 if body.get("auto_scan",True):
-                    result={"project":result,"run":self.start(result["id"],"scan")}
+                    result={"project":result,"run":self.start(result["id"],"scan",operation=owner)}
                 else:
                     result={"project":result,"run":None}
                 return result
@@ -151,7 +195,11 @@ class AuditStore:
                 return {"project":self.connector.sync_repository(project_id,**body)}
             return self.connector.remove(project_id,**body)
         finally:
-            self.lock.release()
+            try:
+                if reserved:
+                    self.state.end_operation(self.namespace,owner)
+            finally:
+                self.lock.release()
 
     def _run_proposal(self, record, folder, project, body):
         try:
@@ -161,6 +209,8 @@ class AuditStore:
                     raise ValueError('A reviewed Playwright recipe is required.')
                 plan=create_qa_plan(project['root'],folder/'proposal',body['files'],body['finding'],body['adapter'],body['expected_failures'],config)
                 final={**record,'status':'blocked'}
+                if plan.get('gate_blocked'):
+                    final['gate_blocked']=True
                 if plan['status']=='VERIFIED':
                     verification=folder/'proposal/verification'
                     for name in ('verified.patch','system-map.before.json','system-map.json','red.json','green.json'):
@@ -194,24 +244,35 @@ class AuditStore:
                 if key in result:
                     final[key] = result[key]
         except Exception:
+            summary=read_json(folder/'summary.json',{}) or {}
             final = {**record, 'status': 'blocked', 'error': 'Audit failed a verification gate or could not complete.'}
+            for key in ('red','green','new_policy_violations','baseline_ref'):
+                if key in summary:
+                    final[key]=summary[key]
+            if str(summary.get('error','')).startswith(('RED gate:','GREEN gate:','GREEN policy gate:')):
+                final['gate_blocked']=True
         finally:
             with self.lock:
                 self._save({**final, 'finished_at': now()})
                 self.active = None
 
 
-def make_server(store, port=8000, dist=None, access=None):
+def make_server(store, port=8000, dist=None, access=None, limiter=None):
     access = access if access is not None else AccessPolicy.from_env()
     dist = Path(dist).resolve() if dist else None
+    limiter=limiter if limiter is not None else RateLimiter()
 
     class Handler(BaseHTTPRequestHandler):
+        def setup(self):
+            super().setup()
+            self.connection.settimeout(15)
+
         def log_message(self, *args):
             pass  # Do not emit request paths or payloads into logs.
 
         def send_data(self, status, body, kind='application/json; charset=utf-8'):
             if isinstance(body, dict) or isinstance(body, list):
-                body = json.dumps(body).encode()
+                body = json.dumps(redact_data(body)).encode()
             self.send_response(status)
             self.send_header('Content-Type', kind)
             self.send_header('Content-Length', str(len(body)))
@@ -233,6 +294,9 @@ def make_server(store, port=8000, dist=None, access=None):
             origins = {'http://' + h for h in hosts} | {'http://localhost:5173', 'http://127.0.0.1:5173'}
             if origin and origin not in origins:
                 self.error(403, 'Origin not allowed.')
+                return False
+            if self.path.startswith('/api/') and not limiter.allow('read' if self.command=='GET' else 'write'):
+                self.error(429,'Request rate exceeded. Retry shortly.')
                 return False
             return True
 
@@ -262,6 +326,39 @@ def make_server(store, port=8000, dist=None, access=None):
                     self.send_data(200,providers())
                 except ValueError:
                     self.error(503,'Invalid Git host configuration.')
+            elif path == '/api/doctor':
+                probe=parse_qs(parsed.query).get('probe_provider',['0'])[0]=='1'
+                if probe and self.authorized('run') is None:
+                    return
+                self.send_data(200,diagnose(store.root,probe))
+            elif path == '/api/finding-context':
+                if self.authorized('run') is None:
+                    return
+                params=parse_qs(parsed.query)
+                try:
+                    self.send_data(200,finding_context(store.registry,project_id,params['revision'][0],params['file'][0],int(params['line'][0]),params['rule'][0]))
+                except (KeyError,ValueError,OSError):
+                    self.error(400,'Current committed finding context unavailable.')
+                except Exception:
+                    self.error(503,'Finding preview unavailable.')
+            elif path == '/api/metrics':
+                try:
+                    projects=store.registry.list()
+                    for project in projects:
+                        try:
+                            project['current_revision']=revision(store.registry.get(project['id'])['root'])
+                        except Exception:
+                            project['current_revision']='unavailable'
+                    result=scorecard(projects,store.list(),store.detail)
+                    result['audit_integrity']=store.state.audit_integrity()
+                    self.send_data(200,result)
+                except Exception:
+                    self.error(503,'Metrics or metadata integrity unavailable.')
+            elif path == '/api/export/sarif':
+                try:
+                    self.send_data(200,export_sarif(store.registry.inventory(project_id)))
+                except (ValueError,OSError):
+                    self.error(400,'Repository export unavailable.')
             elif path == '/api/policies':
                 self.send_data(200, pack_catalog())
             elif path == '/api/projects':
@@ -299,7 +396,7 @@ def make_server(store, port=8000, dist=None, access=None):
                 return self.error(415,'JSON required.')
             try:
                 size=int(self.headers.get('Content-Length','0'))
-                if not 0<size<=16384 or self.headers.get('Transfer-Encoding'):
+                if len(self.headers.get_all('Content-Length',[]))!=1 or not 0<size<=16384 or self.headers.get('Transfer-Encoding'):
                     raise ValueError()
                 self.connection.settimeout(15)
                 body=json.loads(self.rfile.read(size))
@@ -347,7 +444,7 @@ def make_server(store, port=8000, dist=None, access=None):
                 return self.error(415, 'JSON required.')
             try:
                 size = int(self.headers.get('Content-Length', '0'))
-                if not 0 < size <= (MAX_DIFF*6+4096 if self.path == '/api/guardrail/audit-diff' else 16384 if self.path == '/api/proposals' else 1024):
+                if len(self.headers.get_all('Content-Length',[]))!=1 or self.headers.get('Transfer-Encoding') or not 0 < size <= (MAX_DIFF*6+4096 if self.path == '/api/guardrail/audit-diff' else 16384 if self.path == '/api/proposals' else 1024):
                     raise ValueError()
                 body = json.loads(self.rfile.read(size))
                 if self.path == '/api/guardrail/audit-diff':
@@ -355,7 +452,7 @@ def make_server(store, port=8000, dist=None, access=None):
                         raise ValueError()
                     project=store.registry.get(body['project_id'])
                     with store.lock:
-                        if store.active:
+                        if store.is_busy():
                             return self.error(409,'An audit is already running.')
                         project=store.registry.get(body['project_id'])
                         self.send_data(200,audit_diff(project['root'],body['diff']))
@@ -381,7 +478,31 @@ def make_server(store, port=8000, dist=None, access=None):
             except RuntimeError:
                 self.error(409, 'An audit is already running.')
 
-    return ThreadingHTTPServer(('127.0.0.1', port), Handler)
+    class BoundedServer(ThreadingHTTPServer):
+        def __init__(self,*args):
+            self.slots=threading.BoundedSemaphore(32)
+            super().__init__(*args)
+        def process_request(self,request,address):
+            if not self.slots.acquire(blocking=False):
+                try:
+                    request.settimeout(1)
+                    request.sendall(b'HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+                except OSError:
+                    pass
+                finally:
+                    self.shutdown_request(request)
+                return
+            try:
+                super().process_request(request,address)
+            except BaseException:
+                self.slots.release()
+                raise
+        def process_request_thread(self,request,address):
+            try:
+                super().process_request_thread(request,address)
+            finally:
+                self.slots.release()
+    return BoundedServer(('127.0.0.1', port), Handler)
 
 
 def main():

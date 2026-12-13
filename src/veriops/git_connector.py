@@ -16,6 +16,7 @@ import subprocess
 import tempfile
 import threading
 from urllib.parse import urlsplit, urlunsplit
+from .security import assert_within_base,redact_secrets
 
 DEFAULT_HOSTS={"github.com","gitlab.com","bitbucket.org"}
 PROVIDERS={
@@ -123,7 +124,7 @@ def validate_remote(value,provider="auto",resolver=None):
     return Remote(urlunsplit((p.scheme,origin,"/"+"/".join(parts),"","")),host,port,p.scheme,provider,addresses)
 
 def scrub(message,secrets=()):
-    result=str(message)
+    result=redact_secrets(str(message))
     for secret in sorted((s for s in secrets if s),key=len,reverse=True):
         result=result.replace(secret,"[REDACTED]")
     result=re.sub(r"(?i)(authorization\s*:\s*(?:basic|bearer)\s+)\S+",r"\1[REDACTED]",result)
@@ -303,6 +304,7 @@ class GitConnector:
         if base.is_symlink() or not base.resolve().is_relative_to(self.registry.path.parent.resolve()):
             raise ValueError("Unsafe managed repository directory.")
         target=base/project_id
+        assert_within_base(base,target)
         if target.is_symlink() or target.resolve().parent!=base.resolve():
             raise ValueError("Unsafe managed project path.")
         return target

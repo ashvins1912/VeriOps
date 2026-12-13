@@ -254,3 +254,106 @@ with a test-only DNS/CA override; production has no private-IP bypass. Provider-
 live account authentication is not covered by those tests.
 
 Managed sync refuses unexpected local Git configuration, alternate object stores and non-fast-forward history. Git subprocess timeout cleanup terminates the process group on POSIX; Windows process-tree behavior has not been independently tested.
+
+## Architecture 360: local state, reporting and productivity
+
+The local registry and audit-run indexes now use SQLite in .veriops/veriops.db (WAL,
+5-second busy timeout). Legacy projects.json and runs/*/run.json are imported once;
+the legacy files remain as migration backups, not authoritative records. Exact
+verified patches and evidence artifacts remain in the existing run directories.
+Back up the state directory before upgrading. Stop the old server before migration.
+Metadata hashes and a chained local event ledger detect ordinary corruption or
+inconsistent modification. An attacker with database write access can recompute
+the chain; external signed anchoring is still required for adversarial tamper evidence. SQLite is local-only; the enterprise service still uses PostgreSQL.
+
+~~~bash
+python -m veriops.doctor
+veriops doctor --json
+veriops doctor --probe-provider
+veriops export --format sarif --root . --output veriops.sarif
+veriops ci-check --root . --base origin/main --fail-on BLOCKER,HIGH --sarif-out veriops.sarif
+~~~
+
+Doctor reports installed command versions and optional prerequisites. The explicit
+provider probe checks TCP/TLS transport only; it does not send secrets or prove
+model inference. MCP SDK availability is not proof of client registration; browser
+binaries and sandbox isolation must be verified separately.
+
+The CI gate scans committed HEAD and filters results to added/modified/renamed files
+relative to the merge base. It fails on selected severities or incomplete scan
+coverage. It does not scan uncommitted changes or distinguish pre-existing findings
+within changed files. With no explicit base it uses GitLab merge-request base,
+GitHub target ref, or the first parent of HEAD. Fetch adequate history before CI.
+The SARIF report contains static review leads; source-located taint chains are
+included only when the analyzer supplies them, not invented. The Python PHI logging analyzer additionally traces bounded, statically resolved
+same-module direct calls (up to four call transitions); dynamic dispatch, imports,
+cross-language and cross-service propagation remain outside that coverage.
+
+### GitHub Actions example
+
+Install VeriOps from a reviewed pinned release/commit in your CI environment.
+
+~~~yaml
+name: VeriOps policy gate
+on: [pull_request]
+permissions:
+  contents: read
+  security-events: write
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install 'git+https://github.com/ashvins1912/VeriOps.git@REPLACE_WITH_REVIEWED_SHA'
+      - run: veriops ci-check --root . --fail-on BLOCKER,HIGH --sarif-out veriops.sarif
+      - uses: github/codeql-action/upload-sarif@v4
+        if: always()
+        with:
+          sarif_file: veriops.sarif
+~~~
+
+Code scanning upload requires an eligible repository and permissions; forks may
+not have write permission. Use a separate full export for complete repository
+coverage rather than interpreting changed-file SARIF as a full scan.
+
+### GitLab CI example
+
+~~~yaml
+veriops-gate:
+  image: python:3.13
+  variables:
+    GIT_DEPTH: "0"
+  script:
+    - python -m pip install 'git+https://github.com/ashvins1912/VeriOps.git@REPLACE_WITH_REVIEWED_SHA'
+    - veriops ci-check --root . --fail-on BLOCKER,HIGH --sarif-out veriops.sarif
+  artifacts:
+    when: always
+    paths: [veriops.sarif]
+~~~
+
+For native GitLab SARIF ingestion, use a separate successful reporting job with
+artifacts:reports:sarif on an eligible GitLab Ultimate instance (generally
+available in GitLab 19.2). Do not pass SARIF as a legacy SAST JSON report. See
+https://docs.gitlab.com/user/application_security/detect/sarif/ for supported
+versions and failed-job ingestion behavior. Live external uploads are not verified.
+
+### Dashboard shortcuts and scorecard
+
+Ctrl+K / Cmd+K opens the command palette; search and Enter selects the first
+enabled command, Escape closes the dialog. The onboarding checklist guides real
+repo connection, scan and reproduction. Triage shows structural evidence and a source location, optionally requests an
+operator-only current-commit preview with literals/comments masked, displays actual
+bounded taint chains, pre-fills a fix plan, and copies a scoped MCP prompt. RED
+evidence and execution/source disclosure consent are still required. The scorecard
+uses latest complete scanned snapshots and historical verified patch outcomes;
+no scan or missing denominator is shown as not measured. It is not HIPAA
+certification, ROI savings, or a measure of actual production incidents.
+See docs/ARCHITECTURE_AND_GAP_AUDIT.md for prioritized findings and outstanding
+enterprise, accessibility and sandbox gates.
+
+Legacy backup JSON files are retained for rollback and may contain historical material; inspect and securely archive them. Stop old servers before migration. POSIX dead-process recovery uses PID checks; on Windows or PID reuse, stale reservations may need explicit offline recovery. The SQLite reservations coordinate local API instances using the same state namespace, not arbitrary external Git clients or untrusted test processes.
