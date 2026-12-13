@@ -176,6 +176,18 @@ class ProjectRegistry:
     def list(self):
         with self.lock:
             return [self.public(p) for p in sorted(self._records())]
+    def save_workspace(self,body):
+        from .topology import validate_workspace
+        result=validate_workspace(self,body)
+        self.state.save_workspace(self.namespace,result)
+        return result
+    def workspaces(self):
+        return self.state.workspaces(self.namespace)
+    def workspace(self,ident):
+        result=next((w for w in self.workspaces() if w["id"]==ident),None)
+        if result is None:
+            raise ValueError("Unknown workspace.")
+        return result
     def inventory(self,project_id):
         item=self.get(project_id)
         ref=revision(item["root"])

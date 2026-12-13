@@ -39,6 +39,7 @@ class StateStore:
             CREATE TABLE IF NOT EXISTS migrations (key TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS operations (namespace TEXT PRIMARY KEY, owner TEXT NOT NULL, pid INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS audit_events (seq INTEGER PRIMARY KEY, namespace TEXT NOT NULL, action TEXT NOT NULL, subject TEXT NOT NULL, created_at TEXT NOT NULL, payload_digest TEXT NOT NULL, previous_digest TEXT NOT NULL, digest TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS workspaces (namespace TEXT NOT NULL,id TEXT NOT NULL,payload TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(namespace,id));
             CREATE TABLE IF NOT EXISTS projects (namespace TEXT NOT NULL,id TEXT NOT NULL,payload TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(namespace,id));
             CREATE TABLE IF NOT EXISTS runs (namespace TEXT NOT NULL,id TEXT NOT NULL,project_id TEXT,status TEXT NOT NULL,created_at TEXT NOT NULL,payload TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(namespace,id));
             CREATE UNIQUE INDEX IF NOT EXISTS active_run ON runs(namespace) WHERE status='running';
@@ -95,6 +96,17 @@ class StateStore:
                     continue
                 conn.execute("INSERT INTO projects VALUES(?,?,?,?) ON CONFLICT(namespace,id) DO UPDATE SET payload=excluded.payload,digest=excluded.digest",(namespace,key,payload,digest))
                 self._event(conn,namespace,"project.updated" if key in before else "project.added",key,digest)
+    def save_workspace(self,namespace,record):
+        with self.transaction() as conn:
+            projects=self._projects(conn,namespace)
+            if any(p not in projects for p in record["projects"]):
+                raise ValueError("Unknown workspace member.")
+            payload,digest=pack(record)
+            conn.execute("INSERT INTO workspaces VALUES(?,?,?,?) ON CONFLICT(namespace,id) DO UPDATE SET payload=excluded.payload,digest=excluded.digest",(namespace,record["id"],payload,digest))
+            self._event(conn,namespace,"workspace.saved",record["id"],digest)
+    def workspaces(self,namespace):
+        with closing(self.connect()) as conn:
+            return [unpack(p,d) for p,d in conn.execute("SELECT payload,digest FROM workspaces WHERE namespace=? ORDER BY id",(namespace,))]
     def migrate_projects(self,legacy):
         legacy=Path(legacy)
         namespace=str(legacy)
