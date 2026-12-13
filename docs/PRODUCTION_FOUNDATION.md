@@ -107,3 +107,19 @@ completeness, and cannot pass the SLA if the request cap truncates measurement.
 The configured duration bounds issuance, not DNS or final request drain.
 Local synthetic regressions cover deadlines; no external target was contacted.
 These controls do not establish production throughput or network-wide deadlines.
+
+## Optional compiler-backed syntax indexing
+
+Set VERIOPS_JAVA_PARSER=1 with a trusted JDK 17+ on PATH and/or set
+VERIOPS_TYPESCRIPT_MODULE to the absolute typescript.js path in a trusted
+operator-installed TypeScript package outside the analyzed repository.
+The semantic index now reports a separate compiler_index section with
+compiler-derived declarations and parse diagnostics, explicit disabled,
+unavailable and partial coverage, and bounded committed-source input. No
+project configuration, annotation processors, plugins, build or package install
+is executed by the parser. Java uses JavacTask.parse and TypeScript uses
+createSourceFile; neither performs whole-program binding or type checking.
+The trusted toolchain runs locally on synthetic temporary source files; this
+is not a hostile-code isolation boundary. Dependency resolution remains the
+existing conservative Python graph; compiler syntax output does not relax
+full regression requirements. The native CI job exercises both actual parsers.
