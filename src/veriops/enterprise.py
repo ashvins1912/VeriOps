@@ -17,6 +17,7 @@ from psycopg.types.json import Jsonb
 from fastapi import FastAPI, Header, HTTPException, Request, Depends
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
 from typing import Annotated
 
@@ -45,6 +46,7 @@ CREATE TABLE IF NOT EXISTS projects (
  repo_name TEXT,
  installation_id BIGINT,
  UNIQUE(tenant_id,id),
+ UNIQUE(root),
  UNIQUE(installation_id,repo_name)
 );
 CREATE TABLE IF NOT EXISTS runs (
@@ -217,7 +219,7 @@ class Store:
                 self.event(conn,r["tenant_id"],"worker","run.blocked",r["id"])
             job=conn.execute("""WITH picked AS (
                     SELECT id FROM runs WHERE status='queued' OR (status='running' AND lease_until<=now() AND attempts<3)
-                    ORDER BY created_at,id FOR UPDATE SKIP LOCKED LIMIT 1
+                    ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
                 ) UPDATE runs r SET status='running',attempts=r.attempts+1,lease=%s,lease_until=now()+(%s * interval '1 second')
                   FROM picked WHERE r.id=picked.id RETURNING r.*""",(token,lease_seconds)).fetchone()
             if not job:
@@ -281,6 +283,14 @@ def create_app(store,webhook_secret=None,dist=None):
             conn.execute("SELECT 1")
         return {"status":"ok","mode":"enterprise-scan"}
 
+    @app.middleware("http")
+    async def no_cache(request,call_next):
+        response=await call_next(request)
+        response.headers["Cache-Control"]="no-store"
+        response.headers["X-Content-Type-Options"]="nosniff"
+        response.headers["X-Frame-Options"]="DENY"
+        return response
+
     @app.get("/v1/me")
     def identity(p=Depends(principal)):
         return {"tenant_id":p["tenant_id"],"role":p["role"]}
@@ -301,9 +311,9 @@ def create_app(store,webhook_secret=None,dist=None):
             raise error(exc) from None
 
     @app.post("/v1/runs",status_code=202)
-    def enqueue(body:ScanRequest,idempotency_key:Annotated[str,Header(min_length=1,max_length=128)],p=Depends(operator)):
+    def enqueue(body:ScanRequest,idempotency_key:Annotated[str,Header(min_length=1,max_length=120)],p=Depends(operator)):
         try:
-            return store.enqueue(p["tenant_id"],body.project_id,body.revision,idempotency_key,p["role"])
+            return store.enqueue(p["tenant_id"],body.project_id,body.revision,'manual:'+idempotency_key,p["role"])
         except ValueError as exc:
             raise error(exc) from None
 
@@ -334,7 +344,7 @@ def create_app(store,webhook_secret=None,dist=None):
             if payload["action"] not in {"opened","reopened","synchronize","ready_for_review"}:
                 return {"status":"ignored"}
             event=payload["pull_request"]
-            result=store.webhook(payload["installation"]["id"],payload["repository"]["full_name"],event["head"]["sha"],delivery,event["number"])
+            result=await run_in_threadpool(store.webhook,payload["installation"]["id"],payload["repository"]["full_name"],event["head"]["sha"],delivery,event["number"])
             return {"id":result["id"]}
         except ValueError as exc:
             raise error(exc) from None
