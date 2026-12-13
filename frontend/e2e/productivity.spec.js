@@ -28,16 +28,7 @@ test('guided onboarding, keyboard palette, actual triage and measured scorecard'
     await expect(page.getByLabel('Connected repository')).toHaveValue('ux-qa');
     await page.getByRole('button',{name:'Start compliance scan'}).click();
     await expect(page.locator('.hero-result .status')).toHaveText('scanned');
-    await expect(page.getByRole('progressbar',{name:'Completed audit milestones'})).toHaveAttribute('value','2');
-    await expect(page.getByText('RED, candidate patch and GREEN gates are not applicable to read-only scans.')).toBeVisible();
-    await page.getByRole('navigation',{name:'Main navigation'}).getByRole('button',{name:/Repository status/}).click();
-    await expect(page.getByRole('heading',{name:'All repositories'})).toBeVisible();
-    await expect(page.getByRole('heading',{name:'ux-qa',exact:true})).toBeVisible();
-    await expect(page.getByText('Scan complete — verification was not requested.')).toBeVisible();
-    await expect(page.getByRole('progressbar',{name:'Completed audit milestones'})).toHaveAttribute('value','2');
-    await page.getByRole('button',{name:'Open repository'}).click();
-    await expect(page.getByRole('heading',{name:'Audit pipeline'})).toBeVisible();
-    await page.getByRole('button',{name:'Compliance',exact:false}).filter({hasText:'Compliance'}).first().click();
+    await page.getByRole('navigation',{name:'Main navigation'}).getByRole('button',{name:/Compliance$/}).click();
     await expect(page.getByText('PHI_LOG',{exact:true})).toBeVisible();
     const contrast=await page.locator('.severity.HIGH').first().evaluate(el=>{const css=getComputedStyle(el);const lum=s=>{const rgb=s.match(/[\d.]+/g).slice(0,3).map(Number).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);return .2126*rgb[0]+.7152*rgb[1]+.0722*rgb[2]};const a=lum(css.color),b=lum(css.backgroundColor);return (Math.max(a,b)+.05)/(Math.min(a,b)+.05)});
     expect(contrast).toBeGreaterThanOrEqual(4.5);

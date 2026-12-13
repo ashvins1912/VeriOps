@@ -165,7 +165,7 @@ export default function App(){
       {error && <div className="alert" role="alert">{error}</div>}
       <div className="subline">Discover. Reproduce. Remediate. Verify. <span>Candidate proposals are unverified; verified patches require GREEN evidence.</span></div>
       {tab!=='repositories'&&<RepositorySummary item={repositoryStatuses.find(p=>p.id===projectId)} stale={statusStale} onOpen={()=>setTab('repositories')}/>}
-      {tab==='repositories'&&<RepositoryProgress items={repositoryStatuses} stale={statusStale} onInspect={p=>{chooseProject(p.id);setSelected(p.latest_run?.id||null);setTab('overview')}}/>}
+      {tab==='repositories'&&<RepositoryProgress items={repositoryStatuses} stale={statusStale} onInspect={p=>{if(p.id!==projectId)chooseProject(p.id);setSelected(p.latest_run?.id||null);setTab('overview')}}/>}
       {tab==='metrics'&&<Scorecard data={metrics}/>}
       {tab==='doctor'&&<Doctor data={diagnostics} busy={doctorBusy} onRefresh={()=>runDoctor()} onProbe={canRun?()=>runDoctor(true):null}/>}
       {tab==='overview' && <>
