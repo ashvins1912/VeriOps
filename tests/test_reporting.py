@@ -80,3 +80,16 @@ def test_context_only_known_committed_finding(tmp_path):
         finding_context(registry,"actual",ref,"src/api.py",1,"PHI_LOG")
     with pytest.raises(ValueError):
         finding_context(registry,"actual","0"*40,"src/api.py",3,"PHI_LOG")
+
+
+def test_actual_bounded_interprocedural_taint_sarif():
+    from veriops.policy_engine import evaluate,load_packs
+    source="def entry(patient_id):\n    helper(patient_id)\n\ndef helper(value):\n    logger.info(value)\n"
+    hits=evaluate([("src/service.py",source)],load_packs("hipaa_phi"))
+    item=next(v for v in hits if v["rule_id"]=="PHI_LOG" and v["line"]==5)
+    assert [v["line"] for v in item["taint_chain"]]==[1,2,5]
+    report=export_sarif({"policy_violations":hits})
+    result=next(v for v in report["runs"][0]["results"] if v["ruleId"]=="PHI_LOG")
+    assert len(result["codeFlows"][0]["threadFlows"][0]["locations"])==3
+    safe=source.replace("helper(patient_id)","helper(mask(patient_id))")
+    assert not any(v["rule_id"]=="PHI_LOG" for v in evaluate([("src/service.py",safe)],load_packs("hipaa_phi")))

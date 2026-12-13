@@ -12,7 +12,7 @@ def masked_source(source,suffix):
         lines=[list(line) for line in source.splitlines(keepends=True)]
         try:
             for token in tokenize.generate_tokens(io.StringIO(source).readline):
-                if token.type not in {tokenize.STRING,tokenize.COMMENT,tokenize.NUMBER}:
+                if token.type not in {tokenize.STRING,tokenize.COMMENT,tokenize.NUMBER,getattr(tokenize,'FSTRING_MIDDLE',-1)}:
                     continue
                 (start,col),(end,stop)=token.start,token.end
                 for index in range(start-1,end):
@@ -48,7 +48,7 @@ def finding_context(registry,project_id,revision,file,line,rule):
     if path.decode()!=file or mode not in {"100644","100755"} or kind!="blob" or int(size)>262144:
         raise ValueError("Source preview unavailable.")
     source=git(root,"cat-file","blob",sha).decode("utf-8")
-    masked=redact_secrets(masked_source(source,Path(file).suffix.lower())).splitlines()
+    masked=[redact_secrets(line) for line in masked_source(source,Path(file).suffix.lower()).splitlines()]
     if line>len(masked):
         raise ValueError("Source line unavailable.")
     return {"revision":revision,"file":file,"lines":[{"line":i+1,"text":masked[i][:500],"highlight":i+1==line} for i in range(max(0,line-3),min(len(masked),line+2))],"coverage":"Committed source context; literals/comments masked and known credentials redacted. Not an interprocedural taint trace."}

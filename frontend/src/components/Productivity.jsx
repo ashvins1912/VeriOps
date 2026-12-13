@@ -1,4 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react';
+import {download} from '../api.js';
 
 function Dialog({title,onClose,children,drawer=false}){
   const ref=useRef(null);
@@ -33,6 +34,7 @@ export function Triage({finding,onClose,onPlan,canPlan,revision,onPreview}){
     <h3>Business and security risk</h3><p>{risk}</p>
     <h3>Source location</h3><code>{finding.file}:{finding.line}</code><p className="muted">Revision: {revision||'Unknown'}. Redacted structural evidence; raw PHI or arbitrary source is not exposed by this panel.</p>
     <pre className="diff"><mark>{finding.evidence_snippet||finding.summary||'No structural snippet available.'}</mark></pre>{onPreview&&<button onClick={async()=>{try{setPreview(await onPreview());setPreviewError('')}catch(e){setPreviewError(e.message)}}}>Inspect masked source context</button>}{previewError&&<p role="alert">{previewError}</p>}{preview&&<><p className="muted">{preview.coverage}</p><pre className="diff">{preview.lines.map(l=><React.Fragment key={l.line}>{l.highlight?<mark>{l.line}: {l.text}</mark>:<span>{l.line}: {l.text}</span>}{'\n'}</React.Fragment>)}</pre></>}
+    {finding.taint_chain?.length>0&&<><h3>Observed static taint chain</h3><ol>{finding.taint_chain.map((step,i)=><li key={i}><code>{step.file}:{step.line}</code> · {step.message}</li>)}</ol></>}
     <p>Confirm the lead before calling it a vulnerability. A verified fix requires committed RED reproduction, execution trust and source-disclosure consent.</p>
     <div className="actions"><button className="primary" disabled={!canPlan} onClick={()=>onPlan(finding)}>Generate verified fix plan</button><button onClick={async()=>{try{await navigator.clipboard.writeText(prompt);setCopied('Prompt copied.')}catch{setCopied('Clipboard unavailable; select the prompt below.')}}}>Copy MCP Prompt</button></div>
     <p role="status">{copied}</p><details><summary>View MCP prompt</summary><pre className="diff">{prompt}</pre></details>
@@ -53,5 +55,5 @@ export function Scorecard({data}){
     <p className="muted">{data.methodology}</p></>}</section>
 }
 export function Doctor({data,onRefresh,onProbe,busy}){
-  return <section className="panel"><div className="section-head"><h2>Environment doctor</h2><div className="actions"><button disabled={busy} onClick={onRefresh}>Refresh diagnostics</button>{onProbe&&<button disabled={busy} onClick={onProbe}>Probe AI transport</button>}</div></div>{!data?<p role="status">{busy?'Checking environment…':'No diagnostics yet.'}</p>:<><p>{data.note}</p>{Object.entries(data.checks).map(([name,item])=><article className="finding" key={name}><h3>{name}</h3><p>{item.status} {item.version||''} {item.reachability||''} {item.registration||''}</p>{item.browser_installation&&<p>Browser cache: {item.browser_installation}</p>}{item.client_configurations&&<p>{Object.entries(item.client_configurations).map(([k,v])=>k+": "+v).join(" · ")}</p>}<code>{item.fix}</code></article>)}</>}</section>
+  return <section className="panel"><div className="section-head"><h2>Environment doctor</h2><div className="actions"><button disabled={busy} onClick={onRefresh}>Refresh diagnostics</button><button disabled={!data} onClick={()=>download('veriops-doctor.json',JSON.stringify(data,null,2))}>Download diagnostics</button>{onProbe&&<button disabled={busy} onClick={onProbe}>Probe AI transport</button>}</div></div>{!data?<p role="status">{busy?'Checking environment…':'No diagnostics yet.'}</p>:<><p>{data.note}</p>{Object.entries(data.checks).map(([name,item])=><article className="finding" key={name}><h3>{name}</h3><p>{item.status} {item.version||''} {item.reachability||''} {item.registration||''}</p>{item.browser_installation&&<p>Browser cache: {item.browser_installation}</p>}{item.client_configurations&&<p>{Object.entries(item.client_configurations).map(([k,v])=>k+": "+v).join(" · ")}</p>}<code>{item.fix}</code></article>)}</>}</section>
 }

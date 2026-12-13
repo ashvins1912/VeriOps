@@ -27,7 +27,10 @@ class StateStore:
             raise ValueError("Unsafe database path.")
         self.path.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
         # Create with restrictive permissions; SQLite sidecars inherit the DB mode.
-        fd=os.open(self.path,os.O_CREAT|os.O_RDWR,0o600)
+        for suffix in ('-wal','-shm'):
+            if Path(str(self.path)+suffix).is_symlink():
+                raise ValueError('Unsafe database sidecar path.')
+        fd=os.open(self.path,os.O_CREAT|os.O_RDWR|getattr(os,'O_NOFOLLOW',0),0o600)
         os.close(fd)
         with closing(self.connect()) as conn:
             conn.execute("PRAGMA journal_mode=WAL")
@@ -93,7 +96,7 @@ class StateStore:
     def begin_operation(self,namespace,owner):
         with self.transaction() as conn:
             current=conn.execute("SELECT pid FROM operations WHERE namespace=?",(namespace,)).fetchone()
-            if current:
+            if current and os.name=='posix' and current[0]>0:
                 try:
                     os.kill(current[0],0)
                 except ProcessLookupError:

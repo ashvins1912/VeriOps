@@ -56,7 +56,7 @@ class AuditStore:
         self.state.migrate_runs(self.directory)
         # Only recover a dead owner; a second store must not invalidate a live run.
         for run in self.list():
-            if run['status']=='running' and run.get('owner_pid'):
+            if os.name=='posix' and run['status']=='running' and type(run.get('owner_pid')) is int and run['owner_pid']>0:
                 try:
                     os.kill(run['owner_pid'],0)
                 except ProcessLookupError:
@@ -150,6 +150,11 @@ class AuditStore:
         with self.lock:
             if self.is_busy():
                 raise RuntimeError('An audit is already running.')
+            project=self.registry.get(project_id)
+            if kind in ('patch','qa-plan') and not project['trusted']:
+                raise ValueError('Enable local trusted execution before reproducing tests.')
+            if body['adapter']=='playwright' and kind=='qa-plan' and not project['recipe']:
+                raise ValueError('Register a reviewed Playwright recipe first.')
             run_id = uuid4().hex
             folder = self.directory / run_id
             folder.mkdir()

@@ -35,9 +35,9 @@ test('guided onboarding, keyboard palette, actual triage and measured scorecard'
     await page.getByRole('button',{name:'Triage finding'}).first().click();
     const triage=page.getByRole('dialog',{name:'Finding triage'});
     await expect(triage).toBeVisible();
-    await expect(triage.getByText('src/service.py:2')).toBeVisible();
+    await expect(triage.getByText('src/service.py:2',{exact:true})).toBeVisible();
     await triage.getByRole('button',{name:'Inspect masked source context'}).click();
-    await expect(triage.locator('mark').filter({hasText:'2:     print(patient_id)'})).toBeVisible();
+    await expect(triage.locator('mark').filter({hasText:/2:\s+print\(patient_id\)/})).toBeVisible();
     await triage.getByText('View MCP prompt').click();
     await expect(triage.getByText(/veriops_get_file_guardrails/)).toBeVisible();
     await triage.getByRole('button',{name:'Generate verified fix plan'}).click();
