@@ -1,0 +1,63 @@
+# Disposable QA profile; no default credentials or tenant data.
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: veriops
+      POSTGRES_USER: veriops
+      POSTGRES_PASSWORD: ${VERIOPS_QA_DB_PASSWORD:?set a generated QA database password}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U veriops -d veriops"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    volumes:
+      - qa-db:/var/lib/postgresql/data
+  migrate:
+    build: .
+    command: ["init"]
+    environment:
+      VERIOPS_DATABASE_URL: ${VERIOPS_QA_DATABASE_URL:?set a QA DSN using host db}
+    depends_on:
+      db:
+        condition: service_healthy
+  api:
+    build: .
+    environment:
+      VERIOPS_DATABASE_URL: ${VERIOPS_QA_DATABASE_URL:?set a QA DSN using host db}
+      VERIOPS_REPOSITORY_ROOT: /repositories
+      VERIOPS_GITHUB_WEBHOOK_SECRET: ${VERIOPS_GITHUB_WEBHOOK_SECRET:-}
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: safe.directory
+      GIT_CONFIG_VALUE_0: /repositories/*
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    volumes:
+      - ${VERIOPS_QA_REPOSITORIES:?set an absolute repository directory}:/repositories:ro
+    read_only: true
+    tmpfs: ["/tmp"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+  worker:
+    build: .
+    command: ["worker"]
+    environment:
+      VERIOPS_DATABASE_URL: ${VERIOPS_QA_DATABASE_URL:?set a QA DSN using host db}
+      VERIOPS_REPOSITORY_ROOT: /repositories
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: safe.directory
+      GIT_CONFIG_VALUE_0: /repositories/*
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    volumes:
+      - ${VERIOPS_QA_REPOSITORIES:?set an absolute repository directory}:/repositories:ro
+    read_only: true
+    tmpfs: ["/tmp"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+volumes:
+  qa-db:

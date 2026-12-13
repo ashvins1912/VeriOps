@@ -76,3 +76,38 @@ jobs:
           gradle-version: '8.14.3'
       - run: python -m pip install -e '.[test]'
       - run: python -m pytest -q integration/test_native.py
+  enterprise-qa:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: qa
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: qa
+          POSTGRES_PASSWORD: qa-ci-only
+          POSTGRES_DB: veriops_qa
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U qa -d veriops_qa"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      VERIOPS_QA_DSN: postgresql://qa:qa-ci-only@127.0.0.1:5432/veriops_qa
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: python -m pip install -e '.[test,enterprise,mcp]'
+      - run: python -m pytest -q integration/test_enterprise_qa.py
+      - run: node --check integrations/vscode/extension.js
+      - run: npm install --no-audit --no-fund
+        working-directory: frontend
+      - run: npm run build
+        working-directory: frontend

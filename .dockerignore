@@ -1,0 +1,13 @@
+.git
+.venv
+.veriops
+**/__pycache__
+**/node_modules
+frontend/dist
+tests
+integration
+docs
+*.bundle
+*.zip
+.env
+.env.*
