@@ -16,7 +16,7 @@ PATTERNS=[
 def redact_secrets(text):
     if not isinstance(text,str):
         raise TypeError("Expected text.")
-    for key in ("VERIOPS_AI_API_KEY","JIRA_API_TOKEN","AWS_SECRET_ACCESS_KEY","AWS_SESSION_TOKEN","VERIOPS_OPERATOR_TOKEN","VERIOPS_VIEWER_TOKEN","VERIOPS_API_TOKEN"):
+    for key in ("VERIOPS_PROVENANCE_HMAC_KEY","VERIOPS_AI_API_KEY","JIRA_API_TOKEN","AWS_SECRET_ACCESS_KEY","AWS_SESSION_TOKEN","VERIOPS_OPERATOR_TOKEN","VERIOPS_VIEWER_TOKEN","VERIOPS_API_TOKEN"):
         value=os.environ.get(key)
         if value and len(value)>=8:
             text=text.replace(value,"[REDACTED]")

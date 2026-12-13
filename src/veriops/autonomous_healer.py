@@ -11,6 +11,8 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import tokenize
+import io
 import uuid
 from .defect_analyzer import list_default
 from .guardrails import worktree,prepare
@@ -26,11 +28,13 @@ def candidates(items):
         try:tree=ast.parse(source)
         except (SyntaxError,ValueError):continue
         # No imports, other functions, decorators, annotations or module side effects.
-        body=[n for n in tree.body if not (isinstance(n,ast.Expr) and isinstance(n.value,ast.Constant) and isinstance(n.value.value,str))]
+        body=tree.body
+        if any(t.type==tokenize.COMMENT for t in tokenize.generate_tokens(io.StringIO(source).readline)):continue
         if len(body)!=1:continue
         fn=body[0];pattern=list_default(fn)
         if not pattern or fn.returns or fn.args.args[0].annotation or getattr(fn,"type_params",[]):continue
         name,default,first,value=pattern
+        if type(value) is int and abs(value)>100:continue
         if not source.isascii() or "\t" in source or not source.endswith("\n") or first.col_offset!=4:continue
         lines=source.splitlines(keepends=True)
         line=lines[default.lineno-1]
