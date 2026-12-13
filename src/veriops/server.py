@@ -6,6 +6,8 @@ import json
 import hashlib
 import os
 import shutil
+import subprocess
+import sqlite3
 import mimetypes
 from pathlib import Path
 import re
@@ -535,30 +537,43 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
         def universal_request(self,kind,project_id=None):
             if self.headers.get_content_type()!='application/json':
                 return self.error(415,'JSON required.')
-            owner=uuid4().hex;reserved=False
+            owner=uuid4().hex
             try:
                 size=int(self.headers.get('Content-Length','0'))
                 if len(self.headers.get_all('Content-Length',[]))!=1 or self.headers.get('Transfer-Encoding') or not 0<size<=128*1024:
                     raise ValueError()
-                body=json.loads(self.rfile.read(size))
+                raw=self.rfile.read(size)
+                if len(raw)!=size:
+                    raise ValueError("Incomplete body.")
+                body=json.loads(raw)
+                if not isinstance(body,dict):
+                    raise ValueError("Object required.")
                 if project_id is not None:
-                    if not isinstance(body,dict) or 'project_id' in body:
+                    if 'project_id' in body:
                         raise ValueError('Invalid project request.')
                     body['project_id']=project_id
+            except (ValueError,TypeError,UnicodeError):
+                return self.error(400,'Invalid audit request or input limits exceeded.')
+            except (TimeoutError,ConnectionError):
+                return self.error(408,'Request body unavailable.')
+            try:
                 store.state.begin_operation(store.namespace,owner)
-                reserved=True
-                if kind=='workspace':
-                    result=store.registry.save_workspace(body)
-                else:
-                    result=universal_audit(store.registry,kind,body)
-                self.send_data(201 if kind=='workspace' else 200,result)
             except RuntimeError:
-                self.error(409,'An audit or repository operation is already active.')
-            except Exception:
-                self.error(400,'Audit unavailable. Check selection, authorized target, configured tools and input limits.')
-            finally:
-                if reserved:
+                return self.error(409,'An audit or repository operation is already active.')
+            except sqlite3.Error:
+                return self.error(503,'Audit state temporarily unavailable.')
+            try:
+                try:
+                    result=store.registry.save_workspace(body) if kind=='workspace' else universal_audit(store.registry,kind,body)
+                finally:
                     store.state.end_operation(store.namespace,owner)
+            except (ValueError,TypeError):
+                return self.error(400,'Audit unavailable. Check selection, authorized target, configured tools and input limits.')
+            except (TimeoutError,subprocess.TimeoutExpired):
+                return self.error(504,'Audit timed out; inspect tool and target availability before retrying.')
+            except Exception:
+                return self.error(503,'Audit execution or state unavailable. Check environment diagnostics before retrying.')
+            self.send_data(201 if kind=='workspace' else 200,result)
 
         def do_POST(self):
             if not self.allowed():

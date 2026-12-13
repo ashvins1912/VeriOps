@@ -30,3 +30,16 @@ def test_status_projection_matches_full_history(tmp_path,monkeypatch):
     assert len(decoded)<=4
     assert store.busy("scope") and not store.busy("other")
     assert len(decoded)<=4
+
+def test_runtime_failure_is_not_a_conflict_and_releases_reservation(api,monkeypatch):
+    from urllib.error import HTTPError
+    from veriops import server
+    base,store=api
+    def unavailable(*args):
+        raise RuntimeError("fixture internal failure")
+    monkeypatch.setattr(server,"universal_audit",unavailable)
+    with pytest.raises(HTTPError) as exc:
+        request(base,"/api/audit/semantic-index",{"project_id":"fixture"})
+    assert exc.value.code==503
+    store.state.begin_operation(store.namespace,"next")
+    store.state.end_operation(store.namespace,"next")

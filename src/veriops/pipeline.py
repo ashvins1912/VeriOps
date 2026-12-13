@@ -8,6 +8,7 @@ import sys
 import tempfile
 from .discovery import write_map
 from .progress import stage
+from .process_tree import run_owned
 from .security import assert_within_base,evidence_path,redact_secrets
 from .policy_engine import load_packs,new_high,gate_packs
 from .adapters import native_run, source_allowed, parse_reports, ADAPTERS
@@ -24,7 +25,11 @@ def pytest_run(root, output, name, paths):
     allow = {"PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "VIRTUAL_ENV"}
     env = {k: v for k, v in os.environ.items() if k.upper() in allow}
     env["PYTHONPATH"] = str(root / "src")
-    result = subprocess.run([sys.executable, "-m", "pytest", "-q", *paths, f"--junitxml={xml}"], cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True, timeout=120)
+    try:
+        result = run_owned([sys.executable, "-m", "pytest", "-q", *paths, f"--junitxml={xml}"], cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True, timeout=120)
+    except BaseException:
+        xml.unlink(missing_ok=True)
+        raise
     # Persist counts and identifiers, not raw potentially sensitive test output.
     if not xml.is_file():
         raise GateError(f"{name}: pytest did not produce evidence (exit {result.returncode})")
