@@ -5,13 +5,33 @@ GATES=("exact_red","green","characterization","policy","integrity","coverage")
 
 def rank_candidates(records):
     """Rank only alternatives for the same defect and revision. Unknown gates abstain."""
+    if not isinstance(records,(list,tuple)) or len(records)>100:
+        raise ValueError("Bounded candidate list required.")
     if not records:return {"winner":None,"ranked":[],"rejected":[]}
+    for r in records:
+        if (not isinstance(r,dict) or not isinstance(r.get("revision"),str)
+            or not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}",r["revision"])
+            or not isinstance(r.get("defect_id"),str) or not 1<=len(r["defect_id"])<=128
+            or not isinstance(r.get("candidate_id"),str) or not 1<=len(r["candidate_id"])<=128):
+            raise ValueError("Invalid candidate scope.")
+    if len({r["candidate_id"] for r in records})!=len(records):
+        raise ValueError("Duplicate candidate identifier.")
     scope={(r["revision"],r["defect_id"]) for r in records}
     if len(scope)!=1:raise ValueError("Candidates must target the same defect and revision.")
     accepted=[];rejected=[];seen=set()
+    # Contradictory evidence for the same patch cannot be used to rank it.
+    conflicting=set();signatures={}
     for row in records:
         digest=row.get("patch_sha256")
-        reasons=[gate for gate in GATES if row.get("gates",{}).get(gate) is not True]
+        if not isinstance(digest,str) or not re.fullmatch(r"[a-f0-9]{64}",digest):continue
+        signature=(row.get("gates"),row.get("lines_changed"),row.get("duplicate_leads"),row.get("mutation"))
+        if digest in signatures and signatures[digest]!=signature:conflicting.add(digest)
+        signatures[digest]=signature
+    for row in records:
+        digest=row.get("patch_sha256")
+        gates=row.get("gates")
+        reasons=[gate for gate in GATES if not isinstance(gates,dict) or gates.get(gate) is not True]
+        if isinstance(digest,str) and digest in conflicting:reasons.append("conflicting_patch_evidence")
         if not isinstance(digest,str) or not re.fullmatch(r"[a-f0-9]{64}",digest):reasons.append("patch_digest")
         if type(row.get("lines_changed")) is not int or row["lines_changed"]<=0:reasons.append("diff_size")
         if type(row.get("duplicate_leads")) is not int or row["duplicate_leads"]<0:reasons.append("duplicate_evidence")

@@ -49,3 +49,8 @@ checks the artifact digest and selected machine-readable CI/holdout fields;
 the remaining artifacts require reviewer judgment. Do not self-sign or use
 synthetic data to certify a production deployment. No numeric maturity score
 is produced. The normal engineering release gate remains mandatory.
+
+The synthetic PostgreSQL recovery QA job is now part of the aggregate
+release-acceptance workflow, so a failed, missing or skipped recovery job
+blocks engineering acceptance. It uses two disposable containers with
+`--network none`, no published ports and no host repository mounts.

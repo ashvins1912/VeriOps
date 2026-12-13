@@ -10,13 +10,16 @@ PATTERNS=[
     re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"),
     re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,}|glpat-[A-Za-z0-9_-]{12,}|(?:ATBB|ATCTT|ATATT)[A-Za-z0-9_-]{12,}|(?:AKIA|ASIA)[A-Z0-9]{16})\b"),
     re.compile(r"(?i)\b(?:authorization\s*[:=]\s*)?(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"),
-    re.compile(r"(?i)(?:https?://)[^/\s@]+:[^/\s@]+@"),
+    re.compile(r"(?i)(?:https?|postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|rediss)://[^/\s@]+:[^/\s@]+@"),
+    re.compile(r"(?<![\w.-])eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,}(?![\w.-])"),
+    re.compile(r"(?i)\b(?:ssn|social[_ -]?security[_ -]?number)\s*[:=]\s*[\'\"]?\d{3}-\d{2}-\d{4}[\'\"]?"),
+    re.compile(r"(?i)\b(?:aadhaar(?:[_ -]?number)?|aadhar(?:[_ -]?number)?)\s*[:=]\s*[\'\"]?\d{4}[ -]?\d{4}[ -]?\d{4}[\'\"]?"),
     re.compile(r"(?i)\b(?:aws_secret_access_key|api[_-]?key|access[_-]?token|client[_-]?secret|password)\s*[:=]\s*['\"][^'\"\r\n]{8,}['\"]"),
 ]
 def redact_secrets(text):
     if not isinstance(text,str):
         raise TypeError("Expected text.")
-    for key in ("VERIOPS_PROVENANCE_HMAC_KEY","VERIOPS_AI_API_KEY","JIRA_API_TOKEN","AWS_SECRET_ACCESS_KEY","AWS_SESSION_TOKEN","VERIOPS_OPERATOR_TOKEN","VERIOPS_VIEWER_TOKEN","VERIOPS_API_TOKEN"):
+    for key in ("VERIOPS_PROVENANCE_HMAC_KEY","VERIOPS_AI_API_KEY","JIRA_API_TOKEN","AWS_SECRET_ACCESS_KEY","AWS_SESSION_TOKEN","VERIOPS_OPERATOR_TOKEN","VERIOPS_VIEWER_TOKEN","VERIOPS_API_TOKEN","VERIOPS_DATABASE_URL","VERIOPS_TENANT_DATABASE_URL","VERIOPS_GITHUB_WEBHOOK_SECRET"):
         value=os.environ.get(key)
         if value and len(value)>=8:
             text=text.replace(value,"[REDACTED]")
@@ -27,13 +30,20 @@ def redact_secrets(text):
         text=pattern.sub("[REDACTED]",text)
     return text
 
+SENSITIVE_FIELDS={re.sub(r"[^a-z0-9]","",field.lower()) for field in (
+    "auth_token","api_key","password","authorization","access_token","refresh_token","client_secret",
+    "private_key","jira_api_token","git_pat","ssn","social_security_number","aadhaar","aadhaar_number","aadhar","pan_card",
+    "passport_no","passport_number","card_number","credit_card_number","cvv","track_data","date_of_birth",
+    "dob","mrn","patient_id","medical_record_number","database_url","webhook_secret","session_token"
+)}
+
 def redact_data(value):
     if isinstance(value,str):
         return redact_secrets(value)
     if isinstance(value,list):
         return [redact_data(v) for v in value]
     if isinstance(value,dict):
-        return {k:("[REDACTED]" if k.lower() in {"auth_token","api_key","password","authorization","access_token","refresh_token","client_secret","private_key","jira_api_token","git_pat","ssn","aadhaar","aadhaar_number","pan_card","passport_no","card_number","cvv","track_data","date_of_birth","dob","mrn","patient_id","medical_record_number"} else redact_data(v)) for k,v in value.items()}
+        return {k:("[REDACTED]" if isinstance(k,str) and re.sub(r"[^a-z0-9]","",k.lower()) in SENSITIVE_FIELDS else redact_data(v)) for k,v in value.items()}
     return value
 
 def assert_within_base(base_dir,target_path):

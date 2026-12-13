@@ -349,3 +349,86 @@ def test_trace_context_crosses_durable_scan_queue_without_public_metadata(tmp_pa
         if "queued" in locals() and store.run(tenant,queued["id"])["status"]=="queued":
             store.cancel_queued(tenant,queued["id"],"operator")
         tracing.shutdown()
+
+
+def test_cluster_admission_and_queue_budget(tmp_path,monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from veriops.enterprise import Store,Conflict
+    store=Store(DSN);store.initialize()
+    monkeypatch.setenv("VERIOPS_CLUSTER_ACTIVE_SCANS","1")
+    monkeypatch.setenv("VERIOPS_TENANT_PENDING_SCANS","1")
+    jobs=[]
+    for i in range(2):
+        tenant=str(uuid4());store.provision(tenant,"operator",secrets.token_urlsafe(40))
+        root=tmp_path/f"repo{i}";root.mkdir()
+        subprocess.run(["git","init","-q",str(root)],check=True)
+        (root/"app.py").write_text("x=1\n")
+        subprocess.run(["git","-C",str(root),"add","."],check=True)
+        subprocess.run(["git","-C",str(root),"-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","fixture"],check=True)
+        ref=subprocess.check_output(["git","-C",str(root),"rev-parse","HEAD"],text=True).strip()
+        project=store.register(tenant,"Budget fixture",root)
+        key="admission-"+uuid4().hex
+        run=store.enqueue(tenant,project,ref,key,"operator")
+        assert store.enqueue(tenant,project,ref,key,"operator")["id"]==run["id"]
+        with pytest.raises(Conflict):
+            store.enqueue(tenant,project,ref,key+"-new","operator")
+        jobs.append(run["id"])
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        claimed=[job for job in pool.map(lambda _:store.claim(),range(4)) if job]
+    assert len(claimed)==1 and claimed[0]["id"] in jobs
+    assert store.claim() is None
+    assert store.finish(claimed[0],error="Synthetic fixture complete.")
+    other=store.claim()
+    assert other["id"] in jobs and other["id"]!=claimed[0]["id"]
+    assert store.finish(other,error="Synthetic fixture complete.")
+
+
+def test_distributed_candidate_admission_and_revocation(tmp_path,monkeypatch):
+    from veriops.enterprise import Store,Conflict,work_once,create_app
+    from fastapi.testclient import TestClient
+    from veriops import autonomous_healer
+    store=Store(DSN);store.initialize()
+    tenant,other=str(uuid4()),str(uuid4())
+    operator,viewer,outsider=(secrets.token_urlsafe(40) for _ in range(3))
+    store.provision(tenant,"operator",operator);store.provision(tenant,"viewer",viewer);store.provision(other,"operator",outsider)
+    root=tmp_path/"candidate";root.mkdir()
+    subprocess.run(["git","init","-q",str(root)],check=True)
+    (root/"app.py").write_text("x=1\n")
+    subprocess.run(["git","-C",str(root),"add","."],check=True)
+    subprocess.run(["git","-C",str(root),"-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","fixture"],check=True)
+    ref=subprocess.check_output(["git","-C",str(root),"rev-parse","HEAD"],text=True).strip()
+    project=store.register(tenant,"Candidate fixture",root)
+    monkeypatch.setenv("VERIOPS_ENABLE_DISTRIBUTED_CANDIDATES","1")
+    monkeypatch.setenv("VERIOPS_HEAL_SANDBOX_IMAGE","sha256:"+"a"*64)
+    monkeypatch.setenv("VERIOPS_CLUSTER_ACTIVE_CANDIDATES","1")
+    with pytest.raises(Conflict):store.enqueue(tenant,project,ref,"unapproved-"+uuid4().hex,"operator",kind="candidate")
+    store.candidate_approval(tenant,project,ref)
+    def enqueue(client,token,key):
+        return client.post("/v1/candidate-runs",headers={"Authorization":"Bearer "+token,"Idempotency-Key":key},json={"project_id":project,"revision":ref})
+    with TestClient(create_app(store)) as client:
+        assert enqueue(client,viewer,"viewer").status_code==403
+        assert enqueue(client,outsider,"other").status_code==404
+        response=enqueue(client,operator,"candidate-"+uuid4().hex)
+        assert response.status_code==202 and response.json()["kind"]=="candidate"
+        first=response.json()["id"]
+        second=enqueue(client,operator,"candidate-"+uuid4().hex).json()["id"]
+        job=store.claim()
+        assert job["id"]==first and store.claim() is None
+        store.candidate_approval(tenant,project,ref,approve=False)
+        store.candidate_approval(tenant,project,ref) # reapproval must not resurrect an old lease
+        assert store.finish(job,result={"status":"verified_scoped"})
+        assert store.run(tenant,first)["status"]=="blocked" and store.run(tenant,first)["result"] is None
+        # The second job was queued under the old approval too; block it, then request a new job.
+        assert work_once(store)
+        assert store.run(tenant,second)["status"]=="blocked"
+        third=enqueue(client,operator,"candidate-"+uuid4().hex).json()["id"]
+        def fake(root_arg,consent,ref=None):
+            assert root_arg==root and consent is True and ref==job["revision"]
+            return {"status":"verified_scoped","revision":ref,"patch_sha256":"a"*64,"patch":"private synthetic patch","coverage":"fixture"}
+        monkeypatch.setattr(autonomous_healer,"auto_heal",fake)
+        assert work_once(store)
+        result=store.run(tenant,third)
+        assert "approval_epoch" not in result
+        assert result["status"]=="scanned" and result["result"]["winner_verified"]
+        assert "patch" not in result["result"]
+    store.candidate_approval(tenant,project,ref,approve=False)

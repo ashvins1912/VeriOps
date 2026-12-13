@@ -44,6 +44,11 @@ def _verify(conn,deadline):
                 if time.monotonic()>deadline:raise TimeoutError("Metadata verification deadline.")
                 unpack(payload,digest)
                 counts[table]+=1
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_scan_jobs'").fetchone():
+            counts["local_scan_jobs"]=0
+            for payload,digest in conn.execute("SELECT payload,digest FROM local_scan_jobs"):
+                if time.monotonic()>deadline:raise TimeoutError("Metadata verification deadline.")
+                unpack(payload,digest);counts["local_scan_jobs"]+=1
         previous="0"*64;expected=1
         for row in conn.execute("SELECT seq,namespace,action,subject,created_at,payload_digest,previous_digest,digest FROM audit_events ORDER BY seq"):
             if time.monotonic()>deadline:raise TimeoutError("Audit verification deadline.")
