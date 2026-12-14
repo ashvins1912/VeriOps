@@ -71,3 +71,34 @@ def test_holdout_rejects_malformed_outcomes_and_unreported_languages():
     assert not check(report,policy)["gates"]["language_scope_matches"]
     for bad in ({**row,"expected":1},{**row,"detected":1},{**row,"status":"abstained"},{**row,"status":"unknown"}):
         with pytest.raises(ValueError):check({**report,"outcomes":[bad]},policy)
+
+
+def test_strict_holdout_cannot_hide_weak_rule_in_language_average():
+    import pytest
+    rows=[]
+    def add(rule,expected,detected):
+        rows.append({"language":"py","rule_id":rule,"case_id":hashlib.sha256(str(len(rows)).encode()).hexdigest(),"expected":expected,"detected":detected,"status":"abstained" if detected is None else "evaluated"})
+    for _ in range(100):
+        add("DEF-005",True,True);add("DEF-005",False,False)
+    add("DEF-003",True,False);add("DEF-003",False,None)
+    report={"dataset_sha256":"a"*64,"by_language":{"py":{}},"outcomes":rows}
+    policy={"dataset_sha256":"a"*64,"languages":["py"],"min_positives":1,"min_negatives":1,"min_precision_lower":.8,"min_recall_lower":.8,"min_coverage":.95}
+    assert check(report,policy)["passed"]
+    strict={**policy,"version":2,"rule_scopes":[{"language":"py","rule_id":"DEF-005"},{"language":"py","rule_id":"DEF-003"}],"max_negative_failure_upper":.1}
+    result=check(report,strict)
+    assert not result["passed"] and result["gates"]["rule_scope_matches"]
+    assert all(result["by_language"]["py"]["gates"].values())
+    weak=result["by_rule_language"]["py:DEF-003"]
+    assert weak["negative_abstentions"]==1 and weak["conservative_accuracy"]==0
+    assert weak["conservative_negative_failure_wilson_upper"]==1
+    assert not weak["gates"]["recall"] and not weak["gates"]["negative_failure_upper"]
+    assert not check(report,{**strict,"rule_scopes":strict["rule_scopes"][:1]})["gates"]["rule_scope_matches"]
+    assert check({**report,"outcomes":rows[:-2]}, {**strict,"rule_scopes":strict["rule_scopes"][:1]})["passed"]
+    with pytest.raises(ValueError,match="duplicated strict case"):
+        check({**report,"outcomes":[*rows,rows[0]]},strict)
+
+def test_strict_policy_json_duplicate_rejected(tmp_path):
+    import pytest
+    dataset=tmp_path/"dataset.json";dataset.write_text("[]")
+    policy=tmp_path/"policy.json";policy.write_text('{"version":1,"version":2}')
+    with pytest.raises(ValueError):evaluate_holdout(dataset,policy)
