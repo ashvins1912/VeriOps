@@ -93,3 +93,9 @@ footer{font-size:12px}
 
 /* On phones, prioritize authentication over the product explanation. */
 @media(max-width:760px){.enterprise-signin{order:-1;min-height:0}.enterprise-intro{border-right:0;border-top:1px solid var(--line)}.enterprise-intro>div:nth-child(2) h1{font-size:26px}.enterprise-signin .panel{margin:0}}
+
+.ux-pagination{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:10px;margin:16px 0 4px;padding-top:12px;border-top:1px solid var(--line);font-size:13px;color:var(--muted)}
+.ux-pagination>span:first-child{margin-right:auto}
+.ux-pagination button{min-width:90px}
+.ux-disclosure .diff{margin:12px 0}
+@media(max-width:760px){.ux-pagination{justify-content:space-between}.ux-pagination>span:first-child{width:100%;margin-right:0}.ux-pagination button{flex:1;min-width:0}}

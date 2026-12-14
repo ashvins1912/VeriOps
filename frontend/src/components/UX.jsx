@@ -38,3 +38,24 @@ export function SecretField({id,label,value,onChange,disabled=false,required=fal
  useEffect(()=>{if(disabled)setVisible(false)},[disabled]);
  return <div className="ux-secret"><label htmlFor={id}>{label}</label><div className="ux-secret-row"><input id={id} type={visible?'text':'password'} value={value} onChange={onChange} disabled={disabled} required={required} maxLength={maxLength} autoComplete="off" autoCapitalize="none" spellCheck={false}/><button type="button" aria-label={visible?'Hide access token':'Show access token'} aria-pressed={visible} disabled={disabled} onClick={()=>setVisible(v=>!v)}>{visible?'Hide':'Show'}</button></div></div>
 }
+
+/** Bound DOM size while retaining every loaded item and the existing full exports. */
+export function Paged({items,children,label='records',size=25,resetKey=''}){
+ const [page,setPage]=useState(0);
+ useEffect(()=>setPage(0),[resetKey]);
+ const pages=Math.max(1,Math.ceil(items.length/size)),current=Math.min(page,pages-1),start=current*size;
+ useEffect(()=>{if(page!==current)setPage(current)},[page,current]);
+ return <>{children(items.slice(start,start+size),start)}
+ {items.length>size&&<div className="ux-pagination" role="group" aria-label={label+' pagination'}>
+ <span role="status">{start+1}–{Math.min(start+size,items.length)} of {items.length} {label}</span>
+ <button type="button" disabled={current===0} onClick={()=>setPage(current-1)} aria-label={'Previous '+label+' page'}>Previous</button>
+ <span>Page {current+1} of {pages}</span>
+ <button type="button" disabled={current===pages-1} onClick={()=>setPage(current+1)} aria-label={'Next '+label+' page'}>Next</button>
+ </div>}</>
+}
+/** Serialize only on demand; bound DOM text, while leaving full evidence exports intact. */
+export function EvidencePreview({data,label='Full structured evidence',file='evidence.json',onDownload}){
+ const [open,setOpen]=useState(false);
+ const text=React.useMemo(()=>open?JSON.stringify(data,null,2):'', [open,data]);
+ return <details className="ux-disclosure" onToggle={e=>setOpen(e.currentTarget.open)}><summary>{label}</summary>{open&&<>{text.length>100000&&<p className="muted">Preview limited to 100,000 characters. Download the full JSON for complete evidence.</p>}<pre className="diff" tabIndex={0} aria-label="Evidence preview">{text.slice(0,100000)}</pre>{onDownload&&<button type="button" onClick={()=>onDownload(file,text)}>Download full JSON</button>}</>}</details>
+}

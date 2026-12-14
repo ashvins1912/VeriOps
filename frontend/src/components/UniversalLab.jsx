@@ -1,5 +1,6 @@
 import React,{useEffect,useState} from 'react';
 import {api,download} from '../api.js';
+import {EvidencePreview,Paged} from './UX.jsx';
 const basePacks=['hipaa_phi','tenant_isolation','change_guardrails','ai_security'];
 const post=(path,body)=>api(path,{method:'POST',body:JSON.stringify(body)});
 const labels={'semantic-index':'Semantic dependency index','impact-analysis':'Dependency impact analysis','contract-diff':'OpenAPI compatibility diff','declared-contracts':'Declared service contracts','performance-profile':'Scan performance profile',benchmark:'Synthetic accuracy benchmark',defects:'Static defect diagnosis','auto-heal':'Scoped zero-test repair','runtime-shield':'Runtime security templates',profile:'Repository profile','integration-gaps':'Integration audit',compliance:'Compliance scan',aibom:'AI bill of materials','supply-chain':'Supply chain review',migrations:'DB migration audit',topology:'Detect topology','jira-verify':'Requirement traceability','incident-guard':'Incident regression plan',pentest:'HTTP security posture','load-test':'Load test','chaos-test':'Chaos simulation'};
@@ -89,8 +90,8 @@ export default function UniversalLab({projects,projectId,canRun,running}){
     {data.requests!==undefined&&<div className="stats">{[['Requests',data.requests],['p50 ms',data.p50_ms],['p95 ms',data.p95_ms],['p99 ms',data.p99_ms],['RPS',data.rps],['SLA',data.sla_passed?'Passed':'Not passed']].map(([k,v])=><article className="stat" key={k}><span>{k}</span><strong>{v??'Not measured'}</strong></article>)}</div>}
     {result.kind==='auto-heal'&&<><p role="status">{data.status}: {data.reason||data.coverage}</p>{data.status==='verified_scoped'&&<button onClick={()=>download('scoped-candidate.patch',data.patch,'text/plain')}>Download scoped candidate patch</button>}</>}
     {result.kind==='runtime-shield'&&<><p>Review required: these restrictive scaffolds must not be deployed as-is.</p><div className="actions"><button onClick={()=>download('network-policy.yaml',JSON.stringify(data.network_policy,null,2),'application/yaml')}>NetworkPolicy template</button><button onClick={()=>download('seccomp-profile.json',JSON.stringify(data.seccomp_profile,null,2))}>Seccomp template</button><button onClick={()=>download('SECURITY_HARDENING_CHECKLIST.md','# Review required\n'+data.checklist.map(v=>'- '+v).join('\n'),'text/markdown')}>Security checklist</button></div></>}
-    {data.findings?.length>0&&data.findings.map((f,i)=><article className="finding" key={i}><strong>{f.rule_id} {f.severity}</strong><p>{f.remediation_principle||f.description}</p>{f.file&&<code>{f.file}:{f.line}</code>}</article>)}
-    <details><summary>Full structured evidence</summary><pre className="diff">{JSON.stringify(data,null,2)}</pre></details>
+    {data.findings?.length>0&&<Paged items={data.findings} label="QA findings" resetKey={result.kind}>{(items,start)=>items.map((f,i)=><article className="finding" key={start+i}><strong>{f.rule_id} {f.severity}</strong><p>{f.remediation_principle||f.description}</p>{f.file&&<code>{f.file}:{f.line}</code>}</article>)}</Paged>}
+    <EvidencePreview data={data} file={result.kind+'.json'} onDownload={download}/>
   </section>}
  </section>
 }
