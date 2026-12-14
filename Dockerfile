@@ -9,6 +9,16 @@ RUN node /tmp/npm-refresh/fetch_npm_distribution.mjs /tmp/npm-refresh/npm-cli.js
  && test "$(node /opt/reviewed-npm/lib/node_modules/npm/bin/npm-cli.js --version)" = "11.21.3" \
  && rm -rf /tmp/npm-refresh
 ENV PATH="/opt/reviewed-npm/bin:${PATH}"
+COPY constraints/npm-tar-candidate.json scripts/fetch_tar_candidate.mjs /tmp/tar-candidate/
+RUN node /tmp/tar-candidate/fetch_tar_candidate.mjs /tmp/tar-candidate/npm-tar-candidate.json /tmp/tar-candidate/tar.tgz \
+ && mkdir /tmp/tar-candidate/package \
+ && tar -xzf /tmp/tar-candidate/tar.tgz --strip-components=1 -C /tmp/tar-candidate/package \
+ && node -e "const old=require('/opt/reviewed-npm/lib/node_modules/npm/node_modules/tar/package.json'); const p=require('/tmp/tar-candidate/package/package.json'); if(old.name!=='tar'||old.version!=='7.5.22'||p.name!=='tar'||p.version!=='8.0.2'||Object.keys(p.dependencies||{}).length!==0)throw Error('Unexpected tar compatibility inputs')" \
+ && rm -rf /opt/reviewed-npm/lib/node_modules/npm/node_modules/tar \
+ && mv /tmp/tar-candidate/package /opt/reviewed-npm/lib/node_modules/npm/node_modules/tar \
+ && node -e "const req=require('node:module').createRequire('/opt/reviewed-npm/lib/node_modules/npm/package.json');const t=req('tar');if(req('tar/package.json').version!=='8.0.2'||typeof t.c!=='function'||typeof t.x!=='function'||typeof t.t!=='function')throw Error('npm tar API mismatch')" \
+ && test "$(npm --version)" = "11.21.3" \
+ && rm -rf /tmp/tar-candidate
 WORKDIR /build
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
