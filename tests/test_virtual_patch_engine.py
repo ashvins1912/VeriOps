@@ -86,3 +86,22 @@ def test_tampered_signature_and_cross_scope_rejected(candidate):
         activate(state, signed(other), **args)
     with pytest.raises(ContractError):
         revoke(state, expected_generation=1)
+
+
+def test_unvalidated_finding_models_fail_closed(candidate):
+    state, doc, signed, args = candidate
+    finding = args["reviewed_finding"]
+    # These copies retain the old finding ID but silently bypass model validators.
+    invalid = (
+        finding.model_copy(update={"rule_id": "changed"}),
+        finding.model_copy(update={"severity": "CRITICAL"}),
+        finding.model_copy(update={"production_approved": True}),
+        finding.model_copy(update={"evidence": (finding.evidence[0].model_copy(
+            update={"revision": "c"*40}),)}),
+        finding.model_copy(update={"evidence": finding.evidence * 2}),
+    )
+    for altered in invalid:
+        with pytest.raises(ContractError):
+            activate(state, signed(doc), **{**args, "reviewed_finding": altered})
+    assert state.generation == 0 and state.active is None
+    assert activate(state, signed(doc), **args).generation == 1
