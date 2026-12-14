@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        base: ['3.13.18-slim-bookworm','3.13.18-slim-trixie']
+        base: ['ubuntu-24.04-python3.12']
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -25,9 +25,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p runtime-evidence
-          docker pull --platform linux/amd64 "python:$CANDIDATE_TAG"
-          digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "python:$CANDIDATE_TAG")
-          [[ "$digest" =~ ^(docker.io/library/)?python@sha256:[0-9a-f]{64}$ ]]
+          test "$CANDIDATE_TAG" = ubuntu-24.04-python3.12
+          docker pull --platform linux/amd64 ubuntu:24.04
+          digest=$(docker image inspect --format '{{index .RepoDigests 0}}' ubuntu:24.04)
+          [[ "$digest" =~ ^(docker.io/library/)?ubuntu@sha256:[0-9a-f]{64}$ ]]
           printf '%s\n' "$digest" > runtime-evidence/base-digest.txt
           printf '%s\n' "$GITHUB_SHA" > runtime-evidence/source-sha.txt
           export CANDIDATE_DIGEST="$digest"
@@ -35,8 +36,58 @@ jobs:
           import os,re
           from pathlib import Path
           source=Path('Dockerfile').read_text()
-          candidate,count=re.subn(r'(?m)^FROM python:3\.13-slim-trixie@sha256:[0-9a-f]{64} AS runtime$', 'FROM '+os.environ['CANDIDATE_DIGEST']+' AS runtime',source)
+          candidate,count=re.subn(r'(?m)^FROM python:3\.13-slim-trixie@sha256:[0-9a-f]{64} AS runtime
+          Path('runtime-evidence/Dockerfile.candidate').write_text(candidate)
+          PY
+      - name: Install checksum-pinned scanner
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/trivy"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz -o "$RUNNER_TEMP/trivy.tar.gz"
+          echo "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  $RUNNER_TEMP/trivy.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/trivy.tar.gz" -C "$RUNNER_TEMP/trivy" trivy
+      - name: Build both candidate runtime profiles and run functional smoke tests
+        run: |
+          set -euo pipefail
+          docker build -f runtime-evidence/Dockerfile.candidate --target local -t veriops:runtime-local .
+          docker build -f runtime-evidence/Dockerfile.candidate --target enterprise -t veriops:runtime-enterprise .
+          failed=0
+          python3 scripts/smoke_docker.py veriops:runtime-local > runtime-evidence/local-smoke.txt 2>&1 || failed=1
+          docker run --rm --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 10001:10001 --entrypoint python veriops:runtime-enterprise -c "import importlib.util; import veriops.enterprise; assert importlib.util.find_spec('pip') is None and importlib.util.find_spec('setuptools') is None" > runtime-evidence/enterprise-smoke.txt 2>&1 || failed=1
+          printf '%s\n' "$failed" > runtime-evidence/smoke-exit.txt
+          test "$failed" -eq 0
+      - name: Strict scans of both candidate images
+        if: always()
+        run: |
+          set -euo pipefail
+          scanner="$RUNNER_TEMP/trivy/trivy"
+          test -x "$scanner"
+          failed=0
+          for profile in local enterprise; do
+            image="veriops:runtime-$profile"
+            docker image inspect --format '{{.Id}}' "$image" > "runtime-evidence/$profile-image-id.txt" || { failed=1; continue; }
+            "$scanner" image --image-src docker --timeout 10m --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --format json --output "runtime-evidence/$profile-vulnerabilities.json" "$image" || failed=1
+            "$scanner" image --image-src docker --timeout 10m --format cyclonedx --output "runtime-evidence/$profile-sbom.json" "$image" || failed=1
+            test -s "runtime-evidence/$profile-vulnerabilities.json" || failed=1
+            test -s "runtime-evidence/$profile-sbom.json" || failed=1
+          done
+          test "$failed" -eq 0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: runtime-evaluation-${{ matrix.base }}
+          path: runtime-evidence/
+          if-no-files-found: error
+, 'FROM '+os.environ['CANDIDATE_DIGEST']+' AS runtime',source)
           if count!=1:raise SystemExit('Expected exactly one pinned runtime base.')
+          # Ubuntu uses distribution Python 3.12; isolate third-party packages
+          # in a venv (PEP 668). Keep venv tooling for local adapters.
+          needle='--no-install-recommends git ca-certificates'
+          if candidate.count(needle)!=1:raise SystemExit('Unexpected runtime package install.')
+          candidate=candidate.replace(needle,needle+' python3 python3-venv')
+          needle='WORKDIR /app'
+          if candidate.count(needle)!=1:raise SystemExit('Unexpected application workdir.')
+          candidate=candidate.replace(needle,'RUN python3 -m venv /opt/veriops-venv\nENV PATH="/opt/veriops-venv/bin:${PATH}"\nRUN python -c "import sys; assert sys.version_info[:2] == (3, 12)"\n'+needle)
           Path('runtime-evidence/Dockerfile.candidate').write_text(candidate)
           PY
       - name: Install checksum-pinned scanner
