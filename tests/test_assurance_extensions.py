@@ -50,3 +50,63 @@ def test_evidence_manifest_determinism_and_signature():
     assert verify_signature(report["manifest"],sig,pub)
     assert not verify_signature({**report["manifest"],"production_approved":True},sig,pub)
     with pytest.raises(ValueError):build("b"*40,"2026-12-14T12:00:00Z",reports)
+
+
+def test_original_detector_replay_rejects_tampering():
+    from veriops.closed_loop import replay_scoped,valid_scoped_replay
+    from veriops.remediation_guard import verify_scoped
+    rev="a"*40;patch="b"*64
+    proof=replay_scoped("src/fixture.py",BEFORE,AFTER,rev,patch)
+    assert proof["passed"] and proof["before_hits"]==1 and proof["after_hits"]==0
+    assert valid_scoped_replay(proof,rev,patch)
+    assert not valid_scoped_replay({**proof,"after_hits":1},rev,patch)
+    assert not valid_scoped_replay(proof,"c"*40,patch)
+    assert not valid_scoped_replay(proof,rev,"d"*64)
+    assert not verify_scoped(BEFORE,AFTER+"# noqa\n")["allowed"]
+    assert not replay_scoped("src/fixture.py",BEFORE,BEFORE,rev,patch)["passed"]
+
+def test_perimeter_recheck_and_report_on_committed_bytes(tmp_path):
+    import subprocess
+    from veriops.enterprise_lab import run
+    from veriops.assurance_models import digest
+    def git(*args):
+        return subprocess.check_output(["git","-C",str(tmp_path),*args],text=True).strip()
+    git("init","-q")
+    config=tmp_path/"nginx.conf"
+    config.write_text("ssl_protocols TLSv1.0 TLSv1.2;\n")
+    git("add",".");git("-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","before")
+    before=git("rev-parse","HEAD")
+    config.write_text("ssl_protocols TLSv1.2 TLSv1.3;\n")
+    git("add",".");git("-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","after")
+    after=git("rev-parse","HEAD")
+    config.write_text("ssl_protocols TLSv1.0;\n")
+    report=run(tmp_path,before,"security-perimeter")
+    row=report["findings"][0]
+    assert row["confidence"]=="HEURISTIC_UNVERIFIED" and not row["automatic_candidate"]
+    evidence=row["evidence"][0]
+    assert evidence["artifact_sha256"]==digest({k:v for k,v in evidence.items() if k!="artifact_sha256"})
+    replay=run(tmp_path,after,"perimeter-recheck",before)
+    assert replay["rechecks"][0]["status"]=="RULE_MATCH_CLEARED"
+    assert replay["production_approved"] is False
+    bundle=run(tmp_path,after,"assurance-report")
+    assert bundle["manifest"]["production_approved"] is False
+    assert bundle["reports"]["security_perimeter"]["findings"]==[]
+
+def test_tls_policy_denies_before_socket(tmp_path,monkeypatch):
+    import hashlib,json,socket
+    from veriops.security_perimeter import inspect_local_tls
+    def forbidden(*args,**kwargs):
+        pytest.fail("socket created before policy validation")
+    monkeypatch.setattr(socket,"socket",forbidden)
+    policy=tmp_path/"target.json"
+    data={"scope":"approved_loopback_fixture","address":"127.0.0.1","port":8443,"hostname":"localhost"}
+    policy.write_text(json.dumps(data))
+    monkeypatch.delenv("VERIOPS_ALLOWED_TARGETS",raising=False)
+    with pytest.raises(ValueError,match="allowlisted"):
+        inspect_local_tls(policy,hashlib.sha256(policy.read_bytes()).hexdigest())
+    monkeypatch.setenv("VERIOPS_ALLOWED_TARGETS","127.0.0.1:8443")
+    with pytest.raises(ValueError,match="digest"):
+        inspect_local_tls(policy,"0"*64)
+    data["address"]="192.0.2.1";policy.write_text(json.dumps(data))
+    with pytest.raises(ValueError,match="loopback"):
+        inspect_local_tls(policy,hashlib.sha256(policy.read_bytes()).hexdigest())
