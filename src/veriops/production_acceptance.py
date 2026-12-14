@@ -206,7 +206,7 @@ def _recompute_holdout(root,gate,raw,binding):
     if computed.get("passed") is not True or canonical(computed)!=canonical(_decode(raw)):
         raise ValueError("Signed report differs from recomputed holdout.")
 
-def verify(bundle,policy_path,policy_sha256,revision,image_digest,environment,now=None):
+def verify(bundle,policy_path,policy_sha256,revision,image_digest,environment,now=None,*,minimum_policy_version=1):
     """Verify externally issued Ed25519 reviews bound to the exact release."""
     from cryptography.exceptions import InvalidSignature
     if not _hex(policy_sha256) or not _hex(revision,SHA) or not _hex(image_digest) or not isinstance(environment,str) or not IDENT.fullmatch(environment):
@@ -216,6 +216,8 @@ def verify(bundle,policy_path,policy_sha256,revision,image_digest,environment,no
     policy_raw=_read(policy_path,128*1024)
     if hashlib.sha256(policy_raw).hexdigest()!=policy_sha256:raise ValueError("Trusted reviewer policy digest mismatch.")
     keys,age,limits,version,frozen=_keys(policy_raw)
+    if type(minimum_policy_version) is not int or minimum_policy_version not in (1,2,3,4) or version<minimum_policy_version:
+        raise ValueError("Reviewer policy does not meet required assurance version.")
     manifest=_decode(_read(root/"reviews.json",256*1024))
     if not isinstance(manifest,dict) or set(manifest)!={"version","reviews"} or manifest["version"]!=1 or not isinstance(manifest["reviews"],list) or len(manifest["reviews"])>len(GATES):
         raise ValueError("Invalid review manifest.")
@@ -282,8 +284,9 @@ def verify(bundle,policy_path,policy_sha256,revision,image_digest,environment,no
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     for field in ("bundle","policy","policy-sha256","revision","image-sha256","environment"):p.add_argument("--"+field,required=True)
+    p.add_argument("--minimum-policy-version",type=int,choices=(1,2,3,4),default=4,help="Minimum reviewer policy version; default 4 for production acceptance. Lower values are legacy review only.")
     args=p.parse_args()
-    try:result=verify(args.bundle,args.policy,args.policy_sha256,args.revision,args.image_sha256,args.environment)
+    try:result=verify(args.bundle,args.policy,args.policy_sha256,args.revision,args.image_sha256,args.environment,minimum_policy_version=args.minimum_policy_version)
     except (ValueError,OSError,TypeError,ImportError):
         print(json.dumps({"passed":False,"error":"Acceptance input or trust configuration invalid."}));return 1
     print(json.dumps(result,indent=2,sort_keys=True))
