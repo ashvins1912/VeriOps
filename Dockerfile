@@ -21,7 +21,11 @@ RUN node /tmp/tar-candidate/fetch_tar_candidate.mjs /tmp/tar-candidate/npm-tar-c
  && rm -rf /tmp/tar-candidate
 WORKDIR /build
 COPY frontend/package.json frontend/package-lock.json ./
-RUN npm ci --no-audit --no-fund
+# Keep the original failure status; report only bounded exception names and stack frames.
+RUN npm ci --no-audit --no-fund || { \
+      node -e 'const fs=require("node:fs"); const dir="/root/.npm/_logs"; for(const f of fs.readdirSync(dir).filter(x=>x.endsWith("-debug-0.log")).sort().slice(-1)){const p=dir+"/"+f; if(fs.statSync(p).size>1048576)continue; for(const line of fs.readFileSync(p,"utf8").split("\\n").filter(x=>/^[0-9]+ verbose stack (?:TypeError|ReferenceError|RangeError|SyntaxError|Error):|^[0-9]+ verbose stack +at /.test(x)).slice(0,20)){const safe=line.replace(/https?:\\/\\/[^\\s)]+/g,"[url]").replace(/[^\\x20-\\x7e]/g,"?");console.error(safe.slice(0,300))}}' || true; \
+      exit 1; \
+    }
 COPY frontend/ ./
 RUN npm run build
 
