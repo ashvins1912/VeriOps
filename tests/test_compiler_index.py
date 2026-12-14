@@ -81,3 +81,38 @@ def test_source_only_type_checks_and_internal_call_resolution():
     report=semantic_report(source)
     assert report["typescript"]["status"]=="partial" and report["typescript"]["errors"]>0
     assert not report["typescript"]["internal_calls"]
+
+
+@pytest.mark.skipif(os.getenv("VERIOPS_COMPILER_SEMANTICS")!="1" or os.getenv("VERIOPS_JAVA_PARSER")!="1" or not os.getenv("VERIOPS_TYPESCRIPT_MODULE"),reason="Opt-in source-only semantic compilers required")
+def test_constructor_only_dependencies_feed_real_semantic_impact(tmp_path):
+    from veriops.compiler_semantics import semantic_report
+    from veriops.semantic_index import affected
+    from test_universal import git
+    sources={
+        "src/p/A.java":"package p;\npublic class A { public A(int value) {} public static int value(){return 1;} }\n",
+        "src/p/B.java":"package p;\nclass B {\n    A make(){return new A(7);}\n    int call(){return A.value();}\n}\n",
+        "src/a.ts":"export class A { constructor(public value: number) {} }\nexport function value():number {return 1;}\n",
+        "src/b.ts":"import {A, value} from './a';\nexport function make(){return new A(7);}\nexport function call(){return value();}\n",
+    }
+    report=semantic_report(list(sources.items()))
+    for language,caller,target,lines in (
+        ("java","src/p/B.java","src/p/A.java",{3,4}),
+        ("typescript","src/b.ts","src/a.ts",{2,3}),
+    ):
+        assert report[language]["status"]=="checked",report[language]
+        assert {row["line"] for row in report[language]["internal_calls"] if row["from"]==caller and row["to"]==target}==lines
+    # Same-package Java constructor dependency has no explicit import.
+    sources["src/p/B.java"]="package p;\nclass B { A make(){return new A(7);} }\n"
+    root=fixture(tmp_path/"constructors",sources)
+    before=git(root,"rev-parse","HEAD")
+    (root/"src/p/A.java").write_text(sources["src/p/A.java"].replace("return 1","return 2"),encoding="utf-8")
+    git(root,"add",".");git(root,"-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","constructor dependency fixture")
+    impact=affected(root,before)
+    assert "src/p/B.java" in impact["affected"]
+    assert impact["semantic_call_edges"]>=1 and impact["full_regression_required"]
+    sources["src/p/B.java"]='package p; class B { A make(){return new A("wrong");} }'
+    sources["src/b.ts"]="import {A} from './a'; export function make(){return new A('wrong');}"
+    invalid=semantic_report(list(sources.items()))
+    for language in ("java","typescript"):
+        assert invalid[language]["status"]=="partial" and invalid[language]["errors"]>0
+        assert invalid[language]["internal_calls"]==[]
