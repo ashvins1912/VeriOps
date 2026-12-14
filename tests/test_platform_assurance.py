@@ -145,3 +145,17 @@ def test_unchanged_unsupported_openapi_contract_is_not_complete():
     assert "GET /orders/parameters" in report["unresolved"]
     assert "GET /orders/response/200/application/json" in report["unresolved"]
     assert report["compatibility_proven"] is False
+
+
+def test_compound_migration_actions_and_ambiguous_sql():
+    path="db/migrations/V4__compound.sql"
+    rows,unknown=sql_changes(path,"ALTER TABLE orders\n  ADD COLUMN total NUMERIC(12,2),\n  DROP COLUMN legacy,\n  ALTER COLUMN note SET NOT NULL;\n")
+    assert not unknown
+    assert [(row["rule_id"],row["line"]) for row in rows]==[("ROLLOUT_DROP_COLUMN",3),("ROLLOUT_SET_NOT_NULL",4)]
+    assert all(row["policy_block"] for row in rows)
+    rows,unknown=sql_changes(path,"ALTER TABLE orders ADD COLUMN note TEXT, ADD COLUMN total NUMERIC(12,2);")
+    assert not rows and not unknown
+    rows,unknown=sql_changes(path,"ALTER TABLE orders ADD CONSTRAINT check_total CHECK (total > 0), DROP COLUMN legacy;")
+    assert unknown and [row["rule_id"] for row in rows]==["ROLLOUT_DROP_COLUMN"]
+    for invalid in ("ALTER TABLE orders ADD COLUMN total NUMERIC(12,2;", "ALTER TABLE orders DROP COLUMN legacy,;", "/* outer /* nested */ ALTER TABLE orders DROP COLUMN legacy; */"):
+        with pytest.raises(ValueError):sql_changes(path,invalid)
