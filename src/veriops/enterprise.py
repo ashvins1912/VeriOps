@@ -799,7 +799,11 @@ def _execute_claimed(store,job,lease_seconds):
             proof=auto_heal(root,True,ref=ref)
             # No patch, source, raw harness or host path is published.
             result={k:proof[k] for k in ("status","revision","patch_sha256","coverage") if k in proof}
-            result["winner_verified"]=proof.get("status")=="verified_scoped"
+            from .closed_loop import valid_scoped_replay
+            replay=proof.get("original_probe_replay")
+            result["winner_verified"]=(proof.get("status")=="verified_scoped" and valid_scoped_replay(replay,ref,proof.get("patch_sha256")) and redact_data(replay)==replay)
+            if result["winner_verified"]:result["original_probe_replay"]=replay
+            else:result["status"]="blocked"
             if not lost.is_set():
                 store.finish(job,result=result,error=None if result["winner_verified"] else "No scoped candidate verified.")
         elif job.get("kind")=="qa":
