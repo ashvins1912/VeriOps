@@ -8,7 +8,7 @@ def validate_inputs(operation,base=None,spec=None):
     if operation not in OPERATIONS:raise ValueError("Unsupported enterprise QA operation.")
     if base is not None and (not isinstance(base,str) or not re.fullmatch(r"[a-f0-9]{40}",base)):raise ValueError("Full immutable base commit required.")
     if operation in {"impact-analysis","contract-diff","perimeter-recheck","lineage-recheck","rollout-compatibility"} and not base:raise ValueError("Base commit required.")
-    if base is not None and operation not in {"impact-analysis","contract-diff","supply-chain","perimeter-recheck","lineage-recheck","rollout-compatibility"}:raise ValueError("Base commit is not supported for this operation.")
+    if base is not None and operation not in {"impact-analysis","contract-diff","supply-chain","perimeter-recheck","lineage-recheck","rollout-compatibility","assurance-report"}:raise ValueError("Base commit is not supported for this operation.")
     if operation in {"jira-verify","incident-guard"}:
         if not isinstance(spec,str) or not 1<=len(spec)<=100000:raise ValueError("Bounded offline requirements or incident text required.")
     elif spec is not None:raise ValueError("Unexpected analysis text.")
@@ -57,8 +57,14 @@ def run(root,ref,operation,base=None,spec=None):
             from .reachability_triage import ReachabilityAnalyzer
             from .release_attestation import build
             from .fullstack_lineage_auditor import FullstackLineageAnalyzer
-            analyzers=(PerimeterAnalyzer(),ReachabilityAnalyzer(),FullstackLineageAnalyzer())
+            from .compliance_verifier import ComplianceAnalyzer
+            analyzers=(PerimeterAnalyzer(),ReachabilityAnalyzer(),FullstackLineageAnalyzer(),ComplianceAnalyzer())
             reports={analyzer.name:analyzer.analyze(root,ref) for analyzer in analyzers}
+            if base is not None:
+                from .closed_loop import replay_assurance
+                from .rollout_compatibility_gate import RolloutAnalyzer
+                reports["closed_loop"]=replay_assurance(root,base,ref)
+                reports["rollout_compatibility_gate"]=RolloutAnalyzer(base).analyze(root,ref)
             stamp=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             return {"revision":ref,"reports":reports,**build(ref,stamp,reports),"production_approved":False}
         if operation=="compliance":return inventory(root,ref)
