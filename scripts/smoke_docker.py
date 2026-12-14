@@ -70,8 +70,46 @@ try:
     reject("/api/health",403,{"Origin":"https://evil.example"})
     assert docker("exec",NAME,"id","-u",capture=True).stdout.strip()=="10001"
     docker("exec",NAME,"python","-c","import yaml,pytest,mcp")
+    # The experimental x86_64 local runtime uses the reviewed uv installer.
+    if docker("exec",NAME,"uname","-m",capture=True).stdout.strip()=="x86_64":
+        docker("exec",NAME,"python","-c","from importlib.metadata import version; assert version('uv') == '0.13.15'")
+        assert docker("exec",NAME,"uv","--version",capture=True).stdout.strip().split()[:2]==["uv","0.13.15"]
+        docker("exec",NAME,"uv","--no-config","pip","check","--offline","--python","/opt/veriops-venv/bin/python")
+        docker("exec",NAME,"python","-c","import importlib.util; assert importlib.util.find_spec('pip') is None")
+        # Prove actual package installation as the unprivileged runtime user,
+        # in a separate disposable container with no network or writable image.
+        docker("run","--rm","--pull","never","--network","none","--read-only",
+               "--cap-drop","ALL","--security-opt","no-new-privileges",
+               "--tmpfs","/tmp:rw,nosuid,nodev,size=128m","--user","10001:10001",
+               "--entrypoint","python",IMAGE,"-c",'''
+import base64, hashlib, os, subprocess, sys, tempfile, zipfile
+from pathlib import Path
+with tempfile.TemporaryDirectory() as folder:
+    root=Path(folder)
+    wheel=root/"veriops_uv_fixture-1.0.0-py3-none-any.whl"
+    dist="veriops_uv_fixture-1.0.0.dist-info/"
+    files={"veriops_uv_fixture.py":b"VALUE = 42\\n",
+           dist+"METADATA":b"Metadata-Version: 2.1\\nName: veriops-uv-fixture\\nVersion: 1.0.0\\n",
+           dist+"WHEEL":b"Wheel-Version: 1.0\\nRoot-Is-Purelib: true\\nTag: py3-none-any\\n"}
+    rows=[]
+    for name,data in files.items():
+        h=base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
+        rows.append(f"{name},sha256={h},{len(data)}")
+    record=dist+"RECORD"
+    files[record]=("\\n".join(rows+[record+",,"])+"\\n").encode()
+    with zipfile.ZipFile(wheel,"w") as archive:
+        for name,data in files.items():
+            archive.writestr(name,data)
+    subprocess.run([sys.executable,"-m","venv","--without-pip",str(root/"venv")],check=True,timeout=30)
+    target=str(root/"venv/bin/python")
+    env={**os.environ,"UV_CACHE_DIR":str(root/"cache"),"UV_NO_CONFIG":"1","UV_OFFLINE":"1"}
+    subprocess.run(["uv","--no-config","pip","install","--offline","--no-index","--no-deps",
+                    "--python",target,str(wheel)],env=env,check=True,timeout=30)
+    subprocess.run([target,"-c","import veriops_uv_fixture, importlib.util; assert veriops_uv_fixture.VALUE == 42; assert importlib.util.find_spec('pip') is None"],check=True,timeout=15)
+''')
     docker("exec",NAME,"node","--version")
     assert docker("exec",NAME,"npm","--version",capture=True).stdout.strip()=="11.21.3"
+    docker("exec",NAME,"node","-e","if(require(\'/usr/local/lib/node_modules/npm/node_modules/tar/package.json\').version!==\'8.0.2\')process.exit(1)")
     assert docker("exec",NAME,"npx","--version",capture=True).stdout.strip()=="11.21.3"
     # Exercise the actual bundled npm tar implementation, not just --version.
     # Only disposable, dependency-free synthetic packages; no registry access.

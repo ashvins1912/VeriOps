@@ -9,6 +9,20 @@ RUN node /tmp/npm-refresh/fetch_npm_distribution.mjs /tmp/npm-refresh/npm-cli.js
  && test "$(node /opt/reviewed-npm/lib/node_modules/npm/bin/npm-cli.js --version)" = "11.21.3" \
  && rm -rf /tmp/npm-refresh
 ENV PATH="/opt/reviewed-npm/bin:${PATH}"
+# Experimental exact-callsite migration: production security acceptance remains mandatory.
+COPY constraints/npm-tar-candidate.json scripts/fetch_tar_candidate.mjs scripts/npm_tar8_callsite_migration.py /tmp/tar8-migration/
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3 \
+ && rm -rf /var/lib/apt/lists/* \
+ && node /tmp/tar8-migration/fetch_tar_candidate.mjs /tmp/tar8-migration/npm-tar-candidate.json /tmp/tar8-migration/tar.tgz \
+ && mkdir /tmp/tar8-migration/candidate \
+ && tar -xzf /tmp/tar8-migration/tar.tgz --strip-components=1 -C /tmp/tar8-migration/candidate \
+ && node -e "const p=require('/tmp/tar8-migration/candidate/package.json');if(p.name!=='tar'||p.version!=='8.0.2'||Object.keys(p.dependencies||{}).length)throw Error('unexpected candidate')" \
+ && rm -rf /opt/reviewed-npm/lib/node_modules/npm/node_modules/tar \
+ && mv /tmp/tar8-migration/candidate /opt/reviewed-npm/lib/node_modules/npm/node_modules/tar \
+ && python3 -I -c "import sys;sys.path.insert(0,'/tmp/tar8-migration');from npm_tar8_callsite_migration import migrate;print(migrate('/opt/reviewed-npm/lib/node_modules/npm'))" \
+ && test "$(npm --version)" = "11.21.3" \
+ && rm -rf /tmp/tar8-migration
 WORKDIR /build
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -47,6 +61,7 @@ CMD ["serve","--host","0.0.0.0","--port","8080"]
 
 FROM runtime AS local
 COPY constraints/ci-linux-py3.12-hashed.txt /tmp/local-python-hashed.txt
+COPY constraints/uv-runtime-hashed.txt /tmp/uv-runtime-hashed.txt
 COPY --from=frontend /usr/local/bin/node /usr/local/bin/node
 COPY --from=frontend /opt/reviewed-npm/lib/node_modules/npm /usr/local/lib/node_modules/npm
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
@@ -59,7 +74,16 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
       && python -m pip --isolated install --no-cache-dir --index-url https://pypi.org/simple --no-build-isolation '.[test,mcp]'; \
     fi \
  && python -m pip check \
- && rm /tmp/local-python-hashed.txt \
+ && if [ "$(uname -m)" = "x86_64" ]; then \
+      python -m pip --isolated install --no-cache-dir --index-url https://pypi.org/simple --only-binary=:all: --require-hashes --no-deps -r /tmp/uv-runtime-hashed.txt \
+      && python -c "from importlib.metadata import version; assert version('uv') == '0.13.15'" \
+      && uv --version \
+      && uv --no-config pip check --offline --python /opt/veriops-venv/bin/python \
+      && python -m pip uninstall -y pip \
+      && python -c "import importlib.util; assert importlib.util.find_spec('pip') is None" \
+      && uv --no-config pip check --offline --python /opt/veriops-venv/bin/python; \
+    fi \
+ && rm /tmp/local-python-hashed.txt /tmp/uv-runtime-hashed.txt \
  && install -d -m 0700 -o 10001 -g 10001 /app/.veriops
 # Browser QA is included by default; skip only for a smaller static/CLI image.
 ARG INSTALL_BROWSER=1

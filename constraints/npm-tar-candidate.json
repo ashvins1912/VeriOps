@@ -1,0 +1,7 @@
+{
+  "name": "tar",
+  "version": "8.0.2",
+  "tarball": "https://registry.npmjs.org/tar/-/tar-8.0.2.tgz",
+  "integrity": "sha512-1keL/dBVXwzliTinVjILeV/qZ2K3NNVFpg4JM1h3REOUJFamSLZmzVbCJXS6mF91//NwSaCbQ0gqmNwzE+ExCA==",
+  "sha256": "eec70368f61a0017a50be754b767432b1d554c3b9a4acc4650c4e1968988b222"
+}
