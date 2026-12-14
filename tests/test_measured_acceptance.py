@@ -38,3 +38,16 @@ def test_workflow_policy_blocks_escalation_and_yaml_extension(tmp_path):
     file.write_text("permissions: {contents: read}\njobs:\n  test:\n    steps:\n      - uses: actions/checkout@v4\n")
     with pytest.raises(ValueError,match="Unpinned"):
         check(tmp_path)
+
+
+def test_container_pin_policy_accepts_stages_not_mutable_images(tmp_path):
+    module=runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts"/"workflow_source_policy.py"))
+    (tmp_path/"docker").mkdir()
+    ref="python:3.13@sha256:"+"a"*64
+    (tmp_path/"Dockerfile").write_text("FROM "+ref+" AS base\nFROM base AS app\n")
+    (tmp_path/"docker"/"sandbox-jvm.Dockerfile").write_text("FROM "+ref+"\n")
+    (tmp_path/"compose.qa.yml").write_text("services:\n  db:\n    image: postgres:16@sha256:"+"b"*64+"\n")
+    assert module["check_images"](tmp_path)==3
+    (tmp_path/"Dockerfile").write_text("FROM python:3.13\n")
+    with pytest.raises(ValueError,match="Unpinned container"):
+        module["check_images"](tmp_path)
