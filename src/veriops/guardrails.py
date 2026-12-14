@@ -77,12 +77,14 @@ def prepare(checkout,temp,diff,rules,max_files,max_lines):
         old,new=row.split()[:2]
         if old not in {":000000",":100644",":100755"} or new not in {"000000","100644","100755"} or (new=="100755" and old!=":100755"):
             raise ValueError("Unexpected file mode.")
+    from .mcp_guardrail_server import audit_staged
+    protected=audit_staged(checkout,actual)
     after=inspect_checkout(checkout,rules)
     violations=new_high(before["policy_violations"],after["policy_violations"])
     duplicates=[group for group in duplicate_functions(tracked_sources(checkout)[0]) if tuple(sorted((i["file"],i["symbol"]) for i in group)) not in prior_duplicates]
     duplicates=[group for group in duplicates if any(i["file"] in actual for i in group)]
     incomplete=any(m["policy_skipped_files"] or m["policy_parse_errors"] for m in (before,after))
-    return {"allowed":not violations and not incomplete,"reason":"Policy regression or incomplete coverage." if violations or incomplete else "Static guardrail passed.","blast_radius":stats,"new_policy_violations":violations,"policy_violations":after["policy_violations"],"coverage_complete":not incomplete,"new_duplicate_function_leads":duplicates}
+    return {"allowed":not violations and not incomplete and protected["allowed"],"protected_syntax":protected,"reason":"Policy regression or incomplete coverage." if violations or incomplete or not protected["allowed"] else "Static guardrail passed.","blast_radius":stats,"new_policy_violations":violations,"policy_violations":after["policy_violations"],"coverage_complete":not incomplete,"new_duplicate_function_leads":duplicates}
 
 def audit_diff(root,diff,max_files=5,max_lines_changed=250,rules=None):
     root=Path(root).resolve()
