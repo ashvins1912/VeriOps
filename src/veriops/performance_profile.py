@@ -1,6 +1,7 @@
 """Bounded local static-analysis profiling; reports observed timings only."""
 import math
 import time
+import subprocess
 from .projects import inventory,revision
 from .policy_cache import PolicyCache
 from .policy_engine import load_packs
@@ -65,7 +66,7 @@ def scale_profile(files=1000):
         return {"fixture_files":files,"cold":cold,"warm":warm,"incremental":incremental,"full_scan_equivalent":same,"process_lifetime_peak_rss_bytes":rss,"cache_payload_bytes":cache.bytes,"scope":"Synthetic trivial Python files only; process lifetime high-water RSS, not per-audit memory; no real repository, concurrency or production SLA claim."}
 
 
-def compare_profiles(before,after,*,max_regression_pct=20.0,absolute_slack_ms=25.0):
+def compare_profiles(before,after,*,max_regression_pct=20.0,absolute_slack_ms=25.0,max_cpu_regression_pct=None,max_peak_rss_regression_pct=None,max_cache_payload_bytes=None):
     """Compare bounded static audit samples, never certify production latency.
 
     Require five scans per revision, four warm observations and no skipped
@@ -104,17 +105,62 @@ def compare_profiles(before,after,*,max_regression_pct=20.0,absolute_slack_ms=25
     base_p95=max(old);head_p95=max(new)
     budget=max(base_p95*(1+max_regression_pct/100),base_p95+absolute_slack_ms)
     payload={"kind":"StaticPerformanceComparison","base":before["revision"],"revision":after["revision"],"platform":before["platform"],"files":head_files,"base_profile_sha256":digest(before),"head_profile_sha256":digest(after),"warm_samples_per_revision":4,"base_warm_p95_ms":base_p95,"head_warm_p95_ms":head_p95,"budget_ms":round(budget,3),"max_regression_pct":max_regression_pct,"absolute_slack_ms":absolute_slack_ms,"status":"WITHIN_OBSERVED_BUDGET" if head_p95<=budget else "OBSERVED_BUDGET_EXCEEDED","production_approved":False,"coverage":"Small-sample static analysis comparison, not a production SLA, throughput benchmark or isolated memory measurement."}
+    resource_checks={}
+    def relative_budget(name,old_value,new_value,limit,unit,slack=0):
+        if type(limit) not in (int,float) or not math.isfinite(limit) or not 0<=limit<=100:
+            raise ValueError("Invalid resource regression threshold.")
+        if any(type(v) not in (int,float) or not math.isfinite(v) or v<0 for v in (old_value,new_value)):
+            raise ValueError("Invalid resource measurement.")
+        maximum=max(old_value*(1+limit/100),old_value+slack)
+        resource_checks[name]={"before":old_value,"after":new_value,"maximum":maximum,"unit":unit,"passed":new_value<=maximum}
+    if max_cpu_regression_pct is not None:
+        def cpu(report):
+            values=[s.get("process_cpu_ms") for s in report["samples"][1:]]
+            if any(type(v) not in (int,float) or not math.isfinite(v) or not 0<=v<=3600000 for v in values):
+                raise ValueError("Incomplete CPU measurements.")
+            return max(values)
+        relative_budget("warm_process_cpu",cpu(before),cpu(after),max_cpu_regression_pct,"ms",absolute_slack_ms)
+    if max_peak_rss_regression_pct is not None:
+        if any(report.get("isolated_profile_process") is not True or type(report.get("process_lifetime_peak_rss_bytes")) is not int or report["process_lifetime_peak_rss_bytes"]<=0 for report in (before,after)):
+            raise ValueError("Separate process peak RSS evidence required.")
+        relative_budget("process_peak_rss",before["process_lifetime_peak_rss_bytes"],after["process_lifetime_peak_rss_bytes"],max_peak_rss_regression_pct,"bytes")
+    if max_cache_payload_bytes is not None:
+        if type(max_cache_payload_bytes) is not int or not 0<=max_cache_payload_bytes<=2**31:
+            raise ValueError("Invalid cache payload budget.")
+        values=[report.get("cache_payload_bytes") for report in (before,after)]
+        if any(type(v) is not int or not 0<=v<=2**63-1 for v in values):
+            raise ValueError("Incomplete cache payload evidence.")
+        resource_checks["cache_payload"]={"before":values[0],"after":values[1],"maximum":max_cache_payload_bytes,"unit":"bytes","passed":values[1]<=max_cache_payload_bytes}
+    if resource_checks:
+        payload["resource_checks"]=resource_checks
+        if not all(v["passed"] for v in resource_checks.values()):payload["status"]="OBSERVED_BUDGET_EXCEEDED"
+        payload["coverage"]+=" Optional CPU/cache and separate-process peak RSS budgets describe the static profiler only; RSS includes interpreter overhead and excludes child-process memory."
     return {**payload,"artifact_sha256":digest(payload)}
 
-def compare_revisions(root,base,ref,*,max_regression_pct=20.0,absolute_slack_ms=25.0):
+def _isolated_profile(root,ref):
+    """Run trusted installed profiler in a fresh interpreter, never target code."""
+    import json,sys
+    from pathlib import Path
+    from .production_acceptance import _decode
+    script="import json,sys;from veriops.performance_profile import profile;print(json.dumps(profile(sys.argv[1],5,ref=sys.argv[2]),allow_nan=False))"
+    proc=subprocess.run([sys.executable,"-I","-c",script,str(Path(root).resolve()),ref],capture_output=True,timeout=180,check=True)
+    if len(proc.stdout)>1024*1024:raise ValueError("Profile result exceeds budget.")
+    result=_decode(proc.stdout)
+    if not isinstance(result,dict) or result.get("revision")!=ref:raise ValueError("Isolated profile revision mismatch.")
+    return {**result,"isolated_profile_process":True}
+
+def compare_revisions(root,base,ref,*,max_regression_pct=20.0,absolute_slack_ms=25.0,max_cpu_regression_pct=None,max_peak_rss_regression_pct=None,max_cache_payload_bytes=None):
     """Execute real paired profiles against immutable revisions without a checkout mutation."""
     import re
     from .projects import git
     for sha in (base,ref):
         if not isinstance(sha,str) or not re.fullmatch(r"[a-f0-9]{40}",sha) or git(root,"cat-file","-t",sha).strip()!=b"commit":
             raise ValueError("Available immutable commits required.")
-    before=profile(root,5,ref=base);after=profile(root,5,ref=ref)
-    return {"before":before,"after":after,"comparison":compare_profiles(before,after,max_regression_pct=max_regression_pct,absolute_slack_ms=absolute_slack_ms)}
+    if max_peak_rss_regression_pct is not None:
+        before=_isolated_profile(root,base);after=_isolated_profile(root,ref)
+    else:
+        before=profile(root,5,ref=base);after=profile(root,5,ref=ref)
+    return {"before":before,"after":after,"comparison":compare_profiles(before,after,max_regression_pct=max_regression_pct,absolute_slack_ms=absolute_slack_ms,max_cpu_regression_pct=max_cpu_regression_pct,max_peak_rss_regression_pct=max_peak_rss_regression_pct,max_cache_payload_bytes=max_cache_payload_bytes)}
 
 def main():
     import argparse,json
@@ -124,10 +170,13 @@ def main():
     parser.add_argument("--head",required=True)
     parser.add_argument("--max-regression-pct",type=float,default=20.0)
     parser.add_argument("--absolute-slack-ms",type=float,default=25.0)
+    parser.add_argument("--max-cpu-regression-pct",type=float)
+    parser.add_argument("--max-peak-rss-regression-pct",type=float)
+    parser.add_argument("--max-cache-payload-bytes",type=int)
     args=parser.parse_args()
     try:
-        result=compare_revisions(args.root,args.base,args.head,max_regression_pct=args.max_regression_pct,absolute_slack_ms=args.absolute_slack_ms)
-    except (ValueError,OSError,RuntimeError):
+        result=compare_revisions(args.root,args.base,args.head,max_regression_pct=args.max_regression_pct,absolute_slack_ms=args.absolute_slack_ms,max_cpu_regression_pct=args.max_cpu_regression_pct,max_peak_rss_regression_pct=args.max_peak_rss_regression_pct,max_cache_payload_bytes=args.max_cache_payload_bytes)
+    except (ValueError,OSError,RuntimeError,subprocess.SubprocessError):
         print(json.dumps({"status":"INCOMPLETE_EVIDENCE","production_approved":False}));return 3
     print(json.dumps(result,sort_keys=True,indent=2))
     return 0 if result["comparison"]["status"]=="WITHIN_OBSERVED_BUDGET" else 1
