@@ -166,3 +166,5 @@ Administrator enforcement, protected fixture-release environment, trusted regist
 ### Frontend dependency freeze
 
 The actual artifact-derived frontend lock is now committed byte-for-byte (SHA-256 9645b3c8cb6f65cd4e4eb6d9f6323d84759fdaf93e77f6d88b9f849b8f8efb82). Its manifest matches package.json and all package entries use public npm registry HTTPS URLs and SHA-512 integrity. CI and Docker require npm ci; the advisory workflow requires the committed lock and no longer resolves a floating graph. This does not establish vulnerability clearance or Python wheel hashes.
+
+The offline dependency gate validates npm lock metadata and direct manifest consistency before frontend installation; the Linux backend matrix checks the entire observed pip freeze inventory against the committed constraints, with drift failing the existing backend job. It does not cover enterprise runtime extras, Python distribution hashes, system packages or vulnerability clearance.
