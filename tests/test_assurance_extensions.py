@@ -293,3 +293,26 @@ def test_http_header_evidence_safe_control_and_ambiguous_response():
     assert rules >= {"HSTS_SHORT_MAX_AGE","HSTS_SUBDOMAINS_MISSING","CSP_UNSAFE_DIRECTIVE","NOSNIFF_MISSING_OR_INVALID","FRAME_POLICY_NOT_OBSERVED","CORS_WILDCARD_CREDENTIALS","COOKIE_SECURE_NOT_OBSERVED","COOKIE_HTTPONLY_NOT_OBSERVED","COOKIE_SAMESITE_REVIEW"}
     for invalid in (b"HTTP/1.1 200 OK\r\n",b"HTTP/1.1 100 Continue\r\n\r\n",safe[:-2]+b"X-Content-Type-Options: invalid\r\n\r\n",b"x"*(MAX_HEADER_BYTES+1)):
         with pytest.raises(ValueError):review_http_headers(invalid)
+
+
+def test_optional_resource_budgets_fail_closed():
+    from veriops.performance_profile import compare_profiles
+    from veriops.assurance_models import digest
+    def sample(rev,cpu,rss,cache):
+        return {"revision":rev,"platform":"Linux-x86_64","isolated_profile_process":True,"process_lifetime_peak_rss_bytes":rss,"cache_payload_bytes":cache,"samples":[{"files":10,"skipped":0,"wall_ms":100,"process_cpu_ms":cpu} for _ in range(5)]}
+    before=sample("a"*40,80,1000000,100)
+    head=sample("b"*40,90,1100000,150)
+    kwargs={"max_cpu_regression_pct":20,"max_peak_rss_regression_pct":20,"max_cache_payload_bytes":200,"absolute_slack_ms":0}
+    good=compare_profiles(before,head,**kwargs)
+    assert good["status"]=="WITHIN_OBSERVED_BUDGET"
+    assert all(v["passed"] for v in good["resource_checks"].values())
+    assert good["artifact_sha256"]==digest({k:v for k,v in good.items() if k!="artifact_sha256"})
+    bad=compare_profiles(before,sample("b"*40,120,1400000,201),**kwargs)
+    assert bad["status"]=="OBSERVED_BUDGET_EXCEEDED"
+    assert not any(v["passed"] for v in bad["resource_checks"].values())
+    with pytest.raises(ValueError,match="Separate process"):
+        compare_profiles(before,{**head,"isolated_profile_process":False},**kwargs)
+    with pytest.raises(ValueError,match="Incomplete CPU"):
+        compare_profiles(before,{**head,"samples":[{"files":10,"skipped":0,"wall_ms":100} for _ in range(5)]},**kwargs)
+    with pytest.raises(ValueError,match="Incomplete cache"):
+        compare_profiles(before,{**head,"cache_payload_bytes":None},**kwargs)
