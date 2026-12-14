@@ -14,6 +14,18 @@ async function request(token,path,options={}){
 const SSO_KEY='veriops-pkce-request';
 const base64url=bytes=>btoa(String.fromCharCode(...bytes)).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
 const random=()=>base64url(crypto.getRandomValues(new Uint8Array(32)));
+// randomUUID is secure-context-only; getRandomValues is also available on
+// ordinary HTTP origins. Never use Math.random for submission identities.
+function submissionUuid(){
+  const source=globalThis.crypto;
+  if(typeof source?.randomUUID==='function')return source.randomUUID();
+  if(typeof source?.getRandomValues!=='function')throw Error('Secure random generation is unavailable. Use a supported browser.');
+  const bytes=source.getRandomValues(new Uint8Array(16));
+  bytes[6]=(bytes[6]&0x0f)|0x40;
+  bytes[8]=(bytes[8]&0x3f)|0x80;
+  const hex=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
+  return [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-');
+}
 async function ssoConfig(){
   const r=await fetch('/v1/sso/config',{cache:'no-store',signal:AbortSignal.timeout(10000)});
   if(!r.ok)throw Error('SSO unavailable');
@@ -122,7 +134,7 @@ function Workspace({session,signOut}){
     const fingerprint=path+JSON.stringify(payload);
     // Preserve the identity across a lost response; do not retry an unknown operation with a new key.
     let key=submissions.current.get(fingerprint);
-    if(!key){if(submissions.current.size>=32)throw Error('Too many unresolved submissions. Reconnect and inspect run history.');key=crypto.randomUUID();submissions.current.set(fingerprint,key)}
+    if(!key){if(submissions.current.size>=32)throw Error('Too many unresolved submissions. Reconnect and inspect run history.');key=submissionUuid();submissions.current.set(fingerprint,key)}
     try{const value=await post(path,payload,{'Idempotency-Key':key});submissions.current.delete(fingerprint);return value}
     catch(e){if(e.status>=400&&e.status<500&&![408,429].includes(e.status))submissions.current.delete(fingerprint);throw e}
   }
