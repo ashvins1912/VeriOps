@@ -1,0 +1,43 @@
+name: Synthetic runtime boundary benchmark
+on:
+  push:
+    branches: [hardening/runtime-boundary-benchmark, hardening/runtime-boundary-latest-main, hardening/runtime-approval-digest-benchmark]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+permissions:
+  contents: read
+jobs:
+  runtime-boundary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.13'
+      - name: Install hash-locked dependencies
+        run: |
+          set -euo pipefail
+          python -m pip --isolated install --require-hashes --only-binary=:all: --index-url https://pypi.org/simple -r constraints/ci-linux-py3.13-hashed.txt
+          python -m pip --isolated install --require-hashes --only-binary=:all: --no-deps --index-url https://pypi.org/simple -r constraints/runtime-pip-hashed.txt
+          python -m pip --isolated install --no-index --no-deps --no-build-isolation -e '.[test]'
+          python -m pip check
+      - name: Execute actual synthetic HTTP request measurements
+        run: |
+          set -euo pipefail
+          mkdir -p runtime-boundary-evidence
+          python scripts/runtime_boundary_benchmark.py > runtime-boundary-evidence/measurements.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          r=json.loads(Path("runtime-boundary-evidence/measurements.json").read_bytes())
+          print(json.dumps({"stats":r["stats"],"synthetic_p99_under_5ms":r["synthetic_p99_under_5ms"],"production_approved":False},indent=2))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: runtime-boundary-evidence
+          path: runtime-boundary-evidence/
+          if-no-files-found: error
