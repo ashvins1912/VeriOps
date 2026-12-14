@@ -9,6 +9,17 @@ RUN node /tmp/npm-refresh/fetch_npm_distribution.mjs /tmp/npm-refresh/npm-cli.js
  && test "$(node /opt/reviewed-npm/lib/node_modules/npm/bin/npm-cli.js --version)" = "11.21.3" \
  && rm -rf /tmp/npm-refresh
 ENV PATH="/opt/reviewed-npm/bin:${PATH}"
+# Partial security remediation only: 7.5.24 does not meet the remaining 8.x advisory floors.
+RUN mkdir -p /tmp/veriops-tar-eval \
+ && node -e "(async()=>{const fs=require('node:fs');const crypto=require('node:crypto');const base='https://registry.npmjs.org/tar';const version='7.5.24';const url=base+'/-/tar-'+version+'.tgz';const integrity='sha512-to/OxuCk5DeVONcjjODT7aeoRq5NIPPlfPc0tNML+wLlnf6u5BcJz97Uukv3pT3jzorkFhUevylkAiBr+ZmV2w==';async function read(u,limit){const r=await fetch(u,{redirect:'error',signal:AbortSignal.timeout(60000)});if(!r.ok||!r.body)throw Error('registry response');let size=0;const chunks=[];for await(const p of r.body){size+=p.byteLength;if(size>limit)throw Error('download budget');chunks.push(p)}return Buffer.concat(chunks)}const m=JSON.parse(await read(base+'/'+version,2097152));if(m.name!=='tar'||m.version!==version||m.dist.tarball!==url||m.dist.integrity!==integrity)throw Error('registry metadata mismatch');const b=await read(url,16777216);if('sha512-'+crypto.createHash('sha512').update(b).digest('base64')!==integrity)throw Error('integrity mismatch');fs.writeFileSync('/tmp/veriops-tar-eval/tar.tgz',b,{flag:'wx'});fs.writeFileSync('/tmp/veriops-tar-eval/registry-lock.json',JSON.stringify({name:m.name,version,tarball:url,integrity,dependencies:m.dependencies},null,2))})().catch(e=>{console.error(e);process.exit(1)})" \
+ && mkdir /tmp/veriops-tar-eval/candidate \
+ && tar -xzf /tmp/veriops-tar-eval/tar.tgz --strip-components=1 -C /tmp/veriops-tar-eval/candidate \
+ && node -e "const fs=require('node:fs');const path=require('node:path');const root='/opt/reviewed-npm/lib/node_modules/npm/node_modules';const old=require(root+'/tar/package.json');const next=require('/tmp/veriops-tar-eval/candidate/package.json');const semver=require(root+'/semver');if(old.version!=='7.5.22'||next.name!=='tar'||next.version!=='7.5.24')throw Error('wrong archive');for(const [name,range] of Object.entries(next.dependencies||{})){if(!/^[a-z0-9@/_-]+$/.test(name)||name.includes('..'))throw Error('dependency name');const f=path.join(root,name,'package.json');if(!fs.existsSync(f)||!semver.satisfies(require(f).version,range))throw Error('bundled dependency incompatible: '+name)}" \
+ && rm -rf /opt/reviewed-npm/lib/node_modules/npm/node_modules/tar \
+ && mv /tmp/veriops-tar-eval/candidate /opt/reviewed-npm/lib/node_modules/npm/node_modules/tar \
+ && node -e "const p=require('/opt/reviewed-npm/lib/node_modules/npm/node_modules/tar/package.json');if(p.version!=='7.5.24')throw Error('wrong tar');require('/opt/reviewed-npm/lib/node_modules/npm/node_modules/tar')" \
+ && test "$(npm --version)" = "11.21.3" \
+ && rm -rf /tmp/veriops-tar-eval
 WORKDIR /build
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
