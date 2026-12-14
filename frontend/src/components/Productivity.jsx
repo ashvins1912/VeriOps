@@ -16,10 +16,10 @@ function Dialog({title,onClose,children,drawer=false}){
 }
 export function CommandPalette({actions,onClose}){
   const [query,setQuery]=useState('');
-  const items=actions.filter(x=>x.label.toLowerCase().includes(query.toLowerCase()));
+  const items=actions.filter(x=>x.label.toLowerCase().includes(query.trim().toLowerCase()));
   return <Dialog title="Command palette" onClose={onClose}>
     <label>Search commands<input data-autofocus value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&items.find(x=>!x.disabled)){onClose();items.find(x=>!x.disabled).run()}}}/></label>
-    <div className="command-results">{items.map(x=><button key={x.label} disabled={x.disabled} onClick={()=>{onClose();x.run()}}>{x.label}</button>)}</div>
+    <p className="muted" role="status">{items.length} matching commands · Enter to run · Esc to close</p><div className="command-results">{items.map(x=><button key={x.label} disabled={x.disabled} onClick={()=>{onClose();x.run()}}>{x.label}</button>)}</div>
     {!items.length&&<p>No matching commands.</p>}
   </Dialog>
 }
@@ -41,9 +41,9 @@ export function Triage({finding,onClose,onPlan,canPlan,revision,onPreview,onExpo
   </Dialog>
 }
 export function Onboarding({project,scanned,canRun,running,onConnect,onScan,onPlan}){
-  return <section className="panel"><h2>Get started with VeriOps</h2><ol className="onboarding">
-    <li><strong>{project?'Connected':'Connect a repository'}</strong><p>Use an approved Git URL or a local checkout. No preloaded demo data.</p><button disabled={!canRun||running} onClick={onConnect}>Connect a repository</button></li>
-    <li><strong>{scanned?'Audit recorded':'Run compliance and security scan'}</strong><p>Discover actual committed source without executing code.</p><button disabled={!project||!canRun||running} onClick={onScan}>Start compliance scan</button></li>
+  return <section className="panel"><h2>Get started with VeriOps</h2><ol className="onboarding ux-onboarding">
+    <li data-complete={!!project}><strong>{project?'Connected':'Connect a repository'}</strong><p>Use an approved Git URL or a local checkout. No preloaded demo data.</p><button disabled={!canRun||running} onClick={onConnect}>Connect a repository</button></li>
+    <li data-complete={!!scanned}><strong>{scanned?'Audit recorded':'Run compliance and security scan'}</strong><p>Discover actual committed source without executing code.</p><button disabled={!project||!canRun||running} onClick={onScan}>Start compliance scan</button></li>
     <li><strong>Generate and verify a fix</strong><p>Prepare RED reproduction and explicitly approve trusted execution.</p><button disabled={!project} onClick={onPlan}>Review findings and plan</button></li>
   </ol></section>
 }

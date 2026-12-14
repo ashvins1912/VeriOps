@@ -1,4 +1,4 @@
-import React from 'react';
+import React,{useState} from 'react';
 
 const labels={scan:'Read-only scan',heal:'Remediation verification',propose_test:'Test proposal',propose_patch:'Candidate proposal', 'propose_qa-plan':'Verified QA plan'};
 const readiness={read_only:'Read-only scan',recipe_required:'Reviewed recipe required',verification_ready:'Verification ready'};
@@ -36,10 +36,12 @@ export function RepositorySummary({item,stale,onOpen}){
   </section>
 }
 export function RepositoryProgress({items,stale,onInspect}){
+  const [query,setQuery]=useState('');
+  const filtered=items.filter(p=>p.id.toLowerCase().includes(query.trim().toLowerCase()));
   return <section className="panel"><div className="section-head"><h2>All repositories</h2><span className="muted">{items.length} connected · {items.filter(p=>p.latest_run?.status==='running').length} running</span></div>
     {stale&&<p role="status">Live status unavailable; last recorded state shown.</p>}
-    {!items.length&&<p>No connected repositories yet.</p>}
-    {items.map(p=><article className="repo-progress-card" key={p.id}>
+    <label className="ux-search">Find repository<input type="search" aria-label="Find repository" value={query} onChange={e=>setQuery(e.target.value)} placeholder="Repository ID"/></label>{!filtered.length&&<div className="empty">{items.length?'No repositories match your search.':'No connected repositories yet.'}</div>}
+    {filtered.map(p=><article className="repo-progress-card" key={p.id}>
       <div className="section-head"><h3>{p.id}</h3><span className="milestone">{readiness[p.readiness]}</span></div>
       <p>Latest audit: <strong>{p.latest_run?.status||'Not started'}</strong> · {p.run_count} recorded runs</p>
       <p className="muted">Last completed scan: {date(p.last_scan_at)} {p.last_scan_revision&&<code>{p.last_scan_revision.slice(0,12)}</code>}</p>

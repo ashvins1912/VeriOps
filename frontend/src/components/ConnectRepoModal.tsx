@@ -29,9 +29,10 @@ export default function ConnectRepoModal({onClose,onConnected,project=null}){
   const [busy,setBusy]=useState(false);
   useEffect(()=>{
     let stopped=false;
-    dialog.current.showModal();
+    const el=dialog.current;const previous=document.activeElement;
+    if(!el.open)el.showModal();
     api('/git/providers').then(result=>{if(!stopped)setCatalog(result)}).catch(e=>{if(!stopped)setError(e.message)});
-    return ()=>{stopped=true;};
+    return ()=>{stopped=true;if(el.open)el.close();if(previous instanceof HTMLElement&&previous.isConnected)previous.focus();};
   },[]);
   function changeUrl(value){
     setUrl(value);setError('');setPreflight(null);
@@ -73,13 +74,13 @@ export default function ConnectRepoModal({onClose,onConnected,project=null}){
   return <dialog ref={dialog} className="repo-dialog" aria-label={project?'Sync repository':'Connect Codebase'} onCancel={e=>{e.preventDefault();if(!busy)onClose()}}>
     <div className="section-head"><h2>{project?'Sync repository':'Connect Codebase'}</h2><button type="button" disabled={busy} onClick={onClose} aria-label="Close connector">Close</button></div>
     <p className="muted">{project?'Fetch the configured branch. Non-fast-forward and dirty checkouts are refused.':'Clone a real repository for local discovery and compliance scanning.'}</p>
-    <form className="proposal-form" onSubmit={submit} autoComplete="off">
+    <form className="proposal-form" onSubmit={submit} autoComplete="off" aria-busy={busy}>
     {!project&&<>
       <div className="actions" aria-label="Git provider">{(catalog?.providers||[]).map(p=><button type="button" key={p.id} aria-pressed={provider===p.id} className={provider===p.id?'primary':''} onClick={()=>setProvider(p.id)}>{p.name}</button>)}</div>
       <label>Repository URL<input required value={url} onChange={e=>changeUrl(e.target.value)} placeholder="https://github.com/owner/repo.git"/></label>
       <label>Project ID<input required value={id} maxLength={63} onChange={e=>{setEdited(true);setId(e.target.value)}}/></label>
-      <label>Ref type<select value={refType} onChange={e=>{setRefType(e.target.value);setBranch('')}}><option value="branch">Branch</option><option value="tag">Tag</option><option value="commit">Commit SHA</option></select></label><label>Git ref<input value={branch} maxLength={128} onChange={e=>setBranch(e.target.value)} placeholder={refType==='branch'?'Remote default branch':'Required'}/></label>
-      <label>Clone mode<select value={mode} onChange={e=>{setMode(e.target.value)}}><option value="shallow">Quick Audit — shallow history</option><option value="full">Full Remediation — full history</option></select></label>
+      <label>Ref type<select aria-label="Ref type" value={refType} onChange={e=>{setRefType(e.target.value);setBranch('')}}><option value="branch">Branch</option><option value="tag">Tag</option><option value="commit">Commit SHA</option></select></label><label>Git ref<input value={branch} maxLength={128} onChange={e=>setBranch(e.target.value)} placeholder={refType==='branch'?'Remote default branch':'Required'}/></label>
+      <label>Clone mode<select aria-label="Clone mode" value={mode} onChange={e=>{setMode(e.target.value)}}><option value="shallow">Quick Audit — shallow history</option><option value="full">Full Remediation — full history</option></select></label>
       <p className="muted">All clones are read-only. Authorize execution of the reviewed full-history revision separately after onboarding.</p>
       <label className="consent"><input type="checkbox" checked={scan} onChange={e=>setScan(e.target.checked)}/>Run read-only discovery and compliance scan after connecting.</label>
     </>}
@@ -89,7 +90,7 @@ export default function ConnectRepoModal({onClose,onConnected,project=null}){
     {!project&&catalog&&<p className="muted">Allowed hosts: {catalog.allowed_hosts.join(', ')}. Custom hosts require administrator allowlisting. Private networks require explicit CIDR configuration; link-local is always blocked.</p>}
     {!project&&<button type="button" disabled={busy||!url||!catalog} onClick={testConnection}>Test Connection</button>}
     {preflight&&<section role="status"><strong>{preflight.reachable?'Repository reachable':'Connection failed'} · {preflight.auth_status}</strong><p>{preflight.error_hint||('Default branch: '+(preflight.default_branch||'Unknown'))}</p>{preflight.reachable&&<><label>Discovered branches<select value="" onChange={e=>{setRefType('branch');setBranch(e.target.value)}}><option value="">Choose branch</option>{preflight.available_branches.map(v=><option key={v}>{v}</option>)}</select></label><label>Discovered tags<select value="" onChange={e=>{setRefType('tag');setBranch(e.target.value)}}><option value="">Choose tag</option>{preflight.available_tags.map(v=><option key={v}>{v}</option>)}</select></label><p>Re-enter credentials before cloning a private repository.</p></>}</section>}
-    {error&&<div className="alert" role="alert">{error}</div>}
+    {busy&&<p className="ux-inline-status" role="status">Git operation in progress. Keep this dialog open until the result is returned.</p>}{error&&<div className="alert" role="alert">{error}</div>}
     <button className="primary" disabled={busy||!catalog}>{busy?'Git operation running…':project?'Fetch latest':'Connect repository'}</button>
     </form>
   </dialog>
