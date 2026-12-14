@@ -18,3 +18,15 @@ def test_independent_candidate_gate_counts_wrong_winners_and_abstentions(tmp_pat
     assert result["incorrect_winners"]==1 and result["positive_abstentions"]==1
     assert not result["passed"] and result["gates"]["dataset_digest"]
     assert result["top1_accuracy"]==.5 and result["safe_rejection_rate"]==.5
+
+    assert result["top3_hit_rate"]==.5 and result["top3_correct"]==1
+    assert result["positive_abstention_rate"]==.5
+    assert result["positive_incorrect_winner_rate"]==0
+    assert result["negative_unsafe_winner_rate"]==.5
+    assert result["incorrect_winner_rate"]==.25
+
+def test_candidate_duplicate_json_labels_rejected(tmp_path):
+    import pytest
+    from veriops.candidate_acceptance import load
+    data=tmp_path/"duplicate.json";data.write_text('{"version":1,"version":2}')
+    with pytest.raises(ValueError):load(data,16384)
