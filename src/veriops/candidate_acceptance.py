@@ -11,7 +11,8 @@ HEX=re.compile(r"[a-f0-9]{64}")
 def load(path,max_bytes):
     with Path(path).open("rb") as stream:raw=stream.read(max_bytes+1)
     if len(raw)>max_bytes:raise ValueError("Candidate benchmark input exceeds budget.")
-    return json.loads(raw),hashlib.sha256(raw).hexdigest()
+    from .production_acceptance import _decode
+    return _decode(raw),hashlib.sha256(raw).hexdigest()
 
 def evaluate_candidates(dataset,policy_path):
     cases,digest=load(dataset,4*1024*1024)
@@ -36,7 +37,7 @@ def evaluate_candidates(dataset,policy_path):
     if not isinstance(cases,list) or not 1<=len(cases)<=500:raise ValueError("Bounded tournament list required.")
     positives=negatives=correct=safe=incorrect=abstained=0
     scopes=set()
-    top5=0; reciprocal=0.; ndcg=0.
+    top3=top5=0; positive_wrong=negative_wrong=0; reciprocal=0.; ndcg=0.
     for case in cases:
         if not isinstance(case,dict) or set(case)!={"candidates","acceptable_patch_sha256"}:raise ValueError("Invalid tournament schema.")
         rows,labels=case["candidates"],case["acceptable_patch_sha256"]
@@ -53,16 +54,17 @@ def evaluate_candidates(dataset,policy_path):
             positives+=1
             ordered=[row["patch_sha256"] for row in ranking["ranked"]]
             positions=[i+1 for i,digest in enumerate(ordered) if digest in labels]
+            top3+=int(any(i<=3 for i in positions))
             top5+=int(any(i<=5 for i in positions))
             reciprocal+=1/min(positions) if positions else 0.
             ideal=sum(1/math.log2(i+2) for i in range(min(5,len(labels))))
             ndcg+=sum(1/math.log2(i+1) for i in positions if i<=5)/ideal
             if winner and winner["patch_sha256"] in labels:correct+=1
-            elif winner:incorrect+=1
+            elif winner:incorrect+=1;positive_wrong+=1
             else:abstained+=1
         else:
             negatives+=1
-            if winner:incorrect+=1
+            if winner:incorrect+=1;negative_wrong+=1
             else:safe+=1
     top1=lower_bound(correct,positives)
     safe_rejection=lower_bound(safe,negatives)
@@ -73,4 +75,4 @@ def evaluate_candidates(dataset,policy_path):
                      ndcg_at_5=positives>0 and ndcg/positives>=policy["min_ndcg_at_5"],
                      positive_abstention=positives>0 and abstained/positives<=policy["max_positive_abstention_rate"],
                      incorrect_winner=incorrect/len(cases)<=policy["max_incorrect_winner_rate"])
-    return {"policy_version":2 if v2 else 1,"policy_sha256":policy_digest,"top5_wilson_lower":lower_bound(top5,positives),"top5_correct":top5,"passed":all(gates.values()),"gates":gates,"dataset_sha256":digest,"tournaments":len(cases),"positive_tournaments":positives,"negative_tournaments":negatives,"top1_correct":correct,"safe_rejections":safe,"incorrect_winners":incorrect,"positive_abstentions":abstained,"top1_accuracy":correct/positives if positives else None,"top5_hit_rate":top5/positives if positives else None,"mrr":reciprocal/positives if positives else None,"ndcg_at_5":ndcg/positives if positives else None,"safe_rejection_rate":safe/negatives if negatives else None,"top1_wilson_lower":top1,"safe_rejection_wilson_lower":safe_rejection,"scope":"Ranking over operator-provided evidence and labels only; does not establish independent test quality, correctness probabilities, or general repair validity."}
+    return {"policy_version":2 if v2 else 1,"policy_sha256":policy_digest,"top5_wilson_lower":lower_bound(top5,positives),"top5_correct":top5,"top3_correct":top3,"top3_hit_rate":top3/positives if positives else None,"top3_wilson_lower":lower_bound(top3,positives),"passed":all(gates.values()),"gates":gates,"dataset_sha256":digest,"tournaments":len(cases),"positive_tournaments":positives,"negative_tournaments":negatives,"top1_correct":correct,"safe_rejections":safe,"incorrect_winners":incorrect,"incorrect_winner_rate":incorrect/len(cases),"positive_incorrect_winners":positive_wrong,"negative_unsafe_winners":negative_wrong,"positive_incorrect_winner_rate":positive_wrong/positives if positives else None,"negative_unsafe_winner_rate":negative_wrong/negatives if negatives else None,"positive_abstention_rate":abstained/positives if positives else None,"positive_abstentions":abstained,"top1_accuracy":correct/positives if positives else None,"top5_hit_rate":top5/positives if positives else None,"mrr":reciprocal/positives if positives else None,"ndcg_at_5":ndcg/positives if positives else None,"safe_rejection_rate":safe/negatives if negatives else None,"top1_wilson_lower":top1,"safe_rejection_wilson_lower":safe_rejection,"scope":"Ranking over operator-provided evidence and labels only; does not establish independent test quality, correctness probabilities, or general repair validity."}
