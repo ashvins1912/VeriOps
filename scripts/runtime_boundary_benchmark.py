@@ -40,7 +40,7 @@ def _git(*args):
                                    text=True, timeout=10).strip()
 
 
-def fixture(revision, executor=None):
+def fixture(revision, executor=None, *, split_fast_path=False):
     # Ephemeral keys are intentionally synthetic and never persisted.
     policy_key, approval_key, patch_key = (Ed25519PrivateKey.generate() for _ in range(3))
     pub = lambda key: key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
@@ -103,7 +103,12 @@ def fixture(revision, executor=None):
                 return JSONResponse({"reason":"PATCH_DENIED"},status_code=403)
             kwargs = {"approval":body["approval"],"signature":bytes.fromhex(body["signature"])} if "approval" in body else {}
             decision_call = partial(firewall.decide, principal, req, now=NOW, **kwargs)
-            if executor is None:
+            if split_fast_path and not kwargs:
+                # Only the bounded local decision, never external tool calls.
+                # AgentFirewall still verifies scope, limits, expiry and replay.
+                # Requests carrying approvals use the dedicated crypto executor.
+                result = decision_call()
+            elif executor is None:
                 result = await run_in_threadpool(decision_call)
             else:
                 result = await asyncio.get_running_loop().run_in_executor(executor, decision_call)
@@ -113,12 +118,12 @@ def fixture(revision, executor=None):
     return Starlette(routes=[Route("/fixture",handle,methods=["POST"]),Route("/blocked",handle,methods=["POST"])]),wire
 
 
-async def benchmark(revision, *, samples_per_path=1000, concurrency=8, executor=None):
+async def benchmark(revision, *, samples_per_path=1000, concurrency=8, executor=None, split_fast_path=False):
     if type(samples_per_path) is not int or not 1<=samples_per_path<=2000:
         raise ValueError("Sample budget")
     if type(concurrency) is not int or not 1<=concurrency<=32:
         raise ValueError("Concurrency budget")
-    app,wire=fixture(revision,executor)
+    app,wire=fixture(revision,executor,split_fast_path=split_fast_path)
     cases=[(path,*wire(i*len(PATHS)+j,path)) for i in range(samples_per_path) for j,path in enumerate(PATHS)]
     sem=asyncio.Semaphore(concurrency)
     rows={p:[] for p in PATHS}
@@ -162,7 +167,7 @@ async def benchmark(revision, *, samples_per_path=1000, concurrency=8, executor=
             "concurrency_limit":concurrency,"peak_in_flight":peak_in_flight,
             "load_model":"closed_loop_fixed_workers","wall_ns":wall_ns,
             "requests_per_second":len(cases)*1e9/wall_ns,
-            "executor":"dedicated_thread_pool" if executor is not None else "starlette_thread_pool",
+            "executor":"split_fast_path" if split_fast_path else "dedicated_thread_pool" if executor is not None else "starlette_thread_pool",
             "samples":rows,"stats":stats,
             "functional_gate":all(v["unexpected_outcomes"]==0 for v in stats.values()),
             "synthetic_p99_under_5ms":peak_in_flight==concurrency and all(v["p99_ns"]<5_000_000 for v in stats.values()),
@@ -180,8 +185,10 @@ def main():
     baseline=asyncio.run(benchmark(revision))
     with ThreadPoolExecutor(max_workers=8,thread_name_prefix="veriops-fixture") as pool:
         candidate=asyncio.run(benchmark(revision,executor=pool))
-    result={**candidate,"baseline":baseline,"comparison_scope":"Same closed-loop workload and concurrency limit; separate synthetic runs, not comparable to the prior queued-task load generator or statistical production proof.",
-            "functional_gate":baseline["functional_gate"] and candidate["functional_gate"]}
+    with ThreadPoolExecutor(max_workers=8,thread_name_prefix="veriops-approval") as pool:
+        split=asyncio.run(benchmark(revision,executor=pool,split_fast_path=True))
+    result={**split,"baseline":baseline,"dedicated_pool":candidate,"comparison_scope":"Same closed-loop workload and concurrency limit; separate synthetic runs, not comparable to the prior queued-task load generator or statistical production proof.",
+            "functional_gate":baseline["functional_gate"] and candidate["functional_gate"] and split["functional_gate"]}
     # Bind the exact source tree, not an invented image identity.
     result.pop("artifact_sha256")
     result["source_tree"]=_git("rev-parse","HEAD^{tree}")
