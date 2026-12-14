@@ -143,3 +143,22 @@ veriops performance-acceptance --report /private/profile.json --policy /private/
 The policy has revision, platform, min_files, min_warm_samples (2–4), max_cold_ms, max_warm_p95_ms, max_peak_rss_bytes and max_cache_bytes. Freeze the policy digest independently. The command recomputes warm p95 from observations, checks complete scan coverage, and refuses unknown RSS or insufficient samples. RSS is process-lifetime high-water, not per-scan memory; this is an observed local workload acceptance gate, not independently authenticated capacity evidence or a production SLO. A representative frozen workload and operator-reviewed thresholds are required.
 
 Retain all eleven engineering jobs per exact-SHA push, PR and merged main. Independent governance, security, identity, semantic and candidate accuracy, capacity, availability, disaster recovery and observability evidence is still mandatory for the signed twelve-gate verifier. Do not report a production maturity score above 9 solely from these source changes.
+
+## Evidence-backed roadmap continuation
+
+The exact candidate 7cf3d4cf3238150cc2a531c2b4966fe8fa1e3b9f passed all eleven jobs in both [push](https://github.com/ashvins1912/VeriOps/actions/runs/49227949845) and [PR](https://github.com/ashvins1912/VeriOps/actions/runs/49227955586) workflows. The downloaded artifact archives matched their GitHub-reported SHA-256 values. All three Python resolved-version inventories were identical; constraints/ci-linux-test.txt records those observed versions and is enforced for the Linux backend matrix. This is not a wheel-hash lock and does not constrain all runtime extras or other platforms.
+
+The actual frontend lock from artifact 16723377664 has SHA-256 9645b3c8cb6f65cd4e4eb6d9f6323d84759fdaf93e77f6d88b9f849b8f8efb82, with 118 dependency entries. Review that exact lock and commit it at frontend/package-lock.json; an uncommitted artifact is not a durable dependency lock.
+
+Observed Linux x86_64 repository profile on the accepted candidate, 180 files scanned, zero skipped:
+| Python | Cold ms | Warm p95 ms (2 samples) | Process peak RSS bytes |
+|---|---:|---:|---:|
+| 3.11 | 1645.266 | 757.115 | 55750656 |
+| 3.12 | 1882.853 | 749.543 | 57143296 |
+| 3.13 | 1879.278 | 753.327 | 56913920 |
+
+All three 1,000-file synthetic fixtures matched full scans, with 999 reused file-local policy results and one re-evaluated after a change. These are actual CI observations, not independent real workload or production capacity guarantees.
+
+The manual Dependency advisory QA workflow checks exact PyPI/npm versions against the fixed public OSV API, refuses unsupported registry origins and malformed or incomplete responses, and fails on any returned advisory. It sends only public dependency names and versions; no source or credentials. It is opt-in and does not increase the eleven engineering job count. Its actual result, image/JVM scans, SBOM/provenance, wheel hashes and independent security review remain required before production approval. The workflow has not been dispatched by this change.
+
+Administrator enforcement, protected fixture-release environment, trusted registry/proxy setup, independent detector and repair labels, representative load/failure/restore tests and twelve signed external reviews remain outside repository-only completion. Do not represent this checklist or a synthetic pass as independent certification.
