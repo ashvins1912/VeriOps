@@ -45,7 +45,8 @@ def unpack(archive, destination):
 
 def run_step(cli, cwd, env, args, *, bridge=False):
     # A reviewed synthetic fixture only; suppress raw command output and paths.
-    preload = ["--require", str(ROOT / "scripts/npm_tar8_fixture_bridge.cjs")] if bridge else []
+    bridge_script = "npm_tar8_minipass_fixture.cjs" if bridge == "minipass" else "npm_tar8_fixture_bridge.cjs"
+    preload = ["--require", str(ROOT / "scripts" / bridge_script)] if bridge else []
     completed = subprocess.run(["node", *preload, str(cli), *args], cwd=cwd, env=env,
                                capture_output=True, timeout=60)
     log = Path(env["npm_config_cache"]) / "_logs"
@@ -181,7 +182,7 @@ def main():
         n11, n12, t8 = (unpack(a, root/n) for a,n in ((npm11,"v11"),(npm12,"v12"),(tar,"tar8")))
         result = {"revision":os.environ.get("GITHUB_SHA"),"scope":"Synthetic offline package fixture only; no full frontend compatibility, scan clearance or production approval.",
                   "cases":{},"production_approved":False}
-        for name, npm, patched, bridge in (("npm11_control",n11,False,False),("npm11_tar8",n11,True,False),("npm12_tar8",n12,True,False),("npm11_tar8_bridge",n11,True,True),("npm12_tar8_bridge",n12,True,True)):
+        for name, npm, patched, bridge in (("npm11_control",n11,False,False),("npm11_tar8",n11,True,False),("npm12_tar8",n12,True,False),("npm11_tar8_bridge",n11,True,True),("npm12_tar8_bridge",n12,True,True),("npm11_tar8_minipass",n11,True,"minipass"),("npm12_tar8_minipass",n12,True,"minipass")):
             try:
                 result["cases"][name] = compare(root,npm,t8,name,patched,bridge=bridge)
             except (ValueError,OSError,subprocess.SubprocessError) as exc:
