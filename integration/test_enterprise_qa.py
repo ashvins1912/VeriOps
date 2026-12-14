@@ -542,15 +542,22 @@ def test_multi_tenant_queue_contention_evidence(tmp_path,monkeypatch):
         completed=set()
         max_running=0
         max_tenant=0
-        for batch in range(6):
+        batches=0
+        while len(completed)<len(initial):
+            batches+=1
+            assert batches<=len(initial)
+            # When remaining jobs are concentrated in a tenant, its cap may
+            # legitimately prevent filling all four cluster slots.
+            expected=min(4,sum(min(2,store.queue_metrics(t)["queued"]) for t in tenants))
+            assert expected>0
             claimed=[job for job in pool.map(lambda _:store.claim(),range(8)) if job]
-            assert len(claimed)==4
+            assert len(claimed)==expected
             ids={job["id"] for job in claimed}
-            assert len(ids)==4 and ids<=set(initial) and not ids&completed
+            assert len(ids)==expected and ids<=set(initial) and not ids&completed
             by_tenant=Counter(job["tenant_id"] for job in claimed)
             assert max(by_tenant.values())<=2
             max_running=max(max_running,len(claimed));max_tenant=max(max_tenant,max(by_tenant.values()))
-            assert sum(store.queue_metrics(t)["running"] for t in tenants)==4
+            assert sum(store.queue_metrics(t)["running"] for t in tenants)==expected
             assert store.claim() is None
             def finish(job):
                 return (job["id"],store.finish(job,result={"synthetic_queue_fixture":True}))
@@ -558,13 +565,13 @@ def test_multi_tenant_queue_contention_evidence(tmp_path,monkeypatch):
             successes=Counter(ident for ident,accepted in outcomes if accepted)
             assert successes==Counter(dict.fromkeys(ids,1))
             completed.update(ids)
-        assert completed==set(initial)
+        assert completed==set(initial) and max_running==4
         assert store.claim() is None
         assert all(all(store.queue_metrics(t)[k]==0 for k in ("queued","running","expired")) for t in tenants)
         for ident,item in zip(initial,inputs):
             result=store.run(item[0],ident)
             assert result["status"]=="scanned" and result["result"]=={"synthetic_queue_fixture":True}
-    report={"passed":True,"tenants":4,"enqueue_requests":48,"unique_jobs":24,"worker_threads":8,"completion_attempts":48,"accepted_completions":24,"duplicate_completions":0,"lost_jobs":0,"max_cluster_active":max_running,"max_tenant_active":max_tenant,"wall_seconds":round(perf_counter()-started,6),"scope":"Synthetic concurrent queue admission and fencing against dedicated QA PostgreSQL; no actual repository scan load, production latency SLO, HA or external assurance claim."}
+    report={"passed":True,"tenants":4,"enqueue_requests":48,"unique_jobs":24,"worker_threads":8,"claim_batches":batches,"completion_attempts":48,"accepted_completions":24,"duplicate_completions":0,"lost_jobs":0,"max_cluster_active":max_running,"max_tenant_active":max_tenant,"wall_seconds":round(perf_counter()-started,6),"scope":"Synthetic concurrent queue admission and fencing against dedicated QA PostgreSQL; no actual repository scan load, production latency SLO, HA or external assurance claim."}
     path=os.environ.get("VERIOPS_QA_QUEUE_REPORT")
     if path:
         output=Path(path);output.parent.mkdir(parents=True,exist_ok=True)
