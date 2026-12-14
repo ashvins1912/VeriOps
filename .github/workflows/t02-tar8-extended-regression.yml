@@ -1,0 +1,28 @@
+name: T-02 extended tar migration regression
+on:
+  push:
+    branches: [hardening/tar8-extended-regression]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build exact frontend toolchain
+        run: docker build --target frontend -t veriops:tar8-regression .
+      - name: Run isolated synthetic archive regressions
+        run: |
+          set -euo pipefail
+          mkdir -p tar-regression-evidence
+          docker run --rm --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 128 --memory 512m --tmpfs /tmp:rw,nosuid,nodev,size=128m --user 10001:10001 --mount "type=bind,src=$PWD/scripts/tar8_extended_regression.cjs,dst=/fixture.cjs,readonly" --entrypoint node veriops:tar8-regression /fixture.cjs > tar-regression-evidence/results.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: tar-regression-evidence
+          path: tar-regression-evidence/
+          if-no-files-found: error
