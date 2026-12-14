@@ -272,3 +272,5 @@ Candidate 806655676ffa4c2cf876c329bba213e1868018c6 produced checksum-verified pu
 ### Actual synthetic scan workload
 
 Enterprise QA now submits eight committed-source inventory requests through the authenticated FastAPI ASGI application, uses four real worker threads with PostgreSQL leases and two tenants, and retrieves every terminal result. Each scan must report 40 files and zero skips (320 file instances). Sixteen request samples are timed, with nearest-rank p95, scan wall time and exact completion counts exported to a required CI artifact. No arbitrary production SLO or large-repository accuracy claim is made from this small in-process workload. Real representative repository sizes, workload mix, network latencies and independent SLO limits must still be supplied. No production database or remote source repository is used.
+
+The original logical-restore timing is captured before the second interrupted-work scenario, so the two reported restore durations do not overlap. Both are synthetic drill timings only.
