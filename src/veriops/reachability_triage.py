@@ -132,6 +132,8 @@ def annotate_lineage(graph, findings, *, expected_revision):
         classification=f.get("classification","UNKNOWN")
         if classification not in sensitivity_weight:raise ValueError("Invalid classification.")
         matches=coordinates.get((f["file"],f["line"]),[])
+        if "source_text_sha256" in f:
+            matches=[nid for nid in matches if by_id[nid]["coordinate"]["source_text_sha256"]==f["source_text_sha256"]]
         candidates=[(nid,chain) for nid in matches for chain in paths[nid]]
         # Ambiguous anchors do not resolve a finding. Unknown is never dead code.
         resolved=len(matches)==1 and bool(candidates)
@@ -149,5 +151,6 @@ def annotate_lineage(graph, findings, *, expected_revision):
         rows.append({**body,"evidence_sha256":digest(body)})
     result={"revision":expected_revision,"graph_sha256":graph["artifact_sha256"],"rows":rows,
             "complete_for_supported_scope":graph.get("complete_for_supported_scope") is True,
+            "unknown_findings":sum(row["reachability"]=="UNKNOWN" for row in rows),
             "production_approved":False,"coverage":"Exact node coordinates and bounded direct static paths only; unknown exposure and authentication, no dead-code or exploitability proof."}
     return {**result,"artifact_sha256":digest(result)}
