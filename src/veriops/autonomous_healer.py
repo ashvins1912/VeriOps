@@ -23,6 +23,7 @@ from .security import redact_secrets
 from .candidate_ranker import rank_candidates
 from .verification_scheduler import run_candidates
 from .mutation_checks import check_mutations
+from .remediation_guard import verify_scoped
 
 def candidates(items):
     results=[]
@@ -134,6 +135,8 @@ def auto_heal(root,confirm_trusted_code=False,packs=None,ref=None):
                 record["duplicate_leads"]=len(static["new_duplicate_function_leads"])
                 changed=(checkout/option["file"]).read_bytes()
                 if hashlib.sha256(changed).hexdigest()!=option["after_sha"]:return rejected("candidate_mismatch")
+                guard=verify_scoped(source.decode("utf-8"),changed.decode("utf-8"))
+                if not guard["allowed"]:return rejected("structural_guard_blocked")
                 if sandbox_test(image,changed.decode("utf-8"),option)!=0:return rejected("green_failed")
                 record["gates"].update(green=True,characterization=True)
                 diff=option["diff"]
@@ -145,7 +148,7 @@ def auto_heal(root,confirm_trusted_code=False,packs=None,ref=None):
                 if not mutations["complete"] or mutations["score"]!=1:
                     record["gates"]["characterization"]=False
                     return rejected("negative_control_failed")
-                return {"record":record,"evidence":{"file":option["file"],"candidate_id":option["candidate_id"],"status":"verified_scoped","red_exit":17,"green_exit":0,"patch_sha256":digest,"mutation":mutations},"verified":(option["file"],diff,digest)}
+                return {"record":record,"evidence":{"file":option["file"],"candidate_id":option["candidate_id"],"status":"verified_scoped","red_exit":17,"green_exit":0,"patch_sha256":digest,"mutation":mutations,"structural_guard":guard},"verified":(option["file"],diff,digest)}
         except (OSError,ValueError,subprocess.SubprocessError):
             return rejected("sandbox_or_gate_unavailable")
     outcomes,execution=run_candidates(options,verify_option)
