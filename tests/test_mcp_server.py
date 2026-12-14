@@ -17,7 +17,7 @@ def payload(result):
         return result.structuredContent
     return json.loads(result.content[0].text)
 
-def test_real_stdio_protocol_and_five_tools(tmp_path):
+def test_real_stdio_protocol_and_seven_tools(tmp_path):
     root=tmp_path/"target"
     root.mkdir()
     git(root,"init","-q")
@@ -51,13 +51,22 @@ def test_real_stdio_protocol_and_five_tools(tmp_path):
                 await session.initialize()
                 tools=await session.list_tools()
                 names={t.name for t in tools.tools}
-                assert names=={"veriops_get_file_guardrails","veriops_plan_minimal_change","veriops_audit_diff","veriops_verify_diff_in_worktree","veriops_recommend_fix"}
+                assert names=={"veriops_get_file_guardrails","veriops_plan_minimal_change","veriops_audit_diff","veriops_verify_diff_in_worktree","veriops_recommend_fix","get_file_invariants","verify_proposed_diff"}
                 async def call(name,args):
                     return payload(await session.call_tool(name,args))
                 context=await call("veriops_get_file_guardrails",{"file_path":"src/service.py"})
                 assert context["revision"]==ref
                 assert "tests/test_service.py" in context["dependent_test_candidates"]
                 assert context["rules"]
+                invariants=await call("get_file_invariants",{"file_path":"src/service.py"})
+                assert invariants["kind"]=="FileInvariantSpec" and invariants["revision"]==ref
+                assert invariants["runtime_proven"] is False
+                for patch in (protected,phi):
+                    verdict=await call("verify_proposed_diff",{"diff_patch":patch})
+                    assert not verdict["allowed"] and verdict["production_approved"] is False
+                verdict=await call("verify_proposed_diff",{"diff_patch":safe})
+                assert verdict["allowed"] and verdict["kind"]=="ProposedDiffVerdict"
+                assert verdict["patch_sha256"]==__import__("hashlib").sha256(safe.encode()).hexdigest()
                 plan=await call("veriops_plan_minimal_change",{"goal":"Preserve status contract","target_files":["src/service.py"]})
                 assert plan["checklist"] and plan["revision"]==ref
                 for diff in (protected,phi):
