@@ -613,7 +613,21 @@ def test_actual_concurrent_scan_workload(tmp_path,monkeypatch):
         ref=subprocess.check_output(["git","-C",str(root),"rev-parse","HEAD"],text=True).strip()
         project=store.register(tenant,"Synthetic scan workload",root)
         inputs.extend((tenant,token,project,ref,"workload-"+uuid4().hex) for _ in range(4))
+    # Capture actual current-process RSS, not lifetime peak or child memory.
+    # Linux QA runs expose VmRSS. Other platforms must report missing evidence.
+    from veriops.assurance_models import digest
+    def current_rss():
+        try:
+            for line in Path("/proc/self/status").read_text().splitlines():
+                if line.startswith("VmRSS:"):
+                    parts=line.split()
+                    if len(parts)==3 and parts[2]=="kB":return int(parts[1])*1024
+        except (OSError,ValueError):pass
+        return None
+    workload={"version":1,"tenants":2,"scans_per_tenant":4,"files_per_scan":40,"workers":4,"request_types":["submit_scan","read_result"],"transport":"in_process_asgi","database":"dedicated_qa_postgresql"}
+    initial_rss=current_rss()
     started=perf_counter()
+    memory=[{"elapsed_seconds":0,"rss_bytes":initial_rss}]
     with TestClient(create_app(store)) as client, ThreadPoolExecutor(max_workers=4) as pool:
         def submit(item):
             tenant,token,project,ref,key=item
@@ -635,6 +649,7 @@ def test_actual_concurrent_scan_workload(tmp_path,monkeypatch):
             assert any(progressed)
         else:raise AssertionError("Synthetic scans did not drain within the bounded workload.")
         scan_seconds=perf_counter()-scan_start
+        memory.append({"elapsed_seconds":perf_counter()-started,"rss_bytes":current_rss()})
         def read(item):
             record,ident=item
             tenant,token,project,ref,key=record
@@ -650,6 +665,27 @@ def test_actual_concurrent_scan_workload(tmp_path,monkeypatch):
         assert store.claim() is None
     samples=sorted([ms for _,ms in submissions]+reads)
     report={"passed":True,"requests":len(samples),"errors":0,"p95_ms":round(samples[math.ceil(.95*len(samples))-1],3),"issuance_complete":True,"scans_completed":len(ids),"files_per_scan":40,"total_scanned_file_instances":40*len(ids),"workers":4,"scan_wall_seconds":round(scan_seconds,6),"wall_seconds":round(perf_counter()-started,6),"scope":"In-process ASGI HTTP requests and real committed-source inventory on dedicated QA PostgreSQL; no network latency, production traffic or SLO claim."}
+    final_rss=current_rss()
+    duration=perf_counter()-started
+    memory.append({"elapsed_seconds":duration,"rss_bytes":final_rss})
+    aliases={tenant:"tenant-"+str(i+1) for i,tenant in enumerate(dict.fromkeys(item[0] for item in inputs))}
+    request_samples=[]
+    for i,(item,submission,read_ms) in enumerate(zip(inputs,submissions,reads)):
+        alias=aliases[item[0]]
+        for j,latency in enumerate((submission[1],read_ms)):
+            request_samples.append({"id":"sample-"+str(i*2+j),"tenant":alias,"latency_ms":latency,"success":True})
+    observations={"version":1,"workload_sha256":digest(workload),"duration_seconds":duration,"planned_by_tenant":dict.fromkeys(aliases.values(),8),"requests":request_samples,"memory_samples":memory,"memory_scope":"runner_process_rss"}
+    report["workload"]=workload
+    report["workload_sha256"]=observations["workload_sha256"]
+    report["operational_observations"]=observations if all(type(row["rss_bytes"]) is int and row["rss_bytes"]>0 for row in memory) else None
+    report["sample_capture_complete"]=report["operational_observations"] is not None
+    report["by_tenant"]={alias:{"requests":sum(row["tenant"]==alias for row in request_samples),"errors":0,"p95_ms":max(row["latency_ms"] for row in request_samples if row["tenant"]==alias)} for alias in aliases.values()}
+    assert all(row["requests"]==8 for row in report["by_tenant"].values())
+    # For 8 observations per tenant nearest-rank p95 is the maximum.
+    # Only a separately pinned policy may establish budget acceptance.
+    assert len(request_samples)==report["requests"]==16
+    assert len({row["id"] for row in request_samples})==16
+    report["production_approved"]=False
     path=os.environ.get("VERIOPS_QA_SCAN_REPORT")
     if path:
         output=Path(path);output.parent.mkdir(parents=True,exist_ok=True)
