@@ -111,3 +111,29 @@ def test_strict_review_policy_rejects_missing_and_failed_operational_evidence(tm
     assert check()["gates"]["capacity"]=="invalid_evidence"
     replace("disaster_recovery",{"restore_integrity_verified":True,"rto_seconds":61,"rpo_seconds":5})
     assert check()["gates"]["disaster_recovery"]=="invalid_evidence"
+
+
+def test_v3_rejects_generic_signed_security_assertions(tmp_path):
+    bundle,reviews,write,_,keys,path,_=fixture(tmp_path)
+    policy=json.loads(path.read_bytes())
+    policy.update(version=3,operational_limits={"min_requests":100,"max_p95_ms":200,"max_error_rate":.01,"min_failover_trials":2,"max_rto_seconds":60,"max_rpo_seconds":10,"min_alert_trials":2})
+    path.write_bytes(canonical(policy))
+    digest=hashlib.sha256(path.read_bytes()).hexdigest()
+    def check():
+        return verify(bundle,path,digest,REV,IMAGE,"synthetic",NOW)
+    for gate in ("sandbox_security","data_protection","identity_integration","semantic_analysis"):
+        assert check()["gates"][gate]=="invalid_evidence"
+    report=dict.fromkeys(("non_root","network_denied","read_only_source","credentials_isolated","resource_limits_verified","process_cleanup_verified","tenant_isolation_verified","dependency_advisories_reviewed","container_vulnerabilities_reviewed","image_provenance_verified"),True)
+    report.update(unresolved_critical_or_high_findings=0,review_evidence_sha256="c"*64)
+    def replace(report):
+        raw=canonical(report)
+        (bundle/"sandbox_security.json").write_bytes(raw)
+        review=next(r for r in reviews if r["statement"]["gate"]=="sandbox_security")
+        review["statement"]["artifact_sha256"]=hashlib.sha256(raw).hexdigest()
+        review["signature"]=base64.b64encode(keys["security"].sign(canonical(review["statement"]))).decode()
+        write()
+    replace(report)
+    assert check()["gates"]["sandbox_security"]=="accepted"
+    report["image_provenance_verified"]=False
+    replace(report)
+    assert check()["gates"]["sandbox_security"]=="invalid_evidence"

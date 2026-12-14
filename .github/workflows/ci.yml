@@ -218,9 +218,8 @@ jobs:
       - name: Verify offline full-suite pytest runner
         run: |
           export VERIOPS_TEST_SANDBOX_IMAGE=$(docker image inspect --format '{{.Id}}' veriops:local)
-          python -m pytest -q tests/test_isolated_tests.py
           test -n "$VERIOPS_TEST_SANDBOX_IMAGE"
-          python -m pytest -q tests/test_isolated_tests.py::test_actual_offline_security_boundaries
+          python -m pytest -q tests/test_isolated_tests.py
       - name: Verify offline browser and Node runners
         run: |
           export VERIOPS_TEST_SANDBOX_IMAGE=$(docker image inspect --format '{{.Id}}' veriops:local)

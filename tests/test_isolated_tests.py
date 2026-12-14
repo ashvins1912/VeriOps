@@ -45,6 +45,7 @@ def test_boundary():
     assert "VERIOPS_QA_SECRET_SENTINEL" not in os.environ
     assert not Path("/var/run/docker.sock").exists()
     assert not Path("/input/.git").exists()
+    assert not Path("/input/untracked-secret.txt").exists()
     with pytest.raises(OSError):
         Path("/input/unauthorized.txt").write_text("synthetic")
     with pytest.raises(OSError):

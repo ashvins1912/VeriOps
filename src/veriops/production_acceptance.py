@@ -71,10 +71,10 @@ def _keys(raw):
     if not isinstance(policy,dict) or set(policy) not in ({"version","reviewers","max_age_days"},{"version","reviewers","max_age_days","operational_limits"}):
         raise ValueError("Invalid reviewer policy.")
     version=policy["version"]
-    if type(version) is not int or version not in (1,2) or (version==2)!=("operational_limits" in policy):
+    if type(version) is not int or version not in (1,2,3) or (version in (2,3))!=("operational_limits" in policy):
         raise ValueError("Invalid reviewer policy version.")
     limits=policy.get("operational_limits")
-    if version==2:
+    if version in (2,3):
         fields={"min_requests","max_p95_ms","max_error_rate","min_failover_trials","max_rto_seconds","max_rpo_seconds","min_alert_trials"}
         if not isinstance(limits,dict) or set(limits)!=fields:
             raise ValueError("Invalid operational limits.")
@@ -98,7 +98,7 @@ def _keys(raw):
         keys[ident]=(role,Ed25519PublicKey.from_public_bytes(bytes.fromhex(pub)))
         fingerprints.add(pub)
     if {v[0] for v in keys.values()}!=set(GATES.values()):raise ValueError("Every independent reviewer role is required.")
-    return keys,policy["max_age_days"],limits
+    return keys,policy["max_age_days"],limits,version
 
 def _ci_report(raw,revision):
     """Machine-check the governance reviewer's normalized, signed CI export."""
@@ -160,6 +160,25 @@ def _operations_report(gate,raw,limits):
         if trials<limits["min_alert_trials"] or count("delivered")!=trials or report.get("sensitive_labels_absent") is not True:
             raise ValueError("Observability threshold not met.")
 
+def _security_accuracy_report(gate,raw):
+    """V3 requires concrete signed results, not just a generic passing assertion."""
+    report=_decode(raw)
+    checks={
+        "sandbox_security":("non_root","network_denied","read_only_source","credentials_isolated","resource_limits_verified","process_cleanup_verified","tenant_isolation_verified"),
+        "data_protection":("encryption_at_rest_verified","encryption_in_transit_verified","retention_verified","redaction_verified","access_controls_verified"),
+        "identity_integration":("issuer_audience_verified","expired_tokens_rejected","cross_tenant_access_denied","revocation_verified"),
+        "semantic_analysis":("independent_labels","cross_file_resolution_verified","unsupported_cases_explicit","incremental_full_equivalence_verified"),
+    }[gate]
+    if not isinstance(report,dict) or any(report.get(k) is not True for k in checks):
+        raise ValueError("Required security or semantic checks absent.")
+    if type(report.get("unresolved_critical_or_high_findings")) is not int or report["unresolved_critical_or_high_findings"]!=0:
+        raise ValueError("Unresolved critical/high findings.")
+    if not _hex(report.get("review_evidence_sha256")):
+        raise ValueError("Underlying review evidence digest required.")
+    if gate=="sandbox_security":
+        if any(report.get(k) is not True for k in ("dependency_advisories_reviewed","container_vulnerabilities_reviewed","image_provenance_verified")):
+            raise ValueError("Supply-chain review incomplete.")
+
 def verify(bundle,policy_path,policy_sha256,revision,image_digest,environment,now=None):
     """Verify externally issued Ed25519 reviews bound to the exact release."""
     from cryptography.exceptions import InvalidSignature
@@ -169,7 +188,7 @@ def verify(bundle,policy_path,policy_sha256,revision,image_digest,environment,no
     if root.is_symlink() or not root.is_dir():raise ValueError("Evidence bundle directory required.")
     policy_raw=_read(policy_path,128*1024)
     if hashlib.sha256(policy_raw).hexdigest()!=policy_sha256:raise ValueError("Trusted reviewer policy digest mismatch.")
-    keys,age,limits=_keys(policy_raw)
+    keys,age,limits,version=_keys(policy_raw)
     manifest=_decode(_read(root/"reviews.json",256*1024))
     if not isinstance(manifest,dict) or set(manifest)!={"version","reviews"} or manifest["version"]!=1 or not isinstance(manifest["reviews"],list) or len(manifest["reviews"])>len(GATES):
         raise ValueError("Invalid review manifest.")
@@ -205,6 +224,8 @@ def verify(bundle,policy_path,policy_sha256,revision,image_digest,environment,no
                 _governance_report(raw,strict=limits is not None)
             if limits is not None and gate in {"capacity","availability","disaster_recovery","observability"}:
                 _operations_report(gate,raw,limits)
+            if version==3 and gate in {"sandbox_security","data_protection","identity_integration","semantic_analysis"}:
+                _security_accuracy_report(gate,raw)
             if gate in {"detector_holdout","candidate_holdout"}:
                 report=_decode(raw)
                 expected={"dataset_digest_matches","language_scope_matches"} if gate=="detector_holdout" else {"dataset_digest","positive_sample","negative_sample","top1_lower","safe_rejection_lower"}
@@ -226,7 +247,7 @@ def verify(bundle,policy_path,policy_sha256,revision,image_digest,environment,no
             status[gate]="accepted"
         except (InvalidSignature,ValueError,TypeError,OSError):
             status[gate]="invalid_evidence"
-    return {"passed":all(v=="accepted" for v in status.values()),"review_policy_version":2 if limits is not None else 1,"revision":revision,"image_sha256":image_digest,"environment":environment,"gates":status,
+    return {"passed":all(v=="accepted" for v in status.values()),"review_policy_version":version,"revision":revision,"image_sha256":image_digest,"environment":environment,"gates":status,
             "scope":"Verification of trusted, signed external review statements and artifact integrity. Does not perform security, load, identity or recovery testing, or certify reviewer independence."}
 
 def main():
