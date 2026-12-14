@@ -265,6 +265,9 @@ def verify(bundle,policy_path,policy_sha256,revision,image_digest,environment,no
                 expected={"dataset_digest_matches","language_scope_matches"} if gate=="detector_holdout" else {"dataset_digest","positive_sample","negative_sample","top1_lower","safe_rejection_lower"}
                 if limits is not None and gate=="candidate_holdout" and (not isinstance(report,dict) or report.get("policy_version")!=2):
                     raise ValueError("Extended ranking policy required.")
+                strict_detector=gate=="detector_holdout" and isinstance(report,dict) and report.get("policy_version")==2
+                if strict_detector:
+                    expected.add("rule_scope_matches")
                 if gate=="candidate_holdout" and isinstance(report,dict) and report.get("policy_version")==2:
                     expected|={"top5_lower","mrr","ndcg_at_5","positive_abstention","incorrect_winner"}
                     if not _hex(report.get("policy_sha256")):
@@ -275,9 +278,17 @@ def verify(bundle,policy_path,policy_sha256,revision,image_digest,environment,no
                     languages=report.get("by_language")
                     if not isinstance(languages,dict) or not languages or any(lang not in {"py","js","ts","java","sql"} for lang in languages):
                         raise ValueError("Missing holdout language results.")
-                    for item in languages.values():
-                        if not isinstance(item,dict) or not isinstance(item.get("gates"),dict) or set(item["gates"])!={"positives","negatives","precision","recall","coverage"} or any(v is not True for v in item["gates"].values()):
-                            raise ValueError("Language holdout did not pass.")
+                    required={"positives","negatives","precision","recall","coverage"}
+                    strata=list(languages.values())
+                    if strict_detector:
+                        required.add("negative_failure_upper")
+                        scopes=report.get("by_rule_language")
+                        if not isinstance(scopes,dict) or not scopes or len(scopes)>100 or any(not isinstance(k,str) or ":" not in k or k.split(":",1)[0] not in languages for k in scopes) or {k.split(":",1)[0] for k in scopes}!=set(languages):
+                            raise ValueError("Missing declared rule/language results.")
+                        strata.extend(scopes.values())
+                    for item in strata:
+                        if not isinstance(item,dict) or not isinstance(item.get("gates"),dict) or set(item["gates"])!=required or any(v is not True for v in item["gates"].values()):
+                            raise ValueError("Language or rule holdout did not pass.")
             if version==4 and gate in frozen:
                 _recompute_holdout(root,gate,raw,frozen[gate])
             status[gate]="accepted"
