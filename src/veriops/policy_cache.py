@@ -18,7 +18,7 @@ class PolicyCache:
         self.bytes=0
         self._lock=RLock()
     def evaluate(self,scope,sources,rules):
-        if not isinstance(scope,str) or not scope:
+        if not ((isinstance(scope,str) and scope) or (isinstance(scope,tuple) and scope and all(isinstance(part,str) and part for part in scope))):
             raise ValueError("Explicit cache scope required.")
         # Preserve atomic LRU accounting even for concurrent callers.
         with self._lock:
