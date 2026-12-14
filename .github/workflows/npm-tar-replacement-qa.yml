@@ -1,0 +1,90 @@
+name: npm tar replacement evaluation
+# Experimental QA only; never substitutes for required supply-chain security QA.
+on:
+  workflow_dispatch:
+  push:
+    branches: [hardening/consolidated-product-security-architecture]
+    paths: ['.github/workflows/npm-tar-replacement-qa.yml','scripts/smoke_docker.py']
+permissions:
+  contents: read
+jobs:
+  evaluate-runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        base: ['npm-11.21.3-tar-8.1.8']
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Generate isolated candidate Dockerfile
+        run: |
+          set -euo pipefail
+          mkdir -p runtime-evidence
+          printf '%s\n' "$GITHUB_SHA" > runtime-evidence/source-sha.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          source=Path('Dockerfile').read_text()
+          needle='WORKDIR /build'
+          if source.count(needle)!=1:raise SystemExit('Expected exactly one frontend workdir.')
+          # Resolve only the public exact-version package into a separate prefix.
+          # No lifecycle scripts. Retain the generated lock for independent review.
+          install=r'''RUN mkdir -p /tmp/veriops-tar-eval \
+           && npm install --prefix /tmp/veriops-tar-eval --registry=https://registry.npmjs.org/ --ignore-scripts --no-audit --no-fund --save-exact tar@8.1.8 \
+           && node -e "const l=require('/tmp/veriops-tar-eval/package-lock.json'); const p=l.packages['node_modules/tar']; if(p.version!=='8.1.8')throw Error('wrong tar version'); for(const [name,v] of Object.entries(l.packages)){if(name && (!v.resolved?.startsWith('https://registry.npmjs.org/') || !/^sha512-[A-Za-z0-9+/]+={0,2}$/.test(v.integrity||'') || v.link))throw Error('unverified registry dependency: '+name)}" \
+           && target=/opt/reviewed-npm/lib/node_modules/npm/node_modules/tar \
+           && test -f "$target/package.json" \
+           && rm -rf "$target" \
+           && mkdir -p "$target/node_modules" \
+           && cp -a /tmp/veriops-tar-eval/node_modules/tar/. "$target/" \
+           && for dep in /tmp/veriops-tar-eval/node_modules/*; do if [ "$(basename "$dep")" != tar ]; then cp -a "$dep" "$target/node_modules/"; fi; done \
+           && node -e "const p=require('/opt/reviewed-npm/lib/node_modules/npm/node_modules/tar/package.json'); if(p.version!=='8.1.8')throw Error('wrong candidate'); require('/opt/reviewed-npm/lib/node_modules/npm/node_modules/tar')" \
+           && test "$(npm --version)" = "11.21.3"
+          '''
+          Path('runtime-evidence/Dockerfile.candidate').write_text(source.replace(needle,install+'\n'+needle))
+          PY
+      - name: Install checksum-pinned scanner
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/trivy"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz -o "$RUNNER_TEMP/trivy.tar.gz"
+          echo "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  $RUNNER_TEMP/trivy.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/trivy.tar.gz" -C "$RUNNER_TEMP/trivy" trivy
+      - name: Build both candidate runtime profiles and run functional smoke tests
+        run: |
+          set -euo pipefail
+          docker build -f runtime-evidence/Dockerfile.candidate --target frontend -t veriops:toolchain-build .
+          cid=$(docker create veriops:toolchain-build)
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          docker cp "$cid:/tmp/veriops-tar-eval/package-lock.json" runtime-evidence/npm-tar-lock.json
+          docker build -f runtime-evidence/Dockerfile.candidate --target local -t veriops:runtime-local .
+          docker build -f runtime-evidence/Dockerfile.candidate --target enterprise -t veriops:runtime-enterprise .
+          failed=0
+          python3 scripts/smoke_docker.py veriops:runtime-local > runtime-evidence/local-smoke.txt 2>&1 || failed=1
+          docker run --rm --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 10001:10001 --entrypoint python veriops:runtime-enterprise -c "import importlib.util; import veriops.enterprise; assert importlib.util.find_spec('pip') is None and importlib.util.find_spec('setuptools') is None" > runtime-evidence/enterprise-smoke.txt 2>&1 || failed=1
+          printf '%s\n' "$failed" > runtime-evidence/smoke-exit.txt
+          test "$failed" -eq 0
+      - name: Strict scans of both candidate images
+        if: always()
+        run: |
+          set -euo pipefail
+          scanner="$RUNNER_TEMP/trivy/trivy"
+          test -x "$scanner"
+          failed=0
+          for profile in local enterprise; do
+            image="veriops:runtime-$profile"
+            docker image inspect --format '{{.Id}}' "$image" > "runtime-evidence/$profile-image-id.txt" || { failed=1; continue; }
+            "$scanner" image --image-src docker --timeout 10m --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --format json --output "runtime-evidence/$profile-vulnerabilities.json" "$image" || failed=1
+            "$scanner" image --image-src docker --timeout 10m --format cyclonedx --output "runtime-evidence/$profile-sbom.json" "$image" || failed=1
+            test -s "runtime-evidence/$profile-vulnerabilities.json" || failed=1
+            test -s "runtime-evidence/$profile-sbom.json" || failed=1
+          done
+          test "$failed" -eq 0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: npm-tar-evaluation-${{ matrix.base }}
+          path: runtime-evidence/
+          if-no-files-found: error
