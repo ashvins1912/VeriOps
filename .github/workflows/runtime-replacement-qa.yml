@@ -36,14 +36,9 @@ jobs:
           import os,re
           from pathlib import Path
           source=Path('Dockerfile').read_text()
-          candidate,count=re.subn(r'(?m)^FROM python:3\.13-slim-trixie@sha256:[0-9a-f]{64} AS runtime$', 'FROM '+os.environ['CANDIDATE_DIGEST']+' AS runtime',source)
-          if count!=1:raise SystemExit('Expected exactly one pinned runtime base.')
-          needle='--no-install-recommends git ca-certificates'
-          if candidate.count(needle)!=1:raise SystemExit('Unexpected runtime package install.')
-          candidate=candidate.replace(needle,needle+' python3 python3-venv')
-          needle='WORKDIR /app'
-          if candidate.count(needle)!=1:raise SystemExit('Unexpected application workdir.')
-          candidate=candidate.replace(needle,'RUN python3 -m venv /opt/veriops-venv\nENV PATH="/opt/veriops-venv/bin:${PATH}"\nRUN python -c "import sys; assert sys.version_info[:2] == (3, 12)"\n'+needle)
+          candidate,count=re.subn(r'(?m)^FROM ubuntu@sha256:[0-9a-f]{64} AS runtime$', 'FROM '+os.environ['CANDIDATE_DIGEST']+' AS runtime',source)
+          if count!=1:raise SystemExit('Expected exactly one pinned Ubuntu runtime base.')
+          if 'python3 -m venv /opt/veriops-venv' not in candidate:raise SystemExit('Expected isolated runtime virtual environment.')
           Path('runtime-evidence/Dockerfile.candidate').write_text(candidate)
           PY
       - name: Install checksum-pinned scanner
