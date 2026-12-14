@@ -505,3 +505,67 @@ def test_missing_lease_timestamp_recovers_or_blocks(tmp_path,monkeypatch):
             assert recovered is None
             result=store.run(tenant,ident)
             assert result["status"]=="blocked" and result["result"] is None
+
+
+def test_multi_tenant_queue_contention_evidence(tmp_path,monkeypatch):
+    """Real isolated QA database; synthetic queue operations, not a production capacity SLA."""
+    from collections import Counter
+    from time import perf_counter
+    from veriops.enterprise import Store
+    store=Store(DSN);store.initialize()
+    monkeypatch.setenv("VERIOPS_CLUSTER_ACTIVE_SCANS","4")
+    monkeypatch.setenv("VERIOPS_TENANT_ACTIVE_SCANS","2")
+    monkeypatch.setenv("VERIOPS_TENANT_PENDING_SCANS","8")
+    monkeypatch.setenv("VERIOPS_ENABLE_DISTRIBUTED_CANDIDATES","0")
+    tenants=[]
+    inputs=[]
+    for i in range(4):
+        tenant=str(uuid4());tenants.append(tenant)
+        store.provision(tenant,"operator",secrets.token_urlsafe(40))
+        root=tmp_path/f"contention-{i}";root.mkdir()
+        subprocess.run(["git","init","-q",str(root)],check=True)
+        (root/"app.py").write_text("x=1\n")
+        subprocess.run(["git","-C",str(root),"add","."],check=True)
+        subprocess.run(["git","-C",str(root),"-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","fixture"],check=True)
+        ref=subprocess.check_output(["git","-C",str(root),"rev-parse","HEAD"],text=True).strip()
+        project=store.register(tenant,"Queue contention fixture",root)
+        inputs.extend((tenant,project,ref,"contention-"+uuid4().hex) for _ in range(6))
+    started=perf_counter()
+    def enqueue(item):
+        tenant,project,ref,key=item
+        return store.enqueue(tenant,project,ref,key,"operator")["id"]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        initial=list(pool.map(enqueue,inputs))
+        repeated=list(pool.map(enqueue,reversed(inputs)))
+        assert initial==list(reversed(repeated)) and len(set(initial))==24
+        assert all(store.queue_metrics(tenant)["queued"]==6 for tenant in tenants)
+        completed=set()
+        max_running=0
+        max_tenant=0
+        for batch in range(6):
+            claimed=[job for job in pool.map(lambda _:store.claim(),range(8)) if job]
+            assert len(claimed)==4
+            ids={job["id"] for job in claimed}
+            assert len(ids)==4 and ids<=set(initial) and not ids&completed
+            by_tenant=Counter(job["tenant_id"] for job in claimed)
+            assert max(by_tenant.values())<=2
+            max_running=max(max_running,len(claimed));max_tenant=max(max_tenant,max(by_tenant.values()))
+            assert sum(store.queue_metrics(t)["running"] for t in tenants)==4
+            assert store.claim() is None
+            def finish(job):
+                return (job["id"],store.finish(job,result={"synthetic_queue_fixture":True}))
+            outcomes=list(pool.map(finish,claimed+claimed))
+            successes=Counter(ident for ident,accepted in outcomes if accepted)
+            assert successes==Counter(dict.fromkeys(ids,1))
+            completed.update(ids)
+        assert completed==set(initial)
+        assert store.claim() is None
+        assert all(all(store.queue_metrics(t)[k]==0 for k in ("queued","running","expired")) for t in tenants)
+        for ident,item in zip(initial,inputs):
+            result=store.run(item[0],ident)
+            assert result["status"]=="scanned" and result["result"]=={"synthetic_queue_fixture":True}
+    report={"passed":True,"tenants":4,"enqueue_requests":48,"unique_jobs":24,"worker_threads":8,"completion_attempts":48,"accepted_completions":24,"duplicate_completions":0,"lost_jobs":0,"max_cluster_active":max_running,"max_tenant_active":max_tenant,"wall_seconds":round(perf_counter()-started,6),"scope":"Synthetic concurrent queue admission and fencing against dedicated QA PostgreSQL; no actual repository scan load, production latency SLO, HA or external assurance claim."}
+    path=os.environ.get("VERIOPS_QA_QUEUE_REPORT")
+    if path:
+        output=Path(path);output.parent.mkdir(parents=True,exist_ok=True)
+        output.write_text(json.dumps(report,indent=2,sort_keys=True)+"\n")

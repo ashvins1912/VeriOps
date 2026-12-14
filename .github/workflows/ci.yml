@@ -190,6 +190,15 @@ jobs:
       - run: python -m pytest -q integration/test_enterprise_qa.py
         env:
           VERIOPS_QA_BROWSER: '1'
+          VERIOPS_QA_QUEUE_REPORT: .veriops/enterprise-qa/queue-contention.json
+      - name: Require complete queue contention evidence
+        run: test -s .veriops/enterprise-qa/queue-contention.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: enterprise-queue-contention
+          path: .veriops/enterprise-qa/queue-contention.json
+          include-hidden-files: true
+          if-no-files-found: error
 
   docker-local:
     permissions:
