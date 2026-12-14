@@ -82,3 +82,93 @@ CI success is necessary but not production certification. Record the exact deplo
 The reviewed fixture uses BuildKit layer caching scoped to the JVM fixture. The complete dependency layer includes Maven and Gradle caches inside the image, preserving offline execution. Cache misses still require upstream availability. Bounded exponential backoff with jitter applies to dependency preparation only; failed adapter verification is never retried to mask failures. A trusted artifact proxy requires separately provisioned infrastructure and approved credentials; do not use an unreviewed public mirror. Verify cache reuse and offline execution in CI before accepting this change.
 
 The signed independent review gate above remains authoritative; the operational checklist supplements it. All eleven engineering jobs, including PostgreSQL recovery, must pass on each required workflow.
+
+## Architecture acceptance continuation
+
+This change extends the existing revision-scoped AnalysisContext, incremental policy cache, evidence-first candidate ranker, holdout gates, queue leases, tenant controls and telemetry. It does not replace them or authorize live execution.
+
+| Priority | Implementation / evidence | Exit criteria |
+|---|---|---|
+| P0 release | CI PR event types, credential cleanup, bounded jobs | Exact-head push + PR 11/11 each, actual main ruleset, post-merge main CI |
+| P0 dependency | Main-only manual fixture preparation; approved registry digest and committed-input binding; existing offline tests | Trusted package access, approved immutable digest, cold/warm and rate-limit failure drills, approved upstream proxy |
+| P0 supply chain | Read-only candidate workflow except manual package preparation; approved fixture digest | Resolve reviewed Python/npm/transitive locks, pin actions/base images, verify SBOM, scans and signed provenance |
+| P0 isolation | Existing non-root/offline verification retained; no new live execution | Independent sandbox and tenant isolation assessment, egress denial and resource limit tests |
+| P1 context | Validate committed blob batch cardinality, identity, size, content digest and root before caching | Existing scale-profile equivalence gate and new integrity tests; realistic workload profiling |
+| P1 ranking | Deterministic patch ranking with first-submitted duplicate representative retained; top-five hit rate, MRR, NDCG@5 with abstentions included | Independently labeled frozen tournaments, representative holdout and reviewed thresholds; no unverified candidate promoted |
+| P1 performance | Existing bounded synthetic scale-profile and incremental work counters | Representative repository latency, RSS, throughput and concurrency measurements against approved baseline |
+| P2 enterprise | Existing queue leases, PostgreSQL, tenant authorization and telemetry are retained | Production-like load, worker failover, restore and rollback, alert delivery and owner-approved SLOs/RPO/RTO |
+
+### Immutable fixture operation (QA only)
+
+After review and merge of the preparation workflow, an authorized maintainer may manually dispatch **Prepare reviewed JVM fixture** on main. The job builds the image, runs the existing offline Maven/Gradle adapter acceptance, then publishes the QA fixture and uploads its immutable digest reference. It does not deploy VeriOps. The image binds its label to the committed JVM Dockerfile and fixture tree. Review provenance, upstream dependency locks, base images, vulnerability results and package access before approving a digest. Set repository variable VERIOPS_JVM_FIXTURE_DIGEST to the approved sha256 digest only after that review. CI refuses an invalid digest, unavailable image or mismatched fixture inputs; it does not silently fall back to a mutable tag. If no digest is configured, the existing cached build remains in use and cold builds still require upstream access. Do not send proxy credentials to untrusted PRs. Provisioning GHCR access, a trusted proxy, signing/scanning and branch protection is a separate authorized operation.
+
+### Evidence bundle integrity
+
+Collect distinct actual gate artifacts in an isolated review directory. The manifest.json file must have the exact candidate revision and a gates object with keys ci, governance, dependency_resilience, supply_chain, security, accuracy, performance, capacity, recovery, operations. Each entry must contain status (passed only with verified evidence), reviewer, relative artifact and SHA-256 of artifact bytes. Do not commit secrets, customer source or raw production evidence. Run:
+
+    python scripts/architecture_acceptance.py /path/to/review-bundle --revision FULL_COMMIT_SHA
+
+The validator rejects missing, stale, malformed, duplicate-path, traversing or tampered evidence. Its successful result is **structural integrity only**, not independent assurance, signed attestation or approval to deploy. Reviewers must validate actual evidence contents and signatures/identity separately. A generated manifest cannot certify itself. No maturity score should be promoted to 10/10 without all twelve independently reviewed signed gates, exact-SHA CI, and operational evidence.
+
+The structural evidence-bundle check is supplementary, not a substitute for the independent signed twelve-gate verifier. Each required CI workflow must pass all eleven engineering jobs including PostgreSQL recovery.
+
+## Final consolidation and remaining acceptance
+
+This candidate incorporates the PR #27 tree into a branch from main. The eleven engineering gates remain mandatory, including PostgreSQL recovery. The source policy check rejects mutable action references and persisted checkout credentials. It does not attest that pinned code is safe. Upstream action tag resolutions were checked before pinning. Frontend CycloneDX SBOM and Python installed-package inventory are CI evidence, not transitive locks or vulnerability clearance. The fixture-release environment must be configured with independent reviewer approval and main-only deployment restrictions before dispatching fixture publication.
+
+### Administrative governance (requires repository administrator)
+
+Configure an active main ruleset with pull request review (at least one independent approver, stale approval dismissal and latest push approval), strict up-to-date required status checks for release-acceptance and postgres-recovery-qa, no force pushes, no deletion, no routine bypass. Verify the effective rules using repository settings, not merely this document. Do not change settings from a CI token. Require environment approval for fixture-release. Existing evidence gates must not be weakened to force green CI.
+
+### Remaining measurable exit criteria
+
+- Supply chain: generate and review actual platform-compatible Python and npm locks from approved registries, require frozen installs, verify container base digests, scan the resolved dependency and image SBOMs and record signed provenance. An unreachable registry is a blocker, not grounds for invented locks.
+- Context: concurrent cache budget accounting, unscoped Git object digest verification and graph invalidation on source pipeline changes are covered by implementation and regression tests. Real workload latency, memory and dependency-aware incremental graph equivalence still require measurement.
+- Ranking: independent frozen detector/candidate holdouts and operator-approved statistical thresholds; do not infer calibration from synthetic tests. Preserve abstention and negative controls.
+- Enterprise: run isolated tenant boundary, identity, sandbox, worker failure, backup restore and peak-load drills; collect telemetry, alert delivery and owner-approved SLO/RPO/RTO evidence. Synthetic PostgreSQL restore is not production disaster recovery.
+- Acceptance: obtain actual independent signed reviews for the twelve authoritative gates, exact candidate and merged tree CI, and an approved immutable release image. No self-certification, deployment or numeric maturity promotion solely for source changes.
+
+## Measured acceptance continuation
+
+Node, Python, Gradle, Maven and PostgreSQL base references are pinned to digests observed in successful CI jobs [Docker](https://github.com/ashvins1912/VeriOps/actions/runs/49223290300/job/151429648405) and [recovery](https://github.com/ashvins1912/VeriOps/actions/runs/49223290300/job/151429648281). This records reproducible image identities, not image signing, vulnerability clearance or proof of every supported architecture. Revalidate platform support and scan approved images before release. The source-policy gate rejects mutable external Dockerfile bases, Compose database images and Actions service images, and rejects unapproved job permission escalation. Fixture publishing remains manually gated on main; administrators must actually configure the environment approval policy.
+
+CI now exports the actual resolved frontend package-lock.json, CycloneDX SBOM and their SHA-256 checksums, and Python resolved versions plus pip dependency consistency checks. npm ci is used when a lock exists. These artifacts are review candidates, not approved committed transitive locks; review and commit an actual generated lock, verify Python wheel hashes per supported environment, then require locked installs. Registry resolution was unavailable in the implementation environment, so no synthetic lock or vulnerability clearance is asserted.
+
+For a representative authorized committed repository, run:
+```sh
+veriops performance-profile --root /approved/repository --iterations 5 --output /private/profile.json
+veriops performance-acceptance --report /private/profile.json --policy /private/performance-policy.json --policy-sha256 APPROVED_POLICY_SHA256
+```
+
+The policy has revision, platform, min_files, min_warm_samples (2–4), max_cold_ms, max_warm_p95_ms, max_peak_rss_bytes and max_cache_bytes. Freeze the policy digest independently. The command recomputes warm p95 from observations, checks complete scan coverage, and refuses unknown RSS or insufficient samples. RSS is process-lifetime high-water, not per-scan memory; this is an observed local workload acceptance gate, not independently authenticated capacity evidence or a production SLO. A representative frozen workload and operator-reviewed thresholds are required.
+
+Retain all eleven engineering jobs per exact-SHA push, PR and merged main. Independent governance, security, identity, semantic and candidate accuracy, capacity, availability, disaster recovery and observability evidence is still mandatory for the signed twelve-gate verifier. Do not report a production maturity score above 9 solely from these source changes.
+
+## Evidence-backed roadmap continuation
+
+The exact candidate 7cf3d4cf3238150cc2a531c2b4966fe8fa1e3b9f passed all eleven jobs in both [push](https://github.com/ashvins1912/VeriOps/actions/runs/49227949845) and [PR](https://github.com/ashvins1912/VeriOps/actions/runs/49227955586) workflows. The downloaded artifact archives matched their GitHub-reported SHA-256 values. All three Python resolved-version inventories were identical; constraints/ci-linux-test.txt records those observed versions and is enforced for the Linux backend matrix. This is not a wheel-hash lock and does not constrain all runtime extras or other platforms.
+
+The actual frontend lock from artifact 16723377664 has SHA-256 9645b3c8cb6f65cd4e4eb6d9f6323d84759fdaf93e77f6d88b9f849b8f8efb82, with 118 dependency entries. Review that exact lock and commit it at frontend/package-lock.json; an uncommitted artifact is not a durable dependency lock.
+
+Observed Linux x86_64 repository profile on the accepted candidate, 180 files scanned, zero skipped:
+| Python | Cold ms | Warm p95 ms (2 samples) | Process peak RSS bytes |
+|---|---:|---:|---:|
+| 3.11 | 1645.266 | 757.115 | 55750656 |
+| 3.12 | 1882.853 | 749.543 | 57143296 |
+| 3.13 | 1879.278 | 753.327 | 56913920 |
+
+All three 1,000-file synthetic fixtures matched full scans, with 999 reused file-local policy results and one re-evaluated after a change. These are actual CI observations, not independent real workload or production capacity guarantees.
+
+The manual Dependency advisory QA workflow checks exact PyPI/npm versions against the fixed public OSV API, refuses unsupported registry origins and malformed or incomplete responses, and fails on any returned advisory. It sends only public dependency names and versions; no source or credentials. It is opt-in and does not increase the eleven engineering job count. Its actual result, image/JVM scans, SBOM/provenance, wheel hashes and independent security review remain required before production approval. The workflow has not been dispatched by this change.
+
+Administrator enforcement, protected fixture-release environment, trusted registry/proxy setup, independent detector and repair labels, representative load/failure/restore tests and twelve signed external reviews remain outside repository-only completion. Do not represent this checklist or a synthetic pass as independent certification.
+
+### Frontend dependency freeze
+
+The actual artifact-derived frontend lock is now committed byte-for-byte (SHA-256 9645b3c8cb6f65cd4e4eb6d9f6323d84759fdaf93e77f6d88b9f849b8f8efb82). Its manifest matches package.json and all package entries use public npm registry HTTPS URLs and SHA-512 integrity. CI and Docker require npm ci; the advisory workflow requires the committed lock and no longer resolves a floating graph. This does not establish vulnerability clearance or Python wheel hashes.
+
+The offline dependency gate validates npm lock metadata and direct manifest consistency before frontend installation; the Linux backend matrix checks the entire observed pip freeze inventory against the committed constraints, with drift failing the existing backend job. It does not cover enterprise runtime extras, Python distribution hashes, system packages or vulnerability clearance.
+
+## Strict reviewer policy for higher maturity (version 2)
+
+A version-2 independently frozen reviewer policy adds operational_limits: min_requests, max_p95_ms, max_error_rate (fraction), min_failover_trials, max_rto_seconds, max_rpo_seconds, min_alert_trials. The signed capacity artifact must report requests, errors, p95_ms, issuance_complete; availability must report trials, successful, lost_jobs, duplicate_mutations; disaster_recovery must report restore_integrity_verified, rto_seconds, rpo_seconds; observability must report alert_trials, delivered, sensitive_labels_absent. Counts and numeric limits are checked rather than accepting a generic signed passing assertion for these four gates. Branch governance must additionally attest independent_review_required, stale_approvals_dismissed and latest_push_approval_required. Candidate holdout must use the version-2 ranking policy. The existing version-1 format remains compatible, but should not be used for a 9.5+ architecture review. The strict verifier checks signed summaries, not the truth or representativeness of the underlying measurements; independent reviewers must collect and verify them. No production measurements, protection changes or independent sign-offs are created by this implementation.

@@ -3,6 +3,7 @@ import argparse
 import base64
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -67,8 +68,24 @@ def _stamp(value):
 def _keys(raw):
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
     policy=_decode(raw)
-    if not isinstance(policy,dict) or set(policy)!={"version","reviewers","max_age_days"} or policy["version"]!=1:
+    if not isinstance(policy,dict) or set(policy) not in ({"version","reviewers","max_age_days"},{"version","reviewers","max_age_days","operational_limits"}):
         raise ValueError("Invalid reviewer policy.")
+    version=policy["version"]
+    if type(version) is not int or version not in (1,2) or (version==2)!=("operational_limits" in policy):
+        raise ValueError("Invalid reviewer policy version.")
+    limits=policy.get("operational_limits")
+    if version==2:
+        fields={"min_requests","max_p95_ms","max_error_rate","min_failover_trials","max_rto_seconds","max_rpo_seconds","min_alert_trials"}
+        if not isinstance(limits,dict) or set(limits)!=fields:
+            raise ValueError("Invalid operational limits.")
+        for k in ("min_requests","min_failover_trials","min_alert_trials"):
+            if type(limits[k]) is not int or limits[k]<1:
+                raise ValueError("Invalid operational sample minimum.")
+        for k in fields-{"min_requests","min_failover_trials","min_alert_trials"}:
+            if type(limits[k]) not in (int,float) or not math.isfinite(limits[k]) or limits[k]<0:
+                raise ValueError("Invalid operational threshold.")
+        if limits["max_error_rate"]>1 or limits["max_p95_ms"]<=0 or limits["max_rto_seconds"]<=0:
+            raise ValueError("Invalid operational threshold.")
     if type(policy["max_age_days"]) is not int or not 1<=policy["max_age_days"]<=30:raise ValueError("Invalid review lifetime.")
     entries=policy["reviewers"]
     if not isinstance(entries,list) or not 4<=len(entries)<=32:raise ValueError("Independent reviewer roles required.")
@@ -81,7 +98,7 @@ def _keys(raw):
         keys[ident]=(role,Ed25519PublicKey.from_public_bytes(bytes.fromhex(pub)))
         fingerprints.add(pub)
     if {v[0] for v in keys.values()}!=set(GATES.values()):raise ValueError("Every independent reviewer role is required.")
-    return keys,policy["max_age_days"]
+    return keys,policy["max_age_days"],limits
 
 def _ci_report(raw,revision):
     """Machine-check the governance reviewer's normalized, signed CI export."""
@@ -101,9 +118,10 @@ def _ci_report(raw,revision):
         if not isinstance(jobs,dict) or set(jobs)!=REQUIRED_JOBS or any(v!="success" for v in jobs.values()):
             raise ValueError("Required CI job absent or not successful.")
 
-def _governance_report(raw):
+def _governance_report(raw,strict=False):
     report=_decode(raw)
     fields={"branch","require_pull_request","strict_up_to_date","admin_bypass_disabled","force_push_disabled","deletion_disabled","required_checks"}
+    if strict:fields|={"independent_review_required","stale_approvals_dismissed","latest_push_approval_required"}
     if not isinstance(report,dict) or set(report)!=fields or report["branch"]!="main":
         raise ValueError("Invalid branch governance evidence.")
     if any(report[k] is not True for k in fields-{"branch","required_checks"}):
@@ -112,6 +130,35 @@ def _governance_report(raw):
     if not isinstance(checks,list) or not all(isinstance(v,str) for v in checks) or not {"release-acceptance","postgres-recovery-qa"}<=set(checks):
         raise ValueError("Missing required release checks.")
 
+
+def _operations_report(gate,raw,limits):
+    report=_decode(raw)
+    if not isinstance(report,dict):
+        raise ValueError("Invalid measured operational evidence.")
+    def count(key):
+        n=report.get(key)
+        if type(n) is not int or n<0:raise ValueError("Invalid operation count.")
+        return n
+    def measurement(key):
+        n=report.get(key)
+        if type(n) not in (int,float) or not math.isfinite(n) or n<0:raise ValueError("Invalid operational measurement.")
+        return n
+    if gate=="capacity":
+        requests=count("requests")
+        errors=count("errors")
+        if requests<limits["min_requests"] or errors>requests or errors/requests>limits["max_error_rate"] or measurement("p95_ms")>limits["max_p95_ms"] or report.get("issuance_complete") is not True:
+            raise ValueError("Capacity threshold not met.")
+    elif gate=="availability":
+        trials=count("trials")
+        if trials<limits["min_failover_trials"] or count("successful")!=trials or count("lost_jobs")!=0 or count("duplicate_mutations")!=0:
+            raise ValueError("Failover threshold not met.")
+    elif gate=="disaster_recovery":
+        if report.get("restore_integrity_verified") is not True or measurement("rto_seconds")>limits["max_rto_seconds"] or measurement("rpo_seconds")>limits["max_rpo_seconds"]:
+            raise ValueError("Recovery threshold not met.")
+    elif gate=="observability":
+        trials=count("alert_trials")
+        if trials<limits["min_alert_trials"] or count("delivered")!=trials or report.get("sensitive_labels_absent") is not True:
+            raise ValueError("Observability threshold not met.")
 
 def verify(bundle,policy_path,policy_sha256,revision,image_digest,environment,now=None):
     """Verify externally issued Ed25519 reviews bound to the exact release."""
@@ -122,7 +169,7 @@ def verify(bundle,policy_path,policy_sha256,revision,image_digest,environment,no
     if root.is_symlink() or not root.is_dir():raise ValueError("Evidence bundle directory required.")
     policy_raw=_read(policy_path,128*1024)
     if hashlib.sha256(policy_raw).hexdigest()!=policy_sha256:raise ValueError("Trusted reviewer policy digest mismatch.")
-    keys,age=_keys(policy_raw)
+    keys,age,limits=_keys(policy_raw)
     manifest=_decode(_read(root/"reviews.json",256*1024))
     if not isinstance(manifest,dict) or set(manifest)!={"version","reviews"} or manifest["version"]!=1 or not isinstance(manifest["reviews"],list) or len(manifest["reviews"])>len(GATES):
         raise ValueError("Invalid review manifest.")
@@ -154,10 +201,19 @@ def verify(bundle,policy_path,policy_sha256,revision,image_digest,environment,no
             if hashlib.sha256(raw).hexdigest()!=s["artifact_sha256"]:
                 status[gate]="artifact_mismatch";continue
             if gate=="exact_ci":_ci_report(raw,revision)
-            if gate=="branch_protection":_governance_report(raw)
+            if gate=="branch_protection":
+                _governance_report(raw,strict=limits is not None)
+            if limits is not None and gate in {"capacity","availability","disaster_recovery","observability"}:
+                _operations_report(gate,raw,limits)
             if gate in {"detector_holdout","candidate_holdout"}:
                 report=_decode(raw)
                 expected={"dataset_digest_matches","language_scope_matches"} if gate=="detector_holdout" else {"dataset_digest","positive_sample","negative_sample","top1_lower","safe_rejection_lower"}
+                if limits is not None and gate=="candidate_holdout" and (not isinstance(report,dict) or report.get("policy_version")!=2):
+                    raise ValueError("Extended ranking policy required.")
+                if gate=="candidate_holdout" and isinstance(report,dict) and report.get("policy_version")==2:
+                    expected|={"top5_lower","mrr","ndcg_at_5","positive_abstention","incorrect_winner"}
+                    if not _hex(report.get("policy_sha256")):
+                        raise ValueError("Missing ranking policy digest.")
                 if not isinstance(report,dict) or report.get("passed") is not True or not isinstance(report.get("gates"),dict) or set(report["gates"])!=expected or any(x is not True for x in report["gates"].values()) or not _hex(report.get("dataset_sha256")):
                     raise ValueError("Holdout did not pass.")
                 if gate=="detector_holdout":
@@ -170,7 +226,7 @@ def verify(bundle,policy_path,policy_sha256,revision,image_digest,environment,no
             status[gate]="accepted"
         except (InvalidSignature,ValueError,TypeError,OSError):
             status[gate]="invalid_evidence"
-    return {"passed":all(v=="accepted" for v in status.values()),"revision":revision,"image_sha256":image_digest,"environment":environment,"gates":status,
+    return {"passed":all(v=="accepted" for v in status.values()),"review_policy_version":2 if limits is not None else 1,"revision":revision,"image_sha256":image_digest,"environment":environment,"gates":status,
             "scope":"Verification of trusted, signed external review statements and artifact integrity. Does not perform security, load, identity or recovery testing, or certify reviewer independence."}
 
 def main():

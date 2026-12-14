@@ -1,5 +1,6 @@
 """Bounded batched committed-blob reads. No source cache on disk."""
 import os
+import hashlib
 import re
 import subprocess
 from pathlib import PurePosixPath
@@ -26,7 +27,11 @@ def read_batch(root,entries):
         start=end+1;stop=start+size
         if stop>=len(raw) or raw[stop:stop+1]!=b"\n":
             raise ValueError("Truncated committed blob response.")
-        result.append((path,raw[start:stop]));offset=stop+1
+        data=raw[start:stop]
+        algorithm="sha1" if len(sha)==40 else "sha256"
+        digest=hashlib.new(algorithm,b"blob "+str(size).encode("ascii")+b"\0"+data).hexdigest()
+        if digest!=sha:raise ValueError("Committed blob content digest mismatch.")
+        result.append((path,data));offset=stop+1
     if offset!=len(raw):raise ValueError("Unexpected committed blob data.")
     return result
 

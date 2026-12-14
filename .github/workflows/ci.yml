@@ -11,19 +11,29 @@ concurrency:
 jobs:
   backend:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         python: ['3.11', '3.12', '3.13']
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install -e '.[test]'
+      - run: python -m pip install -c constraints/ci-linux-test.txt -e '.[test]'
+      - run: python scripts/workflow_source_policy.py
       - run: python -m pytest -q
+      - name: Record resolved Python inventory
+        run: |
+          mkdir -p .veriops/ci
+          python -m pip list --format=json > .veriops/ci/python-inventory.json
+          python -m pip freeze --exclude-editable > .veriops/ci/python-resolved-versions.txt
+          python -m pip check
+          python scripts/dependency_lock_gate.py --observed-python .veriops/ci/python-resolved-versions.txt > .veriops/ci/dependency-lock-gate.json
       - run: veriops discover --output .veriops/ci/system-map.json
       - name: Record labeled synthetic accuracy baseline
         run: veriops benchmark --output .veriops/ci/accuracy.json
@@ -39,11 +49,11 @@ jobs:
       - run: veriops export --format sarif --output .veriops/ci/veriops.sarif
       - name: Validate SARIF 2.1.0 against published OASIS schema
         run: |
-          python -m pip install 'jsonschema>=4,<5'
+          python -m pip install -c constraints/ci-linux-test.txt 'jsonschema>=4,<5'
           curl --fail --silent --show-error --max-time 30 https://docs.oasis-open.org/sarif/sarif/v2.1.0/os/schemas/sarif-schema-2.1.0.json -o /tmp/sarif-schema.json
           python -c 'import json,jsonschema; jsonschema.validate(json.load(open(".veriops/ci/veriops.sarif")),json.load(open("/tmp/sarif-schema.json")))'
       - run: veriops heal --recipe tests/fixtures/replay/demo.json --output .veriops/ci/replay
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: veriops-evidence-${{ matrix.python }}
@@ -51,17 +61,30 @@ jobs:
           include-hidden-files: true
   frontend:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.13'
-      - run: npm install --no-audit --no-fund
+      - name: Verify committed dependency lock before install
+        run: python scripts/dependency_lock_gate.py
+      - name: Install frozen frontend dependencies
+        run: npm ci --no-audit --no-fund
+        working-directory: frontend
+      - name: Record resolved frontend SBOM
+        run: |
+          mkdir -p ../.veriops/frontend-evidence
+          npm sbom --sbom-format cyclonedx > ../.veriops/frontend-evidence/sbom.cdx.json
+          cp package-lock.json ../.veriops/frontend-evidence/package-lock.json
+          cd ../.veriops/frontend-evidence
+          sha256sum sbom.cdx.json package-lock.json > SHA256SUMS
         working-directory: frontend
       - run: npm run build
         working-directory: frontend
@@ -72,7 +95,12 @@ jobs:
       - run: npm run test:e2e
         working-directory: frontend
       - run: python -m pytest -q integration/test_playwright_real.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: frontend-resolved-evidence
+          path: .veriops/frontend-evidence/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: failure()
         with:
           name: browser-test-results
@@ -81,22 +109,23 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.13'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: '17'
           cache: maven
           cache-dependency-path: docker/sandbox-jvm-fixture/pom.xml
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
           gradle-version: '8.14.3'
       - run: python -m pip install -e '.[test]'
@@ -123,7 +152,7 @@ jobs:
     environment: qa
     services:
       postgres:
-        image: postgres:16
+        image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
         env:
           POSTGRES_USER: qa
           POSTGRES_PASSWORD: qa-ci-only
@@ -136,18 +165,20 @@ jobs:
     env:
       VERIOPS_QA_DSN: postgresql://qa:qa-ci-only@127.0.0.1:5432/veriops_qa
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.13'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
       - run: python -m pip install -e '.[test,enterprise,mcp]'
       - run: node --check integrations/vscode/extension.js
-      - run: npm install --no-audit --no-fund
+      - name: Install frozen frontend dependencies
+        run: npm ci --no-audit --no-fund
         working-directory: frontend
       - run: npm run build
         working-directory: frontend
@@ -158,18 +189,25 @@ jobs:
           VERIOPS_QA_BROWSER: '1'
 
   docker-local:
+    permissions:
+      contents: read
+      packages: read
+    env:
+      FIXTURE_DIGEST: ${{ vars.VERIOPS_JVM_FIXTURE_DIGEST }}
     concurrency:
       group: veriops-jvm-fixture-${{ github.event.pull_request.head.sha || github.sha }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Build default local image
         run: docker build -t veriops:local .
       - name: Verify local Docker lifecycle
         run: python3 scripts/smoke_docker.py veriops:local
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.13'
       - run: python -m pip install -e '.[test]'
@@ -185,11 +223,27 @@ jobs:
         run: |
           export VERIOPS_TEST_SANDBOX_IMAGE=$(docker image inspect --format '{{.Id}}' veriops:local)
           python -m pytest -q tests/test_isolated_adapters.py
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Pull approved immutable JVM fixture
+        if: env.FIXTURE_DIGEST != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$FIXTURE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          image="ghcr.io/ashvins1912/veriops-jvm-fixture@$FIXTURE_DIGEST"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          docker pull "$image"
+          expected=$(git ls-tree HEAD docker/sandbox-jvm.Dockerfile docker/sandbox-jvm-fixture | sha256sum | cut -d ' ' -f 1)
+          actual=$(docker image inspect --format '{{index .Config.Labels "org.veriops.fixture-inputs"}}' "$image")
+          test "$expected" = "$actual"
+          docker tag "$image" veriops:jvm-fixture
       - name: Build reviewed JVM fixture (first attempt)
+        if: env.FIXTURE_DIGEST == ''
         id: jvm_first
         continue-on-error: true
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           file: docker/sandbox-jvm.Dockerfile
@@ -202,7 +256,7 @@ jobs:
         run: sleep "$((60 + RANDOM % 30))"
       - name: Retry reviewed JVM fixture build
         if: steps.jvm_first.outcome == 'failure'
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           file: docker/sandbox-jvm.Dockerfile
@@ -227,10 +281,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.13'
       - run: python -m pip install -e '.[test]'
@@ -240,15 +295,19 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Prepare reviewed PostgreSQL fixture image
-        run: docker pull postgres:16
+        run: |
+          docker pull postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+          docker tag postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a postgres:16
       - name: Verify isolated logical backup and restore
         run: |
           mkdir -p .veriops/recovery-qa
           python3 scripts/postgres_recovery_qa.py > .veriops/recovery-qa/result.json
           cat .veriops/recovery-qa/result.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: postgres-recovery-qa
           path: .veriops/recovery-qa/result.json
