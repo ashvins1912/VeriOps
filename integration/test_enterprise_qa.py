@@ -1024,3 +1024,39 @@ def test_run_history_cursor_is_consistent_for_equal_timestamps(tmp_path):
     assert found==expected and cursor is None
     for ident in ids:
         store.cancel_queued(tenant,ident,"qa")
+
+
+def test_postgres_expand_contract_synthetic_version_skew():
+    """Exercise actual PostgreSQL using only a session-local temporary table.
+
+    Two reviewed query shapes stand in for N and N-1 application adapters.
+    This is not a concurrent production deployment or a lock-load benchmark.
+    """
+    import psycopg
+    from psycopg import errors
+    from veriops.rollout_compatibility_gate import sql_changes
+    expand="ALTER TABLE veriops_skew_fixture ADD COLUMN note TEXT;"
+    contract="ALTER TABLE veriops_skew_fixture DROP COLUMN legacy;"
+    assert sql_changes("db/migrations/V2__expand.sql",expand)==([],False)
+    assert sql_changes("db/migrations/V3__contract.sql",contract)[0][0]["policy_block"]
+    with psycopg.connect(DSN) as conn:
+        conn.execute("SET LOCAL statement_timeout = '5s'")
+        conn.execute("SET LOCAL lock_timeout = '2s'")
+        conn.execute("CREATE TEMP TABLE veriops_skew_fixture (id INTEGER PRIMARY KEY, legacy TEXT NOT NULL) ON COMMIT DROP")
+        conn.execute("INSERT INTO pg_temp.veriops_skew_fixture (id,legacy) VALUES (%s,%s)",(1,"old"))
+        conn.execute("ALTER TABLE pg_temp.veriops_skew_fixture ADD COLUMN note TEXT")
+        # Old writer -> new reader: newly added nullable field remains compatible.
+        conn.execute("INSERT INTO pg_temp.veriops_skew_fixture (id,legacy) VALUES (%s,%s)",(2,"old writer"))
+        assert conn.execute("SELECT legacy,note FROM pg_temp.veriops_skew_fixture WHERE id=2").fetchone()==("old writer",None)
+        # New writer -> old reader: dual-write preserves the old contract.
+        conn.execute("INSERT INTO pg_temp.veriops_skew_fixture (id,legacy,note) VALUES (%s,%s,%s)",(3,"old representation","new representation"))
+        assert conn.execute("SELECT legacy FROM pg_temp.veriops_skew_fixture WHERE id=3").fetchone()==("old representation",)
+        assert conn.execute("SELECT legacy,note FROM pg_temp.veriops_skew_fixture WHERE id=1").fetchone()==("old",None)
+        # Negative control: premature contract breaks old readers. Roll back
+        # the nested transaction even if the test fails.
+        with pytest.raises(errors.UndefinedColumn):
+            with conn.transaction():
+                conn.execute("ALTER TABLE pg_temp.veriops_skew_fixture DROP COLUMN legacy")
+                conn.execute("SELECT legacy FROM pg_temp.veriops_skew_fixture WHERE id=1")
+        assert conn.execute("SELECT legacy FROM pg_temp.veriops_skew_fixture WHERE id=1").fetchone()==("old",)
+        assert conn.execute("SELECT count(*) FROM pg_temp.veriops_skew_fixture").fetchone()==(3,)
