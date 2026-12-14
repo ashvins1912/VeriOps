@@ -1,4 +1,5 @@
 import React,{useEffect,useId,useState} from 'react';
+import {flushSync} from 'react-dom';
 
 const icons={
  overview:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
@@ -22,7 +23,12 @@ export function NavIcon({name}){return <svg className="ux-icon" width="18" heigh
 export function WorkspaceNav({groups,current,onNavigate,label,mainId}){
  const [expanded,setExpanded]=useState(false);
  const id=useId();
- function go(item){onNavigate(item.id);setExpanded(false);requestAnimationFrame(()=>document.getElementById(mainId)?.querySelector('h1')?.focus())}
+ function go(item){
+  // Commit navigation before moving focus. A deferred animation callback can
+  // otherwise steal focus from a control activated immediately after navigation.
+  flushSync(()=>{onNavigate(item.id);setExpanded(false)});
+  document.getElementById(mainId)?.querySelector('h1')?.focus();
+ }
  return <div className="ux-navigation">
   <button type="button" className="ux-mobile-menu" aria-expanded={expanded} aria-controls={id} onClick={()=>setExpanded(v=>!v)}><NavIcon name="menu"/> Navigation <span aria-hidden="true">{expanded?'−':'+'}</span></button>
   <nav id={id} className={'ux-nav '+(expanded?'is-expanded':'')} aria-label={label}>
