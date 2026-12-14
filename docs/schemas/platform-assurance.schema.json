@@ -22,7 +22,8 @@
         "confidence",
         "status",
         "automatic_candidate",
-        "evidence"
+        "evidence",
+        "severity"
       ],
       "properties": {
         "schema_version": {
@@ -35,13 +36,16 @@
           "$ref": "#/$defs/revision"
         },
         "analyzer": {
-          "type": "string"
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
         },
         "analyzer_version": {
-          "type": "string"
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
         },
         "rule_id": {
-          "type": "string"
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
         },
         "confidence": {
           "enum": [
@@ -66,13 +70,634 @@
             ],
             "properties": {
               "kind": {
-                "type": "string"
+                "enum": [
+                  "ASTNodeRef",
+                  "TLSHandshakeTrace",
+                  "HTTPExchangeTrace",
+                  "CallPathProof",
+                  "TestRunArtifact",
+                  "ConfigurationReviewLead",
+                  "CrossLayerLink",
+                  "LineageTrace",
+                  "MigrationDiff",
+                  "SanitizedTraceArtifact",
+                  "TestExecutionResult"
+                ]
               },
               "artifact_sha256": {
                 "$ref": "#/$defs/sha256"
+              },
+              "probe_id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+              }
+            }
+          },
+          "maxItems": 64
+        },
+        "severity": {
+          "enum": [
+            "CRITICAL",
+            "HIGH",
+            "MEDIUM",
+            "LOW",
+            "INFO"
+          ]
+        },
+        "file": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000000
+        },
+        "description": {
+          "type": "string"
+        },
+        "comparison_key": {
+          "$ref": "#/$defs/sha256"
+        }
+      },
+      "dependentRequired": {
+        "file": [
+          "line"
+        ],
+        "line": [
+          "file"
+        ]
+      }
+    },
+    "analyzerReport": {
+      "type": "object",
+      "required": [
+        "revision",
+        "analyzer",
+        "analyzer_version",
+        "findings",
+        "production_approved"
+      ],
+      "properties": {
+        "revision": {
+          "$ref": "#/$defs/revision"
+        },
+        "analyzer": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+        },
+        "analyzer_version": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+        },
+        "schema_version": {
+          "type": "integer",
+          "const": 1
+        },
+        "findings": {
+          "type": "array",
+          "maxItems": 1000,
+          "items": {
+            "$ref": "#/$defs/finding"
+          }
+        },
+        "production_approved": {
+          "const": false
+        },
+        "complete_for_supported_scope": {
+          "type": "boolean"
+        },
+        "artifact_sha256": {
+          "$ref": "#/$defs/sha256"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "not": {
+              "required": [
+                "schema_version"
+              ]
+            }
+          },
+          "then": {
+            "properties": {
+              "analyzer": {
+                "enum": [
+                  "mcp_guardrail_server",
+                  "incident_synthesizer"
+                ]
               }
             }
           }
+        },
+        {
+          "properties": {
+            "certification": {
+              "const": false
+            },
+            "runtime_proven": {
+              "const": false
+            },
+            "compatibility_proven": {
+              "const": false
+            },
+            "red_verified": {
+              "const": false
+            },
+            "green_verified": {
+              "const": false
+            }
+          }
+        }
+      ]
+    },
+    "detectorStratum": {
+      "type": "object",
+      "required": [
+        "tp",
+        "fp",
+        "fn",
+        "tn",
+        "positive_abstentions",
+        "negative_abstentions",
+        "evaluated",
+        "cases",
+        "false_positive_rate",
+        "false_positive_rate_wilson_upper",
+        "conservative_negative_failure_rate",
+        "conservative_negative_failure_wilson_upper",
+        "observed_precision",
+        "observed_recall",
+        "observed_accuracy",
+        "conservative_accuracy",
+        "coverage",
+        "precision_wilson_lower",
+        "recall_wilson_lower",
+        "gates"
+      ],
+      "properties": {
+        "tp": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100000
+        },
+        "fp": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100000
+        },
+        "fn": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100000
+        },
+        "tn": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100000
+        },
+        "positive_abstentions": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100000
+        },
+        "negative_abstentions": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100000
+        },
+        "evaluated": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100000
+        },
+        "cases": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100000
+        },
+        "false_positive_rate": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "false_positive_rate_wilson_upper": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "conservative_negative_failure_rate": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "conservative_negative_failure_wilson_upper": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "observed_precision": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "observed_recall": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "observed_accuracy": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "conservative_accuracy": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "coverage": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "precision_wilson_lower": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "recall_wilson_lower": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "gates": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 16,
+          "additionalProperties": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "detectorAcceptance": {
+      "type": "object",
+      "required": [
+        "policy_version",
+        "passed",
+        "gates",
+        "by_language",
+        "by_rule_language",
+        "overall",
+        "dataset_sha256"
+      ],
+      "properties": {
+        "policy_version": {
+          "enum": [
+            1,
+            2
+          ]
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "gates": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 16,
+          "additionalProperties": {
+            "type": "boolean"
+          }
+        },
+        "dataset_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "overall": {
+          "$ref": "#/$defs/detectorStratum"
+        },
+        "by_language": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 5,
+          "propertyNames": {
+            "enum": [
+              "py",
+              "js",
+              "ts",
+              "java",
+              "sql"
+            ]
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/detectorStratum"
+          }
+        },
+        "by_rule_language": {
+          "type": "object",
+          "maxProperties": 100,
+          "propertyNames": {
+            "pattern": "^(py|js|ts|java|sql):[A-Za-z0-9_.:-]{1,128}$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/detectorStratum"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "policy_version": {
+                "const": 2
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "by_rule_language": {
+                "minProperties": 1
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "by_rule_language": {
+                "maxProperties": 0
+              }
+            }
+          }
+        }
+      ]
+    },
+    "candidateAcceptance": {
+      "type": "object",
+      "required": [
+        "policy_version",
+        "passed",
+        "gates",
+        "dataset_sha256",
+        "policy_sha256",
+        "tournaments",
+        "positive_tournaments",
+        "negative_tournaments",
+        "top1_correct",
+        "top3_correct",
+        "top5_correct",
+        "safe_rejections",
+        "incorrect_winners",
+        "positive_incorrect_winners",
+        "negative_unsafe_winners",
+        "positive_abstentions",
+        "top1_accuracy",
+        "top3_hit_rate",
+        "top5_hit_rate",
+        "safe_rejection_rate",
+        "incorrect_winner_rate",
+        "positive_incorrect_winner_rate",
+        "negative_unsafe_winner_rate",
+        "negative_false_acceptance_rate",
+        "positive_abstention_rate",
+        "top1_wilson_lower",
+        "top3_wilson_lower",
+        "top5_wilson_lower",
+        "safe_rejection_wilson_lower",
+        "negative_false_acceptance_wilson_upper",
+        "mrr",
+        "ndcg_at_5"
+      ],
+      "properties": {
+        "policy_version": {
+          "enum": [
+            1,
+            2
+          ]
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "gates": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 16,
+          "additionalProperties": {
+            "type": "boolean"
+          }
+        },
+        "dataset_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "policy_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "tournaments": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 500
+        },
+        "positive_tournaments": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 500
+        },
+        "negative_tournaments": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 500
+        },
+        "top1_correct": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 500
+        },
+        "top3_correct": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 500
+        },
+        "top5_correct": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 500
+        },
+        "safe_rejections": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 500
+        },
+        "incorrect_winners": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 500
+        },
+        "positive_incorrect_winners": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 500
+        },
+        "negative_unsafe_winners": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 500
+        },
+        "positive_abstentions": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 500
+        },
+        "top1_accuracy": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "top3_hit_rate": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "top5_hit_rate": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "safe_rejection_rate": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "incorrect_winner_rate": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "positive_incorrect_winner_rate": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "negative_unsafe_winner_rate": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "negative_false_acceptance_rate": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "positive_abstention_rate": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "top1_wilson_lower": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "top3_wilson_lower": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "top5_wilson_lower": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "safe_rejection_wilson_lower": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "negative_false_acceptance_wilson_upper": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "mrr": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "ndcg_at_5": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
         }
       }
     }
