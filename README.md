@@ -26,7 +26,7 @@ VeriOps is a verification-first engineering platform for real committed reposito
 | Identity | Optional operator/viewer tokens, trusted single-user access if absent | Tenant admin, QA, operator, viewer; optional pinned JWT and SSO |
 | Repository import | Local checkout; HTTPS branch/tag/SHA; shallow/full; sync and managed removal | Admin-only approved server checkout; opt-in HTTPS shallow explicit-branch remote import |
 | Scanning | Read-only source audit, local history and milestones | Durable exact-revision scan jobs, fenced workers, cancellation |
-| QA Lab | Universal local workspace, profiles and bounded authorized active QA | Sixteen committed-source operations; durable QA jobs and exportable evidence |
+| QA Lab | Universal local workspace, profiles and bounded authorized active QA | Twenty-five committed-source operations; durable QA jobs and exportable evidence |
 | Candidate verification | Reviewed RED/PATCH/GREEN recipe, native or offline Docker adapters, narrow scoped repair | Opt-in scoped repair on independently approved commit/image |
 | AI and Jira | Optional configured providers, explicit source-disclosure consent, offline or configured Jira | Offline requirements review; no live tenant AI/Jira credentials |
 | Workspaces | Multi-repository grouping and declared contracts | Tenant application groups; each QA job remains single-project |
@@ -120,7 +120,7 @@ Admin is tenant-scoped, not an infrastructure administrator. QA and operator hav
 
 **Operator workflow:** scan and monitor approved projects, inspect results, cancel eligible runs, request approved verification. **Viewer workflow:** sign in, read/export tenant evidence, no mutation or execution. **Sign-out:** enterprise bearer tokens live in browser memory and are cleared on sign-out or refresh; this is not remote IdP logout. Local access tokens use browser-tab session storage when configured.
 
-### Enterprise QA Lab: all sixteen operations
+### Enterprise QA Lab: all twenty-five operations
 
 Open QA Lab, select repository and full 40-character commit SHA, select operation, supply additional inputs below, queue the job, and inspect or export the completed result in Audit runs > Evidence. All require admin/QA/operator. The built-in benchmark uses authored fixtures, not customer data.
 
@@ -142,6 +142,17 @@ Open QA Lab, select repository and full 40-character commit SHA, select operatio
 | runtime-shield | — | Review-only security templates |
 | jira-verify | Offline acceptance criteria text | Requirement traceability, not live Jira |
 | incident-guard | Redacted incident text | Regression planning |
+| security-perimeter | Revision | Static perimeter and transport configuration review |
+| reachability-triage | Revision | Conservative call-path evidence |
+| perimeter-recheck | Base commit | Same-rule configuration replay |
+| assurance-report | Revision | Unsigned evidence manifest |
+| fullstack-lineage | Committed lineage manifest | UI/API/DB/event contract and privacy review |
+| lineage-recheck | Base commit | Same-rule lineage replay |
+| compliance-verifier | Committed compliance manifest | Declared erasure and storage policy review |
+| incident-synthesizer | Reviewed sanitized incident manifest | Generated regression test and sibling review leads |
+| rollout-compatibility | N-1 base commit | Expand-only migration policy and contract skew review |
+
+See [Enterprise assurance extensions](docs/ENTERPRISE_ASSURANCE.md) for architecture, MCP registration, manifest formats, closed-loop workflow, validation and limitations.
 
 Example: compare a Spring Boot service's API before and after a release using contract-diff, then review affected consumers; analyze database migrations; create a deterministic failing test and verify a reviewed fix locally. A React/TypeScript project can use static inventory, semantic syntax and Playwright verification; prepare the exact dependencies in an approved image. An AI service can use AIBOM and AI policies without configuring a model provider.
 
