@@ -232,3 +232,28 @@ def test_live_tls_handshake_expiry_hostname_and_rate_limit(tmp_path,monkeypatch)
     assert valid["expiry_severity"]=="CRITICAL"
     assert valid["certificate_sha256"]==hashlib.sha256(cert.public_bytes(serialization.Encoding.DER)).hexdigest()
     assert probe("wrong.example.invalid")["status"]=="certificate_verification_failed"
+
+
+def test_impact_includes_complete_compiler_calls_and_old_dependencies(tmp_path):
+    import subprocess
+    from veriops.semantic_index import affected
+    def git(*args):
+        return subprocess.check_output(["git","-C",str(tmp_path),*args],text=True).strip()
+    git("init","-q")
+    target=tmp_path/"Service.java";target.write_text("class Service {}\n")
+    git("add",".");git("-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","old")
+    base=git("rev-parse","HEAD")
+    target.write_text("class Service { int value = 1; }\n")
+    git("add",".");git("-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","new")
+    head=git("rev-parse","HEAD")
+    def snapshot(root,ref):
+        java={"status":"checked","errors":0,"skipped":0,"internal_calls":[{"from":"Controller.java","to":"Service.java","evidence":"compiler_resolved_declaration"}]} if ref==base else {"status":"checked","errors":0,"skipped":0,"internal_calls":[]}
+        ts={"status":"partial","errors":0,"skipped":1,"internal_calls":[{"from":"Unproven.ts","to":"Service.java","evidence":"compiler_resolved_declaration"}]}
+        return {"revision":ref,"imports":[{"from":"tests/controller.spec.ts","to":"Controller.java"}],"calls":[],"compiler_index":{"semantic_checks":{"java":java,"typescript":ts}}}
+    result=affected(tmp_path,base,ref=head,indexer=snapshot)
+    assert result["changed"]==["Service.java"]
+    assert set(result["affected"])=={"Service.java","Controller.java","tests/controller.spec.ts"}
+    assert result["semantic_call_edges"]==1
+    assert result["suggested_tests"]==["tests/controller.spec.ts"]
+    assert result["full_regression_required"] is True
+    assert all(not row["complete"] for row in result["semantic_coverage"] if row["language"]=="typescript")
