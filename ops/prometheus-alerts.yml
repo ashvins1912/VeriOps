@@ -15,3 +15,24 @@ groups:
           severity: warning
         annotations:
           summary: "VeriOps worker lease has expired"
+      - alert: VeriOpsHttpErrorRateHigh
+        expr: |
+          (
+            sum by (job, instance) (rate(veriops_http_requests_total{status_class="5xx"}[5m]))
+            /
+            sum by (job, instance) (rate(veriops_http_requests_total[5m]))
+          ) > 0.05
+          and on (job, instance)
+          sum by (job, instance) (rate(veriops_http_requests_total[5m])) >= 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "VeriOps HTTP error rate exceeds five percent"
+      - alert: VeriOpsMetricsUnavailable
+        expr: up{job="veriops"} == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "VeriOps metrics target is unavailable"
