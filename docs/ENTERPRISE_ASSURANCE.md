@@ -55,7 +55,7 @@ sequenceDiagram
 | assurance-report | Unsigned canonical manifest for perimeter, reachability and lineage reports |
 | fullstack-lineage | Explicit TypeScript, FastAPI, selected SQL and flat event contracts |
 | lineage-recheck | Same lineage manifest and same rule set across revisions |
-| compliance-verifier | Declared sensitive SQL storage and direct Python purge call inventory |
+| compliance-verifier | Declared sensitive SQL storage, direct Python purge calls and optional storage region/encryption metadata |
 | incident-synthesizer | Reviewed sanitized KeyError frame and generated test text |
 | rollout-compatibility | Explicit base/head migration policy plus OpenAPI and declared event comparisons |
 
@@ -103,7 +103,7 @@ Commit a root-level `veriops-compliance.json` with an organization-reviewed inve
 }
 ```
 
-The verifier compares sensitive-named columns in selected CREATE TABLE declarations against direct subject-argument calls in the named Python function. It emits a review lead for missing declared coverage, including both service and DB coordinates. Direct calls do not prove deletion, data inventory completeness, lawful retention, region or encryption. This is an engineering control check, not a certification of GDPR, DPDP, PCI DSS or HIPAA compliance. Cloud and cache proof, live erasure tests and legal/privacy review remain necessary.
+The verifier compares sensitive-named columns in selected CREATE TABLE declarations against direct subject-argument calls in the named Python function. It emits a review lead for missing declared coverage, including both service and DB coordinates. Direct calls do not prove deletion, data inventory completeness or lawful retention. An optional storage_configs array (up to 20 entries) can select a flat JSON deployment metadata file and a reviewed region allowlist, e.g. {"file":"infra/storage.json","allowed_regions":["ap-south-1"]}. The selected file must contain region, encrypted (boolean) and algorithm fields on separate lines; the scanner checks the declared region and encryption algorithm, but not actual deployed cloud state. This is an engineering control check, not a certification of GDPR, DPDP, PCI DSS or HIPAA compliance. Cloud and cache proof, live erasure tests and legal/privacy review remain necessary.
 
 ## Incident workflow
 
