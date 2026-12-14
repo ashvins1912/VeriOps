@@ -92,7 +92,7 @@ class OidcVerifier:
                 return None
             mapped=self.principals.get(claims["sub"])
             return dict(mapped) if mapped else None
-        except (jwt.PyJWTError,ValueError,TypeError,OverflowError):
+        except (jwt.PyJWTError,ValueError,TypeError,OverflowError,RecursionError):
             return None
 
 def configured_verifier():

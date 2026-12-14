@@ -3,9 +3,8 @@ on:
   workflow_dispatch:
   push:
     branches: [main, hardening/security-evidence-closure]
-    paths: ["constraints/**", "frontend/package-lock.json", "scripts/dependency_advisory_qa.py", ".github/workflows/dependency-advisory-qa.yml"]
   pull_request:
-    paths: ["constraints/**", "frontend/package-lock.json", "scripts/dependency_advisory_qa.py", ".github/workflows/dependency-advisory-qa.yml"]
+    types: [opened, synchronize, reopened, ready_for_review]
 permissions:
   contents: read
 jobs:

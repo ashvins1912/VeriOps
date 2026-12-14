@@ -48,6 +48,16 @@ def check(root):
         names={events} if isinstance(events,str) else set(events) if isinstance(events,(dict,list)) else set()
         if names&{"pull_request_target","workflow_run"}:
             raise ValueError("Privileged cross-trust workflow trigger: "+path.name)
+        if path.name in {"supply-chain-security-qa.yml","dependency-advisory-qa.yml"}:
+            if not isinstance(events,dict) or not {"push","pull_request"}<=set(events):
+                raise ValueError("Security workflows must run on push and PR.")
+            for event in ("push","pull_request"):
+                config=events[event]
+                if config is not None and (not isinstance(config,dict) or set(config)&{"paths","paths-ignore"}):
+                    raise ValueError("Security workflow path filter can bypass acceptance.")
+            pr=events["pull_request"]
+            if not isinstance(pr,dict) or set(pr)!={"types"} or set(pr["types"])!={"opened","synchronize","reopened","ready_for_review"}:
+                raise ValueError("All candidate PR security events required.")
         for name,job in workflow["jobs"].items():
             permissions=job.get("permissions",{"contents":"read"})
             allowed={"contents":"read","packages":"read"} if path.name=="ci.yml" and name=="docker-local" else {"contents":"read"}

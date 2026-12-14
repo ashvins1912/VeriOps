@@ -3,9 +3,8 @@ on:
   workflow_dispatch:
   push:
     branches: [main, hardening/security-evidence-closure]
-    paths: ["Dockerfile", "docker/**", "constraints/**", "pyproject.toml", "frontend/package-lock.json", "scripts/wheel_hash_evidence.py", ".github/workflows/supply-chain-security-qa.yml"]
   pull_request:
-    paths: ["Dockerfile", "docker/**", "constraints/**", "pyproject.toml", "frontend/package-lock.json", "scripts/wheel_hash_evidence.py", ".github/workflows/supply-chain-security-qa.yml"]
+    types: [opened, synchronize, reopened, ready_for_review]
 permissions:
   contents: read
 jobs:

@@ -65,3 +65,11 @@ def test_workflow_policy_rejects_privileged_triggers_and_checkout_overrides(tmp_
     with pytest.raises(ValueError,match="trust override"):check(tmp_path)
     f.write_text("on: push"+tail.replace("    steps:","    container: python:3.13\n    steps:"))
     with pytest.raises(ValueError,match="Unpinned container"):check(tmp_path)
+
+
+def test_security_workflow_path_filters_are_not_allowed(tmp_path):
+    check=runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts"/"workflow_source_policy.py"))["check"]
+    d=tmp_path/".github"/"workflows";d.mkdir(parents=True)
+    path=d/"dependency-advisory-qa.yml"
+    path.write_text("on:\n  push: {}\n  pull_request:\n    paths: ['constraints/**']\npermissions: {contents: read}\njobs:\n  test:\n    steps: []\n")
+    with pytest.raises(ValueError,match="path filter"):check(tmp_path)
