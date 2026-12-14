@@ -70,6 +70,11 @@ try:
     reject("/api/health",403,{"Origin":"https://evil.example"})
     assert docker("exec",NAME,"id","-u",capture=True).stdout.strip()=="10001"
     docker("exec",NAME,"python","-c","import yaml,pytest,mcp")
+    # The experimental x86_64 local runtime uses the reviewed uv installer.
+    if docker("exec",NAME,"uname","-m",capture=True).stdout.strip()=="x86_64":
+        assert docker("exec",NAME,"uv","--version",capture=True).stdout.strip()=="uv 0.13.15"
+        docker("exec",NAME,"uv","--no-config","pip","check","--offline","--python","/opt/veriops-venv/bin/python")
+        docker("exec",NAME,"python","-c","import importlib.util; assert importlib.util.find_spec('pip') is None")
     docker("exec",NAME,"node","--version")
     assert docker("exec",NAME,"npm","--version",capture=True).stdout.strip()=="11.21.3"
     assert docker("exec",NAME,"npx","--version",capture=True).stdout.strip()=="11.21.3"

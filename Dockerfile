@@ -47,6 +47,7 @@ CMD ["serve","--host","0.0.0.0","--port","8080"]
 
 FROM runtime AS local
 COPY constraints/ci-linux-py3.12-hashed.txt /tmp/local-python-hashed.txt
+COPY constraints/uv-runtime-hashed.txt /tmp/uv-runtime-hashed.txt
 COPY --from=frontend /usr/local/bin/node /usr/local/bin/node
 COPY --from=frontend /opt/reviewed-npm/lib/node_modules/npm /usr/local/lib/node_modules/npm
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
@@ -59,7 +60,15 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
       && python -m pip --isolated install --no-cache-dir --index-url https://pypi.org/simple --no-build-isolation '.[test,mcp]'; \
     fi \
  && python -m pip check \
- && rm /tmp/local-python-hashed.txt \
+ && if [ "$(uname -m)" = "x86_64" ]; then \
+      python -m pip --isolated install --no-cache-dir --index-url https://pypi.org/simple --only-binary=:all: --require-hashes --no-deps -r /tmp/uv-runtime-hashed.txt \
+      && test "$(uv --version)" = "uv 0.13.15" \
+      && uv --no-config pip check --offline --python /opt/veriops-venv/bin/python \
+      && python -m pip uninstall -y pip \
+      && python -c "import importlib.util; assert importlib.util.find_spec('pip') is None" \
+      && uv --no-config pip check --offline --python /opt/veriops-venv/bin/python; \
+    fi \
+ && rm /tmp/local-python-hashed.txt /tmp/uv-runtime-hashed.txt \
  && install -d -m 0700 -o 10001 -g 10001 /app/.veriops
 # Browser QA is included by default; skip only for a smaller static/CLI image.
 ARG INSTALL_BROWSER=1
