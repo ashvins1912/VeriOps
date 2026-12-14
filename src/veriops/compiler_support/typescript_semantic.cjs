@@ -28,7 +28,7 @@ if(errors===0){
     const from=ids.get(normalize(source.fileName));
     if(from===undefined)continue;
     function visit(node){
-      if(ts.isCallExpression(node)){
+      if(ts.isCallExpression(node)||ts.isNewExpression(node)){
         const signature=checker.getResolvedSignature(node);
         const declaration=signature&&signature.getDeclaration();
         const to=declaration&&ids.get(normalize(declaration.getSourceFile().fileName));
