@@ -73,6 +73,21 @@ try:
     docker("exec",NAME,"node","--version")
     assert docker("exec",NAME,"npm","--version",capture=True).stdout.strip()=="11.21.3"
     assert docker("exec",NAME,"npx","--version",capture=True).stdout.strip()=="11.21.3"
+    # Exercise the actual bundled npm tar implementation, not just --version.
+    # Only disposable, dependency-free synthetic packages; no registry access.
+    docker("exec",NAME,"sh","-ec",'''d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
+mkdir "$d/package" "$d/consumer"
+cd "$d/package"
+printf '%s\\n' '{"name":"veriops-smoke-package","version":"1.0.0","main":"index.js"}' > package.json
+printf '%s\\n' 'module.exports = 42;' > index.js
+npm pack --offline --ignore-scripts --pack-destination "$d" >/dev/null
+cd "$d/consumer"
+printf '%s\\n' '{"name":"veriops-smoke-consumer","version":"1.0.0","private":true}' > package.json
+npm install --offline --ignore-scripts --no-audit --no-fund "$d/veriops-smoke-package-1.0.0.tgz"
+node -e "if(require('veriops-smoke-package')!==42)process.exit(1)"
+npm ci --offline --ignore-scripts --no-audit --no-fund
+node -e "if(require('veriops-smoke-package')!==42)process.exit(1)"
+''')
     docker("exec",NAME,"node","-e","const {chromium}=require('/app/frontend/node_modules/playwright'); (async()=>{const b=await chromium.launch({headless:true}); const p=await b.newPage(); await p.setContent('<h1>ready</h1>'); if(await p.locator('h1').textContent()!=='ready')throw Error('browser'); await b.close()})().catch(e=>{console.error(e);process.exit(1)})")
     # Real disposable committed source, only for QA. No seed data is shipped.
     path="/app/.veriops/smoke-repository"
