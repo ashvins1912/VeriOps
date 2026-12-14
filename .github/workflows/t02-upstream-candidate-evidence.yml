@@ -80,15 +80,19 @@ jobs:
                   raise ValueError("Unexpected distribution tags")
               stable = set()
               for tag, value in tags.items():
-                  if isinstance(value,str) and re.fullmatch(r"[0-9]+\\.[0-9]+\\.[0-9]+",value) and version(value)[0] in (11,12,13):
+                  if isinstance(value,str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",value) and version(value)[0] in (11,12,13):
                       stable.add(value)
               selected = sorted(stable, key=version, reverse=True)[:6]
+              if not selected:
+                  raise ValueError("No stable supported distribution tags selected")
               rows=[]
               for v in selected:
                   try:
                       rows.append(npm_candidate(v))
                   except Exception as exc:
                       rows.append({"version":v,"error_type":type(exc).__name__})
+              if any("error_type" in row for row in rows):
+                  raise ValueError("One or more selected archives could not be inspected")
               return {"selected_versions":selected,"distributions":rows,
                       "fixed_tar_candidate_identified":any(row.get("tar_meets_reported_floor") is True for row in rows),
                       "scope":"Stable distribution tags, archive evidence only; no compatibility or security clearance."}
