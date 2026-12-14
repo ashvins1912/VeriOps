@@ -45,3 +45,17 @@ def test_receipt_metadata_scoping_and_project_deletion(tmp_path):
     with state.edit_projects(ns) as projects:
         projects["a"]={"id":"a"}
     assert state.remediation_history(ns,"a")==[]
+
+def test_async_binding_relevance():
+    from veriops.defect_analyzer import analyze_sources
+    cases=[
+        ("async def f():\n    return 1\nasync def g():\n    f()\n",True),
+        ("async def f():\n    return 1\ndef g(f):\n    f()\n",False),
+        ("async def f():\n    return 1\ndef g():\n    f=lambda: 1\n    f()\n",False),
+        ("async def f():\n    return 1\nf=lambda: 2\ndef g():\n    f()\n",False),
+        ("@wrapper\nasync def f():\n    return 1\ndef g():\n    f()\n",False),
+        ("async def f():\n    return 1\ndef g():\n    def nested(f):\n        f()\n",False),
+        ("async def f():\n    return 1\ndef g():\n    f()\n",True),
+    ]
+    for source,expected in cases:
+        assert any(r["rule_id"]=="DEF-001" for r in analyze_sources([("src/example.py",source)])) is expected
