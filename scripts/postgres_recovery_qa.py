@@ -26,7 +26,10 @@ def ready(name):
     raise RuntimeError("Synthetic PostgreSQL did not become ready.")
 
 def sql(name,text):
-    return docker("exec","-i","-u","postgres",name,"psql","-X","-v","ON_ERROR_STOP=1","-Atq","-d","veriops_qa",input=text.encode())
+    try:
+        return docker("exec","-i","-u","postgres",name,"psql","-X","-v","ON_ERROR_STOP=1","-Atq","-d","veriops_qa",input=text.encode())
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError("Synthetic SQL failed: "+(exc.stderr or b"").decode("utf-8","replace")[:2000]) from exc
 
 def schema():
     module=ast.parse((Path(__file__).resolve().parents[1]/"src/veriops/enterprise.py").read_text())
@@ -68,14 +71,14 @@ def run():
         RAISE EXCEPTION 'Foreign key was not restored';
         EXCEPTION WHEN foreign_key_violation THEN NULL; END; END $$;""")
         # Restored idempotency and status constraints must also reject invalid rows.
-        sql(target,"""DO $ BEGIN
+        sql(target,"""DO $$ BEGIN
         BEGIN INSERT INTO runs(id,tenant_id,project_id,revision,trigger,request_key,fingerprint,status)
         VALUES ('duplicate','fixture','p','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','fixture','k','f','queued');
         RAISE EXCEPTION 'Idempotency constraint was not restored';
         EXCEPTION WHEN unique_violation THEN NULL; END;
         BEGIN UPDATE runs SET status='invalid' WHERE id='r';
         RAISE EXCEPTION 'Status constraint was not restored';
-        EXCEPTION WHEN check_violation THEN NULL; END; END $;""")
+        EXCEPTION WHEN check_violation THEN NULL; END; END $$;""")
         if json.loads(sql(target,query))!=before:raise ValueError("Failed writes changed restored fixture.")
         return {"constraint_checks":["foreign_key","idempotency_unique","status_check"],"passed":True,"snapshot_sha256":hashlib.sha256(snapshot).hexdigest(),"rows":after,"restore_seconds":round(time.monotonic()-restore_start,3),"total_seconds":round(time.monotonic()-started,3),"scope":"Synthetic isolated PostgreSQL schema/row/FK/idempotency/status logical restore; no production roles, ACLs, artifacts, PITR, RPO or HA certification."}
     finally:
