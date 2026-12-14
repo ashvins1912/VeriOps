@@ -62,7 +62,8 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && python -m pip check \
  && if [ "$(uname -m)" = "x86_64" ]; then \
       python -m pip --isolated install --no-cache-dir --index-url https://pypi.org/simple --only-binary=:all: --require-hashes --no-deps -r /tmp/uv-runtime-hashed.txt \
-      && test "$(uv --version)" = "uv 0.13.15" \
+      && python -c "from importlib.metadata import version; assert version('uv') == '0.13.15'" \
+      && uv --version \
       && uv --no-config pip check --offline --python /opt/veriops-venv/bin/python \
       && python -m pip uninstall -y pip \
       && python -c "import importlib.util; assert importlib.util.find_spec('pip') is None" \
