@@ -99,6 +99,9 @@ def main():
     candidate_bench.add_argument("--dataset",required=True)
     candidate_bench.add_argument("--acceptance",required=True)
     candidate_bench.add_argument("--output")
+    perf=commands.add_parser("performance-acceptance",help="Check a measured profile against a frozen operator policy")
+    for field in ("report","policy","policy-sha256"):perf.add_argument("--"+field,required=True)
+    perf.add_argument("--output")
     local_queue=commands.add_parser("local-scan-queue",help="Durable read-only local scan queue; worker executes at most one job")
     local_queue.add_argument("action",choices=["enqueue","work-once","status","cancel"])
     local_queue.add_argument("--project")
@@ -138,6 +141,10 @@ def main():
         if args.command=="candidate-benchmark":
             from .candidate_acceptance import evaluate_candidates
             result=evaluate_candidates(args.dataset,args.acceptance)
+            emit(result,args.output);return 0 if result["passed"] else 1
+        if args.command=="performance-acceptance":
+            from .performance_acceptance import evaluate
+            result=evaluate(args.report,args.policy,args.policy_sha256)
             emit(result,args.output);return 0 if result["passed"] else 1
         if args.command=="local-scan-queue":
             from .local_scan_queue import LocalScanQueue
