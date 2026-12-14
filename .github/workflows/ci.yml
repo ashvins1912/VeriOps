@@ -150,7 +150,7 @@ jobs:
     environment: qa
     services:
       postgres:
-        image: postgres:16
+        image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
         env:
           POSTGRES_USER: qa
           POSTGRES_PASSWORD: qa-ci-only
@@ -298,7 +298,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Prepare reviewed PostgreSQL fixture image
-        run: docker pull postgres:16
+        run: |
+          docker pull postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+          docker tag postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a postgres:16
       - name: Verify isolated logical backup and restore
         run: |
           mkdir -p .veriops/recovery-qa
