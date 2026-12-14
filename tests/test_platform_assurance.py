@@ -122,3 +122,15 @@ def test_rollout_drop_column_policy_and_safe_comments(repository):
     assert not rows and not unknown
     rows,_=sql_changes("db/migrations/V3.sql","ALTER TABLE orders ADD COLUMN note TEXT NOT NULL;\n")
     assert rows[0]["rule_id"]=="ROLLOUT_REQUIRED_COLUMN"
+
+
+def test_declared_storage_region_and_encryption():
+    from veriops.compliance_verifier import storage_review
+    policy={"file":"infra/storage.json","allowed_regions":["ap-south-1"]}
+    source=json.dumps({"region":"eu-west-1","encrypted":False,"algorithm":"none"},indent=2)
+    findings,observations=storage_review(policy,source,"a"*64)
+    assert {x["rule_id"] for x in findings}=={"STORAGE_REGION_DECLARATION","STORAGE_ENCRYPTION_DECLARATION"}
+    assert all(x["confidence"]=="HEURISTIC_UNVERIFIED" for x in findings)
+    fixed=json.dumps({"region":"ap-south-1","encrypted":True,"algorithm":"aws:kms"},indent=2)
+    findings,observations=storage_review(policy,fixed,"a"*64)
+    assert findings==[] and all(x["declared_check_passed"] is True for x in observations)
