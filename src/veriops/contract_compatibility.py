@@ -4,6 +4,19 @@ from .tracked import tracked
 from .security import redact_data
 import yaml
 
+class UniqueContractLoader(yaml.SafeLoader):
+    """Reject duplicate mapping keys instead of silently dropping a contract."""
+    def construct_mapping(self,node,deep=False):
+        mapping={}
+        for key_node,value_node in node.value:
+            key=self.construct_object(key_node,deep=deep)
+            try:
+                if key in mapping:raise ValueError("Duplicate contract key.")
+                mapping[key]=self.construct_object(value_node,deep=deep)
+            except TypeError:
+                raise ValueError("Unsupported contract key.") from None
+        return mapping
+
 METHODS={"get","post","put","patch","delete","head","options","trace"}
 def parse(source):
     # Avoid YAML aliases, explicit tags and deep nesting; no external references.
@@ -13,7 +26,7 @@ def parse(source):
         if isinstance(token,(yaml.tokens.BlockMappingStartToken,yaml.tokens.BlockSequenceStartToken,yaml.tokens.FlowMappingStartToken,yaml.tokens.FlowSequenceStartToken)):depth+=1
         if isinstance(token,(yaml.tokens.BlockEndToken,yaml.tokens.FlowMappingEndToken,yaml.tokens.FlowSequenceEndToken)):depth-=1
         if depth>40:raise ValueError("Contract nesting exceeds budget.")
-    value=yaml.safe_load(source)
+    value=yaml.load(source,Loader=UniqueContractLoader)
     if not isinstance(value,dict):raise ValueError("Contract object required.")
     return value
 
@@ -30,7 +43,7 @@ def compare(old,new):
         if direction=="response" and ar-br:add("CONTRACT_REQUIRED",where,"Previously required response property no longer guaranteed.")
         ap=a.get("properties",{});bp=b.get("properties",{})
         for name in sorted(ap.keys() & bp.keys()):schema(ap[name],bp[name],where+"/"+name,direction,depth+1)
-        if direction=="response" and ap.keys()-bp.keys():add("CONTRACT_PROPERTY",where,"Previously declared response property removed.")
+        if ap.keys()-bp.keys():add("CONTRACT_PROPERTY",where,"Previously declared response property removed." if direction=="response" else "Previously declared request property removed; review acceptance of old clients.")
         if "items" in a or "items" in b:schema(a.get("items",{}),b.get("items",{}),where+"/items",direction,depth+1)
         if "enum" in a or "enum" in b:
             if a.get("enum")!=b.get("enum"):add("CONTRACT_ENUM",where,"Enum changed; review accepted and emitted values.")
