@@ -739,6 +739,26 @@ def test_enterprise_role_import_and_access_lifecycle(tmp_path,monkeypatch):
             assert result.status_code==200,(operation,result.status_code,result.text[:1000])
             assert result.json()["operation"]==operation and result.json()["revision"]==ref
             assert "result" in result.json()
+            # The browser submits durable QA jobs, not the synchronous API.
+            # Exercise every operation via the actual worker and all role boundaries.
+            submitter=("admin","qa","operator")[OPERATIONS.index(operation)%3]
+            qheaders=headers(tokens[submitter])
+            queued=client.post("/v1/qa-runs",json=lab,headers=qheaders)
+            assert queued.status_code==202,(operation,queued.text)
+            job=queued.json();qid=job["id"]
+            assert job["kind"]=="qa" and job["revision"]==ref and job["operation"]==operation
+            assert client.post("/v1/qa-runs",json=lab,headers=qheaders).json()["id"]==qid
+            assert client.post("/v1/qa-runs",json=lab,headers=headers(tokens["viewer"])).status_code==403
+            assert client.post("/v1/qa-runs",json=lab,headers=headers(outside)).status_code==404
+            assert client.get("/v1/runs/"+qid,headers=headers(outside)).status_code==404
+            assert work_once(store),operation
+            for read_role in tokens:
+                done=client.get("/v1/runs/"+qid,headers=headers(tokens[read_role]))
+                assert done.status_code==200,(operation,read_role,done.text)
+                evidence=done.json()
+                assert evidence["status"]=="scanned",(operation,evidence.get("error"))
+                assert evidence["kind"]=="qa" and evidence["revision"]==ref and evidence["operation"]==operation
+                assert "result" in evidence and "qa_input" not in evidence
         queued_input={**payload,"operation":"defects"}
         qh=headers(tokens["qa"])
         queued=client.post("/v1/qa-runs",json=queued_input,headers=qh)
