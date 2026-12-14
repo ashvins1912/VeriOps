@@ -19,9 +19,29 @@ def list_default(node):
     if default.lineno!=node.lineno or first.lineno<=node.lineno or node.col_offset!=0:return None
     return name,default,first,call.args[0].value
 
+def _lexical_code(source):
+    # Preserve source coordinates. A lexical review is not a parser; mask
+    # comments and quoted literals before matching executable-looking tokens.
+    pattern = re.compile(r"""//[^\n]*|/\*[\s\S]*?(?:\*/|\Z)|\x22\x22\x22[\s\S]*?(?:\x22\x22\x22|\Z)|'(?:\\.|[^'\\])*'|\x22(?:\\.|[^\x22\\])*\x22|\x60(?:\\.|[^\x60\\])*\x60""")
+    return pattern.sub(lambda m: "".join("\n" if c=="\n" else " " for c in m[0]), source)
+
+def _loop_body_nodes(loop):
+    # Exclude separately executed nested function/class/lambda bodies.
+    stack=list(ast.iter_child_nodes(loop))
+    while stack:
+        node=stack.pop()
+        if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef,ast.Lambda)):
+            continue
+        yield node
+        stack.extend(ast.iter_child_nodes(node))
+
 def analyze_sources(items):
     hits=[]
+    seen=set()
     def add(path,line,rule,description,auto=False):
+        key=(path,line,rule,description,auto)
+        if key in seen:return
+        seen.add(key)
         hits.append({"file":path,"line":line,"rule_id":rule,"severity":"MEDIUM","remediation_principle":description,"automatic_candidate":auto})
     for path,source in items:
         if path.endswith(".py"):
@@ -38,7 +58,7 @@ def analyze_sources(items):
                         if isinstance(default,(ast.List,ast.Dict,ast.Set)):
                             add(path,default.lineno,"DEF-005","Mutable default persists across calls; establish intended isolation.",list_default(node) is not None)
                 if isinstance(node,(ast.For,ast.AsyncFor,ast.While)):
-                    for call in ast.walk(node):
+                    for call in _loop_body_nodes(node):
                         if isinstance(call,ast.Call) and isinstance(call.func,ast.Attribute) and call.func.attr in {"execute","executemany","query","fetchone","fetchall"}:
                             add(path,call.lineno,"DEF-004","Review per-iteration database I/O and batching.")
                 if isinstance(node,ast.Expr) and isinstance(node.value,ast.Call) and isinstance(node.value.func,ast.Name) and node.value.func.id=="open":
@@ -51,9 +71,10 @@ def analyze_sources(items):
                 if isinstance(node,ast.Attribute) and isinstance(node.value,ast.Constant) and node.value.value is None:
                     add(path,node.lineno,"DEF-002","Attribute access on a literal None.")
         elif path.endswith((".js",".ts",".jsx",".tsx",".java")):
+            code=_lexical_code(source)
             for pattern,rule,message in [(r"\bcatch\s*\([^)]*\)\s*\{\s*\}","DEF-001","Review empty catch block."),(r"\bnull\s*\.\s*[A-Za-z_]","DEF-002","Review literal null dereference.")]:
-                for match in re.finditer(pattern,source):add(path,source.count("\n",0,match.start())+1,rule,message)
-    return redact_data(hits)
+                for match in re.finditer(pattern,code):add(path,source.count("\n",0,match.start())+1,rule,message)
+    return redact_data(sorted(hits,key=lambda f:(f['file'],f['line'],f['rule_id'],f['remediation_principle'])))
 
 def defect_audit(root,ref=None):
     ref,items,skipped=tracked(root,ref,lambda p:p.endswith((".py",".js",".ts",".jsx",".tsx",".java",".sql")))

@@ -163,4 +163,14 @@ def auto_heal(root,confirm_trusted_code=False,packs=None,ref=None):
     file,diff,digest=next(v for v in verified if v[2]==ranking["winner"]["patch_sha256"])
     proof=next(x["original_probe_replay"] for x in evidence if x.get("patch_sha256")==digest and x["status"]=="verified_scoped")
     from .provenance import manifest
-    return {"original_probe_replay":proof,"status":"verified_scoped","revision":ref,"file":file,"provenance":manifest(root,ref,packs,diff.encode()),"patch":diff,"patch_sha256":digest,"candidates":evidence,"execution":execution,"ranking":ranking,"coverage":"Fixed characterization and reproduction for one simple Python function; not a full application regression or semantic approval. Review manually before applying."}
+    # Return only patches that passed all gates, scoped to this exact run.
+    # A UI selection is not authorization to execute, apply or publish.
+    selectable=[]
+    for row in ranking["ranked"]:
+        target,patch,sha=next(v for v in verified if v[2]==row["patch_sha256"])
+        checked=next(x for x in evidence if x.get("patch_sha256")==sha and x["status"]=="verified_scoped")
+        selectable.append({"candidate_id":row["candidate_id"],"defect_id":row["defect_id"],
+            "revision":ref,"file":target,"patch_sha256":sha,"patch":patch,
+            "original_probe_replay":checked["original_probe_replay"],
+            "provenance":manifest(root,ref,packs,patch.encode())})
+    return {"selectable_candidates":selectable,"original_probe_replay":proof,"status":"verified_scoped","revision":ref,"file":file,"provenance":manifest(root,ref,packs,diff.encode()),"patch":diff,"patch_sha256":digest,"candidates":evidence,"execution":execution,"ranking":ranking,"coverage":"Fixed characterization and reproduction for one simple Python function; not a full application regression or semantic approval. Review manually before applying."}

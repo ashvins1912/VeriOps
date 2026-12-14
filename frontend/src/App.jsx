@@ -213,7 +213,7 @@ export default function App(){
       <div className="subline"><span>Selected scope: {project?.name||'No repository'} · {role||'Local access'}.</span> Candidate proposals require independent verification.</div>
       {tab!=='repositories'&&<RepositorySummary item={repositoryStatuses.find(p=>p.id===projectId)} stale={statusStale} onOpen={()=>setTab('repositories')}/>}
       {tab==='repositories'&&<RepositoryProgress items={repositoryStatuses} stale={statusStale} onInspect={p=>{if(p.id!==projectId)chooseProject(p.id);setSelected(p.latest_run?.id||null);setTab('overview')}}/>}
-      {tab==='universal'&&<UniversalLab key={authVersion+':'+(projectId||'workspace')+':'+(project?.head_sha||'')} projects={projects} projectId={projectId} canRun={canRun} running={running}/>}
+      {tab==='universal'&&<UniversalLab key={authVersion+':'+(projectId||'workspace')+':'+(project?.head_sha||'')} projects={projects} projectId={projectId} canRun={canRun} running={running} onAuditCandidate={(patch,revision)=>{if(!map?.revision||map.revision!==revision)return false;setCandidate(patch);setGuardResult(null);setTab('guardrail');return true}} onPlanFinding={(f,revision)=>{if(map?.revision!==revision)return;setFiles(f.file);setFinding(f.remediation_principle||f.description||f.summary||f.rule_id);setExpected('');setKind('test');setConsent(false);setTab('proposals')}}/>}
       {tab==='metrics'&&<Scorecard data={metrics}/>}
       {tab==='doctor'&&<Doctor data={diagnostics} busy={doctorBusy} onRefresh={()=>runDoctor()} onProbe={canRun?()=>runDoctor(true):null}/>}
       {tab==='overview' && <>
