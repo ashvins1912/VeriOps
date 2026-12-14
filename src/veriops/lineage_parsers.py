@@ -106,10 +106,16 @@ def event_schema(path,source):
     if not isinstance(data,dict) or set(data)-{"type","properties","required","title","description"} or data.get("type")!="object":raise ValueError("Flat JSON event schema required.")
     props=data.get("properties");required=data.get("required",[])
     if not isinstance(props,dict) or len(props)>MAX_FIELDS or not isinstance(required,list) or any(not isinstance(n,str) or n not in props for n in required):raise ValueError("Invalid event fields.")
+    if len(required)!=len(set(required)):raise ValueError("Duplicate required event field.")
     rows=[]
     for field,definition in props.items():
-        if not re.fullmatch(IDENT,field) or not isinstance(definition,dict) or set(definition)!={"type"} or definition["type"] not in SCALARS:raise ValueError("Unsupported event field.")
+        if not re.fullmatch(IDENT,field) or not isinstance(definition,dict) or set(definition)!={"type"}:raise ValueError("Unsupported event field.")
+        kind=definition["type"];nullable=False
+        if isinstance(kind,list):
+            if len(kind)!=2 or not all(isinstance(v,str) for v in kind) or kind.count("null")!=1:raise ValueError("Unsupported event union.")
+            kind=next(v for v in kind if v!="null");nullable=True
+        if not isinstance(kind,str) or kind not in SCALARS:raise ValueError("Unsupported event field.")
         locations=list(re.finditer(r'(?m)^[ \t]*"'+re.escape(field)+r'"\s*:\s*\{',source))
         if len(locations)!=1:raise ValueError("Unambiguous event coordinate required.")
-        rows.append(source_ref("EVENT",path,source,source.count("\n",0,locations[0].start())+1,field=field,type=definition["type"],required=field in required,nullable=False))
+        rows.append(source_ref("EVENT",path,source,source.count("\n",0,locations[0].start())+1,field=field,type=kind,required=field in required,nullable=nullable))
     return _unique(rows)
