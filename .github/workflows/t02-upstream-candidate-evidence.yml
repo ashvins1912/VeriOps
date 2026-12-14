@@ -38,8 +38,10 @@ jobs:
                   raise ValueError("Expected stable numeric version")
               return tuple(int(x) for x in value.split("."))
 
-          def npm_candidate():
-              metadata = json.loads(fetch("https://registry.npmjs.org/npm/latest", "registry.npmjs.org", 2**20))
+          def npm_candidate(v=None):
+              selector = v if v is not None else "latest"
+              if v is not None: version(v)
+              metadata = json.loads(fetch("https://registry.npmjs.org/npm/" + selector, "registry.npmjs.org", 2**20))
               v = metadata["version"]
               version(v)
               if metadata["name"] != "npm":
@@ -71,6 +73,25 @@ jobs:
               return {"version": v, "tar_version": tar["version"],
                       "tar_meets_reported_floor": version(tar["version"]) >= (8, 0, 2),
                       "registry_integrity": digest, "archive_sha256": hashlib.sha256(raw).hexdigest()}
+
+          def npm_supported_candidates():
+              tags = json.loads(fetch("https://registry.npmjs.org/-/package/npm/dist-tags", "registry.npmjs.org", 2**20))
+              if type(tags) is not dict or len(tags)>100:
+                  raise ValueError("Unexpected distribution tags")
+              stable = set()
+              for tag, value in tags.items():
+                  if isinstance(value,str) and re.fullmatch(r"[0-9]+\\.[0-9]+\\.[0-9]+",value) and version(value)[0] in (11,12,13):
+                      stable.add(value)
+              selected = sorted(stable, key=version, reverse=True)[:6]
+              rows=[]
+              for v in selected:
+                  try:
+                      rows.append(npm_candidate(v))
+                  except Exception as exc:
+                      rows.append({"version":v,"error_type":type(exc).__name__})
+              return {"selected_versions":selected,"distributions":rows,
+                      "fixed_tar_candidate_identified":any(row.get("tar_meets_reported_floor") is True for row in rows),
+                      "scope":"Stable distribution tags, archive evidence only; no compatibility or security clearance."}
 
           def tar_candidate():
               # Inspect the exact scanner-reported fixed version, not a floating npm release.
@@ -138,13 +159,13 @@ jobs:
                           bool(entries) and bool(components) and all(version(x) >= (78, 1, 1) for x in versions)}
 
           result = {"scope": "Discovery only: registry digests are not reviewed pins; no execution, installation, scanner clearance or compatibility established."}
-          for name, probe in (("npm", npm_candidate), ("pip", pip_candidate), ("tar", tar_candidate)):
+          for name, probe in (("npm", npm_candidate), ("pip", pip_candidate), ("tar", tar_candidate), ("npm_supported", npm_supported_candidates)):
               try:
                   result[name] = probe()
               except Exception as exc:
                   result[name] = {"error_type": type(exc).__name__}
           print(json.dumps(result, sort_keys=True, indent=2))
-          if any("error_type" in result[name] for name in ("npm", "pip", "tar")):
+          if any("error_type" in result[name] for name in ("npm", "pip", "tar", "npm_supported")):
               raise SystemExit(1)
           PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
