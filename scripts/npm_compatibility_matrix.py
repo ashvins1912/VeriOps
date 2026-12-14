@@ -66,8 +66,22 @@ def run_step(cli, cwd, env, args, *, bridge=False):
         symbols.add(match.group(1))
     for match in re.finditer(r"Cannot read properties of (?:undefined|null) \(reading '([A-Za-z_$][A-Za-z0-9_$]{0,95})'\)", raw):
         symbols.add(match.group(1))
+    # The fixture environment contains no real data or credentials. Retain
+    # only known package-relative frame coordinates, never arbitrary messages.
+    frames = []
+    for match in re.finditer(r"(?:^|[\s(])(?:[A-Za-z0-9_./-]+/)?npm/(node_modules/(?:pacote|tar|@npmcli/[A-Za-z0-9_-]+|minipass|libnpmpack)/[A-Za-z0-9_./-]+\.js|lib/[A-Za-z0-9_./-]+\.js):([0-9]{1,6}):([0-9]{1,5})", raw):
+        frame = {"file":match.group(1),"line":int(match.group(2)),"column":int(match.group(3))}
+        if frame not in frames and len(frames)<20:
+            frames.append(frame)
+    messages = []
+    for line in raw.splitlines():
+        # Only fixed exception classifications, not the entire log.
+        for needle in ("not a function","not iterable","not async iterable","Invalid tar","Invalid stream","Cannot read properties","Unexpected end","write after end","premature close","ERR_INVALID_ARG_TYPE","ERR_STREAM_PREMATURE_CLOSE","ERR_STREAM_WRITE_AFTER_END","ERR_INVALID_STATE","ERR_INVALID_RETURN_VALUE","EPIPE"):
+            if needle.lower() in line.lower() and needle not in messages:
+                messages.append(needle)
     return {"exit_code": completed.returncode, "diagnostic_codes": codes,
-            "missing_api_symbols": sorted(symbols)[:20]}
+            "missing_api_symbols": sorted(symbols)[:20], "package_frames":frames,
+            "error_categories":messages}
 
 
 def compare(root, npm, tar, label, patched, *, bridge=False):
@@ -109,6 +123,17 @@ def compare(root, npm, tar, label, patched, *, bridge=False):
         "console.log(JSON.stringify(shape))", str(dist/"package.json")],
         cwd=app, env=env, capture_output=True, timeout=20)
     api = json.loads(shape.stdout) if shape.returncode == 0 and len(shape.stdout)<=16384 else {}
+    # Inspect tar.c's actual returned object using the disposable package.
+    stream_shape = subprocess.run(["node","-e",
+        "const r=require('node:module').createRequire(process.argv[1]);const t=r('tar');"
+        "const o=t.c({cwd:process.argv[2],gzip:true},['index.js']);"
+        "console.log(JSON.stringify({constructor:o?.constructor?.name,methods:Object.fromEntries(['then','once','on','pipe','concat','getReader','read','destroy','write','end'].map(k=>[k,typeof o?.[k]])),asyncIterator:typeof o?.[Symbol.asyncIterator],iterator:typeof o?.[Symbol.iterator]}));"
+        "if(o?.destroy)o.destroy();else if(o?.cancel)Promise.resolve(o.cancel()).catch(()=>{});",str(dist/"package.json"),str(pkg)],
+        cwd=app,env=env,capture_output=True,timeout=20)
+    stream_api = {}
+    if stream_shape.returncode==0 and len(stream_shape.stdout)<=4096:
+        stream_api=json.loads(stream_shape.stdout)
+
     cli = dist / "bin/npm-cli.js"
     flags = ["--offline","--ignore-scripts","--no-audit","--no-fund"]
     steps = {"version": run_step(cli, app, env, ["--version"], bridge=bridge)}
@@ -136,7 +161,7 @@ def compare(root, npm, tar, label, patched, *, bridge=False):
         if len(imports) > 128:
             raise ValueError("Import budget")
     return {"npm_version":json.loads((dist/"package.json").read_text())["version"],
-            "tar_version":installed["version"],"experimental_stream_bridge":bridge,"literal_tar_imports":sorted(imports), "public_dependency_call_sites":call_sites, "public_api_shape":api,
+            "tar_version":installed["version"],"experimental_stream_bridge":bridge,"literal_tar_imports":sorted(imports), "public_dependency_call_sites":call_sites, "public_api_shape":api, "tar_create_return_shape":stream_api,
             "steps":steps,"synthetic_passed":len(steps)==5 and all(x["exit_code"]==0 for x in steps.values())}
 
 
