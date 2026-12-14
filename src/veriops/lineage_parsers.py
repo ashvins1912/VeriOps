@@ -25,10 +25,10 @@ def _unique(rows):
     return {r["field"]:r for r in rows}
 
 def ts_interface(path,source,name):
-    pattern=re.compile(r"(?m)^\s*(?:export\s+)?interface\s+"+re.escape(name)+r"\s*\{\s*\n")
+    pattern=re.compile(r"(?m)^[ \t]*(?:export[ \t]+)?interface[ \t]+"+re.escape(name)+r"[ \t]*\{[ \t]*\r?\n")
     matches=list(pattern.finditer(source))
     if len(matches)!=1:raise ValueError("Explicit flat TS interface required.")
-    m=matches[0];end=re.search(r"(?m)^\s*\}\s*;?\s*$",source[m.end():])
+    m=matches[0];end=re.search(r"(?m)^[ \t]*\}[ \t]*;?[ \t]*\r?$",source[m.end():])
     if not end:raise ValueError("Unsupported TS interface.")
     rows=[]
     for i,line in enumerate(source[m.end():m.end()+end.start()].splitlines(),source.count("\n",0,m.end())+1):
@@ -86,10 +86,10 @@ def api_models(path,source,handler,route,method,request,response):
 
 def sql_table(path,source,table):
     # A CREATE TABLE declaration only; later migrations may change it.
-    start=re.compile(r"(?im)^\s*CREATE\s+TABLE\s+"+re.escape(table)+r"\s*\(\s*\n")
+    start=re.compile(r"(?im)^[ \t]*CREATE[ \t]+TABLE[ \t]+"+re.escape(table)+r"[ \t]*\([ \t]*\r?\n")
     matches=list(start.finditer(source))
     if len(matches)!=1:raise ValueError("Unique flat CREATE TABLE required.")
-    m=matches[0];end=re.search(r"(?m)^\s*\)\s*;\s*$",source[m.end():])
+    m=matches[0];end=re.search(r"(?m)^[ \t]*\)[ \t]*;[ \t]*\r?$",source[m.end():])
     if not end:raise ValueError("Unsupported SQL table.")
     rows=[]
     types={"TEXT":"string","VARCHAR":"string","CHAR":"string","INTEGER":"integer","INT":"integer","BIGINT":"integer","SMALLINT":"integer","NUMERIC":"decimal","DECIMAL":"decimal","REAL":"number","FLOAT":"number","DOUBLE PRECISION":"number","BOOLEAN":"boolean"}
@@ -109,7 +109,7 @@ def event_schema(path,source):
     rows=[]
     for field,definition in props.items():
         if not re.fullmatch(IDENT,field) or not isinstance(definition,dict) or set(definition)!={"type"} or definition["type"] not in SCALARS:raise ValueError("Unsupported event field.")
-        locations=list(re.finditer(r'(?m)^\s*"'+re.escape(field)+r'"\s*:\s*\{',source))
+        locations=list(re.finditer(r'(?m)^[ \t]*"'+re.escape(field)+r'"\s*:\s*\{',source))
         if len(locations)!=1:raise ValueError("Unambiguous event coordinate required.")
         rows.append(source_ref("EVENT",path,source,source.count("\n",0,locations[0].start())+1,field=field,type=definition["type"],required=field in required,nullable=False))
     return _unique(rows)
