@@ -51,3 +51,17 @@ def test_container_pin_policy_accepts_stages_not_mutable_images(tmp_path):
     (tmp_path/"Dockerfile").write_text("FROM python:3.13\n")
     with pytest.raises(ValueError,match="Unpinned container"):
         module["check_images"](tmp_path)
+
+
+def test_workflow_policy_rejects_privileged_triggers_and_checkout_overrides(tmp_path):
+    check=runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts"/"workflow_source_policy.py"))["check"]
+    d=tmp_path/".github"/"workflows";d.mkdir(parents=True)
+    f=d/"test.yml"
+    tail="\npermissions: {contents: read}\njobs:\n  test:\n    steps:\n      - uses: actions/checkout@"+"a"*40+"\n        with: {persist-credentials: false}\n"
+    for event in ("pull_request_target","workflow_run"):
+        f.write_text("on: {"+event+": {}}"+tail)
+        with pytest.raises(ValueError,match="cross-trust"):check(tmp_path)
+    f.write_text("on: push"+tail.replace("persist-credentials: false","persist-credentials: false, ref: other"))
+    with pytest.raises(ValueError,match="trust override"):check(tmp_path)
+    f.write_text("on: push"+tail.replace("    steps:","    container: python:3.13\n    steps:"))
+    with pytest.raises(ValueError,match="Unpinned container"):check(tmp_path)

@@ -1,5 +1,6 @@
 """Opt-in validation of issuer-pinned JWT access tokens; never fetch token URLs."""
 import json
+import base64
 import os
 import re
 import stat
@@ -9,6 +10,24 @@ from urllib.parse import urlsplit
 MAX_TOKEN=8192
 MAX_CONFIG=512*1024
 SAFE_ID=re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+
+def _strict_object(raw):
+    def pairs(items):
+        result={}
+        for key,value in items:
+            if key in result:raise ValueError("Duplicate JSON identity field.")
+            result[key]=value
+        return result
+    def invalid(value):
+        raise ValueError("Nonfinite identity field.")
+    value=json.loads(raw,object_pairs_hook=pairs,parse_constant=invalid)
+    if not isinstance(value,dict):raise ValueError("JSON object required.")
+    return value
+
+def _jwt_segment(segment):
+    if not segment or not re.fullmatch(r"[A-Za-z0-9_-]+",segment):
+        raise ValueError("Invalid JWT encoding.")
+    return _strict_object(base64.urlsafe_b64decode(segment+"="*((-len(segment))%4)))
 
 def _text(value,limit=256):
     return isinstance(value,str) and 1<=len(value)<=limit and not any(ord(c)<32 or ord(c)==127 for c in value)
@@ -55,7 +74,11 @@ class OidcVerifier:
         import jwt
         if not isinstance(token,str) or not 32<=len(token)<=MAX_TOKEN or token.count(".")!=2 or not token.isascii():return None
         try:
-            header=jwt.get_unverified_header(token)
+            # Reject ambiguous duplicate fields before signature/claim verification.
+            # This parses untrusted data only; PyJWT still verifies the original token.
+            parts=token.split(".")
+            header=_jwt_segment(parts[0])
+            _jwt_segment(parts[1])
             if header.get("alg")!="RS256" or header.get("typ") not in {"at+jwt","application/at+jwt"} or not _text(header.get("kid"),128) or set(header)-{"alg","typ","kid"}:
                 return None
             key=self.keys.get(header["kid"])
@@ -84,4 +107,4 @@ def configured_verifier():
             raise ValueError("OIDC configuration is unsafe or oversized.")
         data=stream.read(MAX_CONFIG+1)
     if len(data)>MAX_CONFIG:raise ValueError("OIDC configuration exceeds budget.")
-    return OidcVerifier(json.loads(data))
+    return OidcVerifier(_strict_object(data))

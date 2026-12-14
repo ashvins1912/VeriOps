@@ -45,6 +45,9 @@ def check(root):
         if workflow.get("permissions")!={"contents":"read"}:
             raise ValueError("Read-only workflow permissions required: "+path.name)
         events=workflow.get("on",workflow.get(True,{}))
+        names={events} if isinstance(events,str) else set(events) if isinstance(events,(dict,list)) else set()
+        if names&{"pull_request_target","workflow_run"}:
+            raise ValueError("Privileged cross-trust workflow trigger: "+path.name)
         for name,job in workflow["jobs"].items():
             permissions=job.get("permissions",{"contents":"read"})
             allowed={"contents":"read","packages":"read"} if path.name=="ci.yml" and name=="docker-local" else {"contents":"read"}
@@ -54,6 +57,9 @@ def check(root):
                 allowed={"contents":"read","packages":"write"}
             if not isinstance(permissions,dict) or any(allowed.get(key)!=value for key,value in permissions.items()):
                 raise ValueError("Unapproved job permissions: "+path.name+"/"+name)
+            container=job.get("container")
+            if container is not None:
+                require_image(container.get("image") if isinstance(container,dict) else container,path.name+"/"+name)
             for service,value in job.get("services",{}).items():
                 require_image(value.get("image"),path.name+"/"+name+"/"+service)
             if job.get("uses"):
@@ -66,8 +72,12 @@ def check(root):
                 if not isinstance(action,str) or not PIN.fullmatch(action):
                     raise ValueError("Unpinned action: "+path.name)
                 count+=1
-                if action.startswith("actions/checkout@") and step.get("with",{}).get("persist-credentials") is not False:
-                    raise ValueError("Checkout credentials persisted: "+path.name)
+                if action.startswith("actions/checkout@"):
+                    options=step.get("with",{})
+                    if options.get("persist-credentials") is not False:
+                        raise ValueError("Checkout credentials persisted: "+path.name)
+                    if set(options)&{"token","ssh-key","repository","ref"}:
+                        raise ValueError("Unapproved checkout trust override: "+path.name)
     if not count:raise ValueError("No pinned workflow dependencies found.")
     return count
 
