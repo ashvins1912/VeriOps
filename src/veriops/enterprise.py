@@ -254,6 +254,10 @@ class Store:
         if not isinstance(name,str) or not 1<=len(name.strip())<=120:raise ValueError("Project name required.")
         selected=validate_branch(branch)
         if not selected:raise ValueError("Enter an explicit branch.")
+        from urllib.parse import urlsplit
+        parsed=urlsplit(url)
+        if parsed.scheme!="https" or parsed.hostname not in {"github.com","gitlab.com","bitbucket.org"} or parsed.port not in (None,443):
+            raise ValueError("Enterprise import requires a supported public HTTPS Git origin.")
         remote=validate_remote(url)
         if remote.scheme!="https" or remote.port!=443 or remote.host not in {"github.com","gitlab.com","bitbucket.org"} or not all(public_ip(ip) for ip in remote.addresses):
             raise ValueError("Enterprise import requires a supported public HTTPS Git origin.")

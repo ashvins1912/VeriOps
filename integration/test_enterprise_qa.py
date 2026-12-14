@@ -651,7 +651,7 @@ def test_actual_concurrent_scan_workload(tmp_path,monkeypatch):
         output.write_text(json.dumps(report,indent=2,sort_keys=True)+"\n")
 
 
-def test_enterprise_role_import_and_access_lifecycle(tmp_path):
+def test_enterprise_role_import_and_access_lifecycle(tmp_path,monkeypatch):
     from fastapi.testclient import TestClient
     from veriops.enterprise import Store,create_app,work_once
     tenant,other=str(uuid4()),str(uuid4())
@@ -720,3 +720,48 @@ def test_enterprise_role_import_and_access_lifecycle(tmp_path):
         assert client.get("/v1/me",headers=headers(new_token)).status_code==401
         admin_id=next(k["key_id"] for k in before if k["role"]=="admin")
         assert client.delete("/v1/admin/keys/"+admin_id,headers=admin).status_code==404
+        from veriops.enterprise_lab import OPERATIONS
+        for operation in OPERATIONS:
+            lab={**payload,"operation":operation}
+            if operation in ("impact-analysis","contract-diff"):lab["base"]=ref
+            if operation=="jira-verify":lab["spec"]="AC-1: verify answer"
+            if operation=="incident-guard":lab["spec"]="app.py:1"
+            result=client.post("/v1/qa-lab",json=lab,headers=qa)
+            assert result.status_code==200,(operation,result.status_code,result.text[:1000])
+            assert result.json()["operation"]==operation and result.json()["revision"]==ref
+            assert "result" in result.json()
+        lab={**payload,"operation":"defects"}
+        assert client.post("/v1/qa-lab",json=lab,headers=headers(tokens["viewer"])).status_code==403
+        assert client.post("/v1/qa-lab",json=lab,headers=headers(outside)).status_code==404
+        assert client.post("/v1/qa-lab",json={**lab,"revision":"0"*40},headers=qa).status_code==400
+        assert client.post("/v1/qa-lab",json={**lab,"operation":"load-test"},headers=qa).status_code==400
+        remote={"name":"Remote fixture","url":"https://github.com/example/fixture","branch":"main"}
+        monkeypatch.delenv("VERIOPS_ENTERPRISE_REMOTE_IMPORT",raising=False)
+        assert client.post("/v1/projects/import-remote",json=remote,headers=admin).status_code==409
+        assert client.post("/v1/projects/import-remote",json=remote,headers=qa).status_code==403
+        monkeypatch.setenv("VERIOPS_ENTERPRISE_REMOTE_IMPORT","1")
+        assert client.post("/v1/projects/import-remote",json={**remote,"url":"http://127.0.0.1/x"},headers=admin).status_code==400
+        invalid_token="synthetic-secret-"+("x"*4100)
+        rejected=client.post("/v1/projects/import-remote",json={**remote,"access_token":invalid_token},headers=admin)
+        assert rejected.status_code==422 and "synthetic-secret-" not in rejected.text
+        # Simulate only the outbound transport with a real synthetic Git checkout;
+        # actual public TLS/DNS/credential behavior is covered by connector tests,
+        # not by this enterprise registration regression.
+        from veriops import git_connector
+        def resolve(url):
+            assert url==remote["url"]
+            return git_connector.Remote(url,"github.com",443,"https","github",("8.8.8.8",))
+        def checkout(origin,target,kind,branch,mode,token,username):
+            assert origin.url==remote["url"] and kind=="branch" and branch=="main" and mode=="shallow"
+            assert token=="synthetic-read-token"
+            subprocess.run(["git","clone","--no-local","--depth","1","-q",str(root),str(target)],check=True,timeout=30)
+            return branch,ref,"shallow"
+        monkeypatch.setattr(git_connector,"validate_remote",resolve)
+        monkeypatch.setattr(git_connector,"checkout_ref",checkout)
+        result=client.post("/v1/projects/import-remote",json={**remote,"access_token":"synthetic-read-token"},headers=admin)
+        assert result.status_code==201,result.text
+        assert result.json()["revision"]==ref and "root" not in result.json()
+        assert "synthetic-read-token" not in result.text
+        assert client.get("/v1/projects",headers=headers(outside)).json()==[]
+        assert any(p["id"]==result.json()["id"] for p in client.get("/v1/projects",headers=qa).json())
+

@@ -36,6 +36,14 @@ try {
   await row.getByRole('button',{name:'Cancel',exact:true}).click();
   await row.getByText('blocked',{exact:true}).waitFor();
   await logout();
+  await login(process.env.VERIOPS_QA_QA_TOKEN);
+  await nav('QA Lab');
+  await page.getByLabel('QA repository',{exact:true}).selectOption(process.env.VERIOPS_QA_PROJECT);
+  await page.getByLabel('QA operation',{exact:true}).selectOption('defects');
+  await page.getByRole('button',{name:'Run QA analysis',exact:true}).click();
+  await page.getByRole('heading',{name:'QA evidence',exact:true}).waitFor();
+  await page.getByRole('button',{name:'Export QA evidence'}).waitFor();
+  await logout();
   for(const token of [process.env.VERIOPS_API_TOKEN,process.env.VERIOPS_QA_QA_TOKEN]){
     await login(token);await nav('Projects');
     assert.equal(await page.getByRole('heading',{name:'Import project'}).count(),0);
@@ -52,6 +60,7 @@ try {
   await page.getByLabel('Repository',{exact:true}).selectOption(process.env.VERIOPS_QA_PROJECT);
   assert.equal(await page.getByRole('button',{name:'Queue repository scan'}).count(),0);
   assert.equal(await page.getByRole('button',{name:'Queue candidate verification'}).count(),0);
+  assert.equal(await page.getByRole('navigation',{name:'Workspace navigation'}).getByRole('button',{name:/QA Lab$/}).count(),0);
   await nav('Audit runs');
   assert.equal(await page.getByRole('button',{name:'Cancel',exact:true}).count(),0);
   await logout();
