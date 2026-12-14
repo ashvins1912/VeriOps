@@ -9,7 +9,7 @@ from .fullstack_lineage_auditor import MANIFEST,_manifest
 from .contract_drift import compare_event
 from .security import redact_data
 
-VERSION="1"
+VERSION="2"
 IDENT=r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?"
 # Deliberately small SQL subset. Mask comments and single-quoted literals
 # without changing line offsets; refuse dialect quoting and procedure bodies.
@@ -31,9 +31,15 @@ def sql_changes(path,source):
         rule=None
         if match:
             body=match[1].strip()
-            if re.fullmatch(r"DROP\s+COLUMN\s+(?:IF\s+EXISTS\s+)?"+IDENT+r"(?:\s+(?:CASCADE|RESTRICT))?",body,re.I):rule="ROLLOUT_DROP_COLUMN"
-            elif re.fullmatch(r"RENAME\s+COLUMN\s+"+IDENT+r"\s+TO\s+"+IDENT,body,re.I):rule="ROLLOUT_RENAME_COLUMN"
-            elif re.match(r"ALTER\s+COLUMN\s+"+IDENT+r"\s+(?:TYPE|SET\s+DATA\s+TYPE)\b",body,re.I):rule="ROLLOUT_TYPE_CHANGE"
+            # PostgreSQL permits omission of COLUMN. Exclude other ALTER
+            # actions from the unqualified column-name branch.
+            column=r"(?!CONSTRAINT\b|COLUMN\b|TO\b|PARTITION\b)"+IDENT
+            if re.fullmatch(r"DROP\s+(?:COLUMN\s+)?(?:IF\s+EXISTS\s+)?"+column+r"(?:\s+(?:CASCADE|RESTRICT))?",body,re.I):rule="ROLLOUT_DROP_COLUMN"
+            elif re.fullmatch(r"RENAME\s+(?:COLUMN\s+)?"+column+r"\s+TO\s+"+IDENT,body,re.I):rule="ROLLOUT_RENAME_COLUMN"
+            elif re.fullmatch(r"RENAME\s+TO\s+"+IDENT,body,re.I):rule="ROLLOUT_RENAME_TABLE"
+            elif re.fullmatch(r"ALTER\s+(?:COLUMN\s+)?"+column+r"\s+SET\s+NOT\s+NULL",body,re.I):rule="ROLLOUT_SET_NOT_NULL"
+            elif re.fullmatch(r"ALTER\s+(?:COLUMN\s+)?"+column+r"\s+DROP\s+DEFAULT",body,re.I):rule="ROLLOUT_DROP_DEFAULT"
+            elif re.match(r"ALTER\s+(?:COLUMN\s+)?"+column+r"\s+(?:TYPE|SET\s+DATA\s+TYPE)\b",body,re.I):rule="ROLLOUT_TYPE_CHANGE"
             elif re.match(r"ADD\s+(?:COLUMN\s+)?"+IDENT+r"\s+",body,re.I) and re.search(r"\bNOT\s+NULL\b",body,re.I) and not re.search(r"\bDEFAULT\b",body,re.I):rule="ROLLOUT_REQUIRED_COLUMN"
             elif not re.fullmatch(r"ADD\s+(?:COLUMN\s+)?"+IDENT+r"\s+(?:TEXT|INTEGER|BIGINT|BOOLEAN|VARCHAR\(\d+\)|NUMERIC\(\d+,\d+\))",body,re.I):unknown=True
         elif re.fullmatch(r"\s*DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?"+IDENT+r"(?:\s+(?:CASCADE|RESTRICT))?\s*",statement,re.I):rule="ROLLOUT_DROP_TABLE"
@@ -51,7 +57,7 @@ def compare(root,base,ref):
         if path in old and old[path]==new.get(path):continue
         if len(findings)>=500:unresolved.append("migration_budget");break
         if path in old:
-            evidence={"kind":"MigrationDiff","probe_id":"rollout_compatibility_gate:1:ROLLOUT_EXISTING_MIGRATION_CHANGED","location":source_ref("DB",path,old[path],1)}
+            evidence={"kind":"MigrationDiff","probe_id":"rollout_compatibility_gate:2:ROLLOUT_EXISTING_MIGRATION_CHANGED","location":source_ref("DB",path,old[path],1)}
             findings.append({"rule_id":"ROLLOUT_EXISTING_MIGRATION_CHANGED","severity":"HIGH","confidence":"DETERMINISTIC","policy_block":True,"file":path,"line":1,"description":"Previously committed migration changed or disappeared; review immutable migration history.","status":"DETECTED","automatic_candidate":False,"evidence":[{**evidence,"artifact_sha256":digest(evidence)}]})
             continue
         if not path.endswith(".sql"):
@@ -86,7 +92,7 @@ def compare(root,base,ref):
                         if len(event_findings)>=500:
                             if "event_budget" not in unresolved:unresolved.append("event_budget")
                             return
-                        evidence={"kind":"CrossLayerLink","probe_id":"rollout_compatibility_gate:1:"+rule,"direction":direction,"link_id":link["id"],"coordinates":coordinates,"field":field}
+                        evidence={"kind":"CrossLayerLink","probe_id":"rollout_compatibility_gate:2:"+rule,"direction":direction,"link_id":link["id"],"coordinates":coordinates,"field":field}
                         event_findings.append({"rule_id":rule,"severity":severity,"confidence":"HEURISTIC_UNVERIFIED","policy_block":False,"description":message,"file":coordinates[0]["file"],"line":coordinates[0]["line"],"automatic_candidate":False,"status":"DETECTED","evidence":[{**evidence,"artifact_sha256":digest(evidence)}]})
                     compare_event(provider,consumer,emit)
         except (ValueError,KeyError,TypeError,RecursionError):unresolved.append("event_contract_coverage")
