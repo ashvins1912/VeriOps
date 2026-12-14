@@ -313,7 +313,7 @@ def test_oidc_mapped_principal_is_scoped_and_revocable_by_configuration(tmp_path
     token=jwt.encode(claims,key,algorithm="RS256",headers={"kid":"qa","typ":"at+jwt"})
     with TestClient(create_app(store)) as client:
         headers={"Authorization":"Bearer "+token}
-        assert client.get("/v1/me",headers=headers).json()=={"tenant_id":tenant,"role":"viewer"}
+        assert client.get("/v1/me",headers=headers).json()=={"tenant_id":tenant,"role":"viewer","permissions":["read"],"import_enabled":False,"remote_import_enabled":False}
         response=client.post("/v1/runs",headers={**headers,"Idempotency-Key":"qa"},json={"project_id":"other","revision":"a"*40})
         assert response.status_code==403
     store.oidc=OidcVerifier({**config,"principals":[]})

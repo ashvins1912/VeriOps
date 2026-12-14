@@ -1,0 +1,45 @@
+"""Tenant-scoped committed-source QA operations. No arbitrary network or execution."""
+import re
+from .projects import git,inventory
+from .analysis_context import analysis_scope
+
+OPERATIONS=("compliance","defects","semantic-index","impact-analysis","contract-diff","supply-chain","aibom","migrations","topology","benchmark")
+def run(root,ref,operation,base=None):
+    if operation not in OPERATIONS:raise ValueError("Unsupported enterprise QA operation.")
+    for value in (ref,base) if base is not None else (ref,):
+        if not isinstance(value,str) or not re.fullmatch(r"[a-f0-9]{40}",value):raise ValueError("Full immutable commit required.")
+        try:
+            if git(root,"cat-file","-t",value).strip()!=b"commit":raise ValueError("Commit unavailable.")
+        except Exception:raise ValueError("Commit unavailable.") from None
+    if operation in {"impact-analysis","contract-diff"} and not base:raise ValueError("Base commit required.")
+    if base is not None and operation not in {"impact-analysis","contract-diff","supply-chain"}:raise ValueError("Base commit is not supported for this operation.")
+    with analysis_scope(root,ref):
+        if operation=="compliance":return inventory(root,ref)
+        if operation=="defects":
+            from .defect_analyzer import defect_audit
+            return defect_audit(root,ref=ref)
+        if operation=="semantic-index":
+            from .semantic_index import index
+            return index(root,ref=ref)
+        if operation=="impact-analysis":
+            from .semantic_index import affected
+            return affected(root,base,ref=ref)
+        if operation=="contract-diff":
+            from .contract_compatibility import audit
+            return audit(root,base,ref=ref)
+        if operation=="supply-chain":
+            from .supply_chain_guard import supply_chain
+            return supply_chain(root,base,verify_registries=False,ref=ref)
+        if operation=="aibom":
+            from .aibom import aibom
+            return aibom(root,ref=ref)
+        if operation=="migrations":
+            from .migration_guard import migration_audit
+            return migration_audit(root,ref=ref)
+        if operation=="topology":
+            from .topology import detect_topology
+            from .tracked import tracked
+            revision,items,skipped=tracked(root,ref=ref)
+            return {"revision":revision,"topology":detect_topology([p for p,_ in items]),"skipped":skipped,"confidence":"heuristic"}
+        from .accuracy_benchmark import benchmark
+        return benchmark()
