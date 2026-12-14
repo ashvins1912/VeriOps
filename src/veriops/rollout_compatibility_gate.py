@@ -1,6 +1,6 @@
 """Conservative N/N-1 declared migration and contract compatibility review."""
 import re
-from .assurance_models import VeriOpsAnalyzer,digest
+from .assurance_models import VeriOpsAnalyzer,digest,bind_findings
 from .migration_guard import migration_file
 from .tracked import tracked
 from .contract_compatibility import audit as api_audit
@@ -89,7 +89,7 @@ def compare(root,base,ref):
         except (ValueError,KeyError,TypeError,RecursionError):unresolved.append("event_contract_coverage")
     else:unresolved.append("event_manifest_absent")
     blocked=any(x["policy_block"] for x in findings)
-    report={"revision":ref,"base":base,"analyzer":"rollout_compatibility_gate","analyzer_version":VERSION,"schema_version":1,"kind":"RolloutCompatibilityReport","findings":findings+event_findings,"api_contracts":api,"unresolved":unresolved,"skipped":old_skip+new_skip,"status":"BLOCKED_EXPAND_ONLY_POLICY" if blocked else "REVIEW_REQUIRED","production_approved":False,"compatibility_proven":False,"coverage":"Selected SQL syntax and immutable migration policy; existing OpenAPI checks and explicitly declared flat event schemas in both skew directions. Database dialect, locks, actual N/N-1 runtime and rollback require independent tests."}
+    report={"revision":ref,"base":base,"analyzer":"rollout_compatibility_gate","analyzer_version":VERSION,"schema_version":1,"kind":"RolloutCompatibilityReport","findings":bind_findings(findings+event_findings,ref,"rollout_compatibility_gate",VERSION),"api_contracts":api,"unresolved":unresolved,"skipped":old_skip+new_skip,"status":"BLOCKED_EXPAND_ONLY_POLICY" if blocked else "REVIEW_REQUIRED","production_approved":False,"compatibility_proven":False,"coverage":"Selected SQL syntax and immutable migration policy; existing OpenAPI checks and explicitly declared flat event schemas in both skew directions. Database dialect, locks, actual N/N-1 runtime and rollback require independent tests."}
     report=redact_data(report)
     return {**report,"artifact_sha256":digest(report)}
 
