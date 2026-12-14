@@ -58,7 +58,15 @@ def run_step(cli, cwd, env, args):
     codes = sorted(set(re.findall(r"\b(?:ERR_PACKAGE_PATH_NOT_EXPORTED|ERR_REQUIRE_ESM|MODULE_NOT_FOUND|ENOTCACHED|EINTEGRITY|EBADENGINE|EUSAGE|ENOENT|EACCES|TypeError|ReferenceError|SyntaxError|RangeError)\b", raw)))
     if "double-loading config" in raw.lower():
         codes.append("DUPLICATE_CONFIG_PATH")
-    return {"exit_code": completed.returncode, "diagnostic_codes": codes}
+    # Only retain identifier-shaped error details from the synthetic fixture.
+    # No raw exception messages, paths, command arguments, URLs or credentials.
+    symbols = set()
+    for match in re.finditer(r"TypeError:\s*([A-Za-z_$][A-Za-z0-9_$.]{0,95}) is not a function\b", raw):
+        symbols.add(match.group(1))
+    for match in re.finditer(r"Cannot read properties of (?:undefined|null) \(reading '([A-Za-z_$][A-Za-z0-9_$]{0,95})'\)", raw):
+        symbols.add(match.group(1))
+    return {"exit_code": completed.returncode, "diagnostic_codes": codes,
+            "missing_api_symbols": sorted(symbols)[:20]}
 
 
 def compare(root, npm, tar, label, patched):
@@ -91,6 +99,15 @@ def compare(root, npm, tar, label, patched):
            "npm_config_ignore_scripts":"true","npm_config_audit":"false",
            "npm_config_fund":"false","npm_config_update_notifier":"false",
            "npm_config_loglevel":"verbose"}
+    # Inspect only public export names and class prototype methods.
+    shape = subprocess.run(["node", "-e",
+        "const r=require('node:module').createRequire(process.argv[1]);const t=r('tar');"
+        "const shape={exports:Object.keys(t).sort(),prototypes:{}};"
+        "for(const k of ['Pack','Unpack','ReadEntry','WriteEntry','Parse','Header','Pax'])"
+        "if(typeof t[k]==='function')shape.prototypes[k]=Object.getOwnPropertyNames(t[k].prototype||{}).sort();"
+        "console.log(JSON.stringify(shape))", str(dist/"package.json")],
+        cwd=app, env=env, capture_output=True, timeout=20)
+    api = json.loads(shape.stdout) if shape.returncode == 0 and len(shape.stdout)<=16384 else {}
     cli = dist / "bin/npm-cli.js"
     flags = ["--offline","--ignore-scripts","--no-audit","--no-fund"]
     steps = {"version": run_step(cli, app, env, ["--version"])}
@@ -111,7 +128,7 @@ def compare(root, npm, tar, label, patched):
         if len(imports) > 128:
             raise ValueError("Import budget")
     return {"npm_version":json.loads((dist/"package.json").read_text())["version"],
-            "tar_version":installed["version"],"literal_tar_imports":sorted(imports),
+            "tar_version":installed["version"],"literal_tar_imports":sorted(imports), "public_api_shape":api,
             "steps":steps,"synthetic_passed":len(steps)==5 and all(x["exit_code"]==0 for x in steps.values())}
 
 
