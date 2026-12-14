@@ -19,8 +19,10 @@ def sql_changes(path,source):
     masked=TOKEN.sub(lambda m:"".join("\n" if c=="\n" else " " for c in m[0]),source)
     if re.search(r"""['"\x60]|\$\$|/\*|\$[A-Za-z_]+\$""",masked):
         raise ValueError("Unsupported SQL quoting or procedural syntax.")
+    statements=masked.split(";")
+    if len(statements)>1001:raise ValueError("SQL statement budget exceeded.")
     rows=[];offset=0;unknown=False
-    for statement in masked.split(";"):
+    for statement in statements:
         leading=len(statement)-len(statement.lstrip())
         line=masked.count("\n",0,offset+leading)+1
         offset+=len(statement)+1
@@ -56,8 +58,9 @@ def compare(root,base,ref):
             unresolved.append(path);continue
         try:
             hits,unknown=sql_changes(path,new[path])
-            findings.extend(hits[:max(0,500-len(findings))])
-            if unknown or len(hits)>500:unresolved.append(path)
+            remaining=max(0,500-len(findings))
+            findings.extend(hits[:remaining])
+            if unknown or len(hits)>remaining:unresolved.append(path)
         except (ValueError,RecursionError):unresolved.append(path)
     api=api_audit(root,base,ref=ref)
     if api.get("skipped") or any(c.get("unresolved") for c in api["contracts"]):unresolved.append("openapi_coverage")
