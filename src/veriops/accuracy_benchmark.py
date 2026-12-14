@@ -53,9 +53,10 @@ def external_benchmark(path):
     import ast,re
     with Path(path).open("rb") as stream:raw=stream.read(4*1024*1024+1)
     if len(raw)>4*1024*1024:raise ValueError("Dataset exceeds budget.")
-    cases=json.loads(raw)
+    from .production_acceptance import _decode
+    cases=_decode(raw)
     if not isinstance(cases,list) or not 1<=len(cases)<=500:raise ValueError("Dataset must contain 1–500 cases.")
-    rules=load_packs(PACKS);supported={r["id"] for r in rules}|{f"DEF-{i:03d}" for i in range(1,6)}
+    rules=load_packs(PACKS);kinds={r["id"]:r["kind"] for r in rules};supported=set(kinds)|{f"DEF-{i:03d}" for i in range(1,6)}
     outcomes=[];seen=set()
     for row in cases:
         if not isinstance(row,dict) or set(row)!={"language","source","rule_id","expected"}:raise ValueError("Invalid benchmark case.")
@@ -65,13 +66,20 @@ def external_benchmark(path):
         if key in seen:raise ValueError("Duplicate or contradictory benchmark case.")
         seen.add(key)
         case={"case_id":key,"language":language,"rule_id":rule,"expected":expected}
+        # The fixed corpus path has no frontend context; SQL has no logger,
+        # HTTP route or application crypto call surface in the selected rules.
+        applicable=(language=="py" or (language in {"js","ts","java"} and rule in {"DEF-001","DEF-002"})) if rule.startswith("DEF-") else (
+            kinds[rule] in {"phi_sink","tenant_route","tenant_query","crypto_review"} and (language!="sql" or kinds[rule]=="tenant_query"))
+        if not applicable:
+            outcomes.append({**case,"detected":None,"status":"abstained","reason":"unsupported_rule_language"})
+            continue
         try:
+            if not source.strip():raise ValueError("Empty source.")
             if language=="py":ast.parse(source)
-            if rule.startswith("DEF-") and language!="py" and (language=="sql" or rule not in {"DEF-001","DEF-002"}):raise ValueError("Unsupported defect rule for language.")
-            hits=analyze_sources([("src/fixture."+language,source)]) if rule.startswith("DEF-") else evaluate([("src/fixture."+language,source)],rules)
+            hits=analyze_sources([("src/fixture."+language,source)]) if rule.startswith("DEF-") else evaluate([("src/fixture."+language,source)],[r for r in rules if r["id"]==rule])
             outcomes.append({**case,"detected":any(x["rule_id"]==rule for x in hits),"status":"evaluated"})
         except (SyntaxError,ValueError,RecursionError):
-            outcomes.append({**case,"detected":None,"status":"abstained"})
+            outcomes.append({**case,"detected":None,"status":"abstained","reason":"invalid_or_unavailable_source"})
     evaluated=[o for o in outcomes if o["status"]=="evaluated"]
     languages=sorted({o["language"] for o in outcomes})
-    return {"dataset":"operator_supplied","dataset_sha256":hashlib.sha256(raw).hexdigest(),"cases":len(cases),"evaluated":len(evaluated),"abstained":len(cases)-len(evaluated),"metrics":summarize(evaluated),"by_language":{language:{"cases":sum(o["language"]==language for o in outcomes),"evaluated":sum(o["language"]==language for o in evaluated),"metrics":summarize([o for o in evaluated if o["language"]==language])} for language in languages},"by_rule":{rule:summarize([o for o in evaluated if o["rule_id"]==rule]) for rule in sorted({o["rule_id"] for o in outcomes})},"outcomes":outcomes,"scope":"Target-rule presence on operator labels, source not exported. Independence, correctness and representativeness of labels are not established by VeriOps; abstentions excluded from confusion matrix and reported separately."}
+    return {"dataset":"operator_supplied","dataset_sha256":hashlib.sha256(raw).hexdigest(),"cases":len(cases),"evaluated":len(evaluated),"abstained":len(cases)-len(evaluated),"metrics":summarize(evaluated),"by_language":{language:{"cases":sum(o["language"]==language for o in outcomes),"evaluated":sum(o["language"]==language for o in evaluated),"metrics":summarize([o for o in evaluated if o["language"]==language])} for language in languages},"by_rule":{rule:summarize([o for o in evaluated if o["rule_id"]==rule]) for rule in sorted({o["rule_id"] for o in outcomes})},"outcomes":outcomes,"scope":"Target-rule presence on operator labels, source not exported. Unsupported rule/language combinations and empty or invalid Python inputs abstain. Non-Python lexical analysis does not establish syntax validity. Independence, correctness and representativeness of labels are not established by VeriOps; abstentions excluded from confusion matrix and reported separately."}
