@@ -158,6 +158,10 @@ def verify(bundle,policy_path,policy_sha256,revision,image_digest,environment,no
             if gate in {"detector_holdout","candidate_holdout"}:
                 report=_decode(raw)
                 expected={"dataset_digest_matches","language_scope_matches"} if gate=="detector_holdout" else {"dataset_digest","positive_sample","negative_sample","top1_lower","safe_rejection_lower"}
+                if gate=="candidate_holdout" and isinstance(report,dict) and report.get("policy_version")==2:
+                    expected|={"top5_lower","mrr","ndcg_at_5","positive_abstention","incorrect_winner"}
+                    if not _hex(report.get("policy_sha256")):
+                        raise ValueError("Missing ranking policy digest.")
                 if not isinstance(report,dict) or report.get("passed") is not True or not isinstance(report.get("gates"),dict) or set(report["gates"])!=expected or any(x is not True for x in report["gates"].values()) or not _hex(report.get("dataset_sha256")):
                     raise ValueError("Holdout did not pass.")
                 if gate=="detector_holdout":

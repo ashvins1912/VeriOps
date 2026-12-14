@@ -15,9 +15,19 @@ def load(path,max_bytes):
 
 def evaluate_candidates(dataset,policy_path):
     cases,digest=load(dataset,4*1024*1024)
-    policy,_=load(policy_path,16384)
-    if not isinstance(policy,dict) or set(policy)!={"dataset_sha256","min_positive_tournaments","min_negative_tournaments","min_top1_lower","min_safe_rejection_lower"}:
+    policy,policy_digest=load(policy_path,16384)
+    base={"dataset_sha256","min_positive_tournaments","min_negative_tournaments","min_top1_lower","min_safe_rejection_lower"}
+    extended={"min_top5_lower","min_mrr","min_ndcg_at_5","max_positive_abstention_rate","max_incorrect_winner_rate"}
+    if not isinstance(policy,dict) or set(policy) not in (base,base|extended|{"version"}):
         raise ValueError("Invalid candidate benchmark policy.")
+    v2="version" in policy
+    if v2:
+        if type(policy["version"]) is not int or policy["version"]!=2:
+            raise ValueError("Invalid candidate benchmark policy version.")
+        for field in extended:
+            value=policy[field]
+            if type(value) not in (int,float) or not math.isfinite(value) or not 0<=value<=1 or (field.startswith("min_") and value==0):
+                raise ValueError("Invalid ranking quality threshold.")
     if not isinstance(policy["dataset_sha256"],str) or not HEX.fullmatch(policy["dataset_sha256"]):raise ValueError("Invalid dataset digest.")
     for field in ("min_positive_tournaments","min_negative_tournaments"):
         if type(policy[field]) is not int or not 1<=policy[field]<=500:raise ValueError("Invalid sample minimum.")
@@ -57,4 +67,10 @@ def evaluate_candidates(dataset,policy_path):
     top1=lower_bound(correct,positives)
     safe_rejection=lower_bound(safe,negatives)
     gates={"dataset_digest":digest==policy["dataset_sha256"],"positive_sample":positives>=policy["min_positive_tournaments"],"negative_sample":negatives>=policy["min_negative_tournaments"],"top1_lower":top1>=policy["min_top1_lower"],"safe_rejection_lower":safe_rejection>=policy["min_safe_rejection_lower"]}
-    return {"passed":all(gates.values()),"gates":gates,"dataset_sha256":digest,"tournaments":len(cases),"positive_tournaments":positives,"negative_tournaments":negatives,"top1_correct":correct,"safe_rejections":safe,"incorrect_winners":incorrect,"positive_abstentions":abstained,"top1_accuracy":correct/positives if positives else None,"top5_hit_rate":top5/positives if positives else None,"mrr":reciprocal/positives if positives else None,"ndcg_at_5":ndcg/positives if positives else None,"safe_rejection_rate":safe/negatives if negatives else None,"top1_wilson_lower":top1,"safe_rejection_wilson_lower":safe_rejection,"scope":"Ranking over operator-provided evidence and labels only; does not establish independent test quality, correctness probabilities, or general repair validity."}
+    if v2:
+        gates.update(top5_lower=lower_bound(top5,positives)>=policy["min_top5_lower"],
+                     mrr=positives>0 and reciprocal/positives>=policy["min_mrr"],
+                     ndcg_at_5=positives>0 and ndcg/positives>=policy["min_ndcg_at_5"],
+                     positive_abstention=positives>0 and abstained/positives<=policy["max_positive_abstention_rate"],
+                     incorrect_winner=incorrect/len(cases)<=policy["max_incorrect_winner_rate"])
+    return {"policy_version":2 if v2 else 1,"policy_sha256":policy_digest,"top5_wilson_lower":lower_bound(top5,positives),"top5_correct":top5,"passed":all(gates.values()),"gates":gates,"dataset_sha256":digest,"tournaments":len(cases),"positive_tournaments":positives,"negative_tournaments":negatives,"top1_correct":correct,"safe_rejections":safe,"incorrect_winners":incorrect,"positive_abstentions":abstained,"top1_accuracy":correct/positives if positives else None,"top5_hit_rate":top5/positives if positives else None,"mrr":reciprocal/positives if positives else None,"ndcg_at_5":ndcg/positives if positives else None,"safe_rejection_rate":safe/negatives if negatives else None,"top1_wilson_lower":top1,"safe_rejection_wilson_lower":safe_rejection,"scope":"Ranking over operator-provided evidence and labels only; does not establish independent test quality, correctness probabilities, or general repair validity."}
