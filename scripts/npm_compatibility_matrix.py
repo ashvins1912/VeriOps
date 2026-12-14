@@ -1,0 +1,139 @@
+"""Compare pinned public npm distributions with disposable offline packages.
+
+Diagnostic evidence only. No production code, credentials, registry package
+installation, or security clearance. Old tar is used solely as a synthetic
+control; never promote it as a security fix.
+"""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tarfile
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+NPM12 = {"name": "npm", "version": "12.2.3",
+         "tarball": "https://registry.npmjs.org/npm/-/npm-12.2.3.tgz",
+         "integrity": "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q=="}
+NPM12_SHA256 = "fa0711dd513fa1386bbad3962a292cb813461cb57dedf07d6eb7efe76dffe897"
+
+
+def checked_download(script, lock, output):
+    subprocess.run(["node", str(ROOT / "scripts" / script), str(lock), str(output)],
+                   check=True, timeout=150)
+
+
+def unpack(archive, destination):
+    destination.mkdir()
+    with tarfile.open(archive, "r:gz") as t:
+        members = []
+        total = 0
+        for member in t:
+            total += member.size
+            if (len(members) >= 30000 or total > 128 * 2**20
+                    or not (member.isfile() or member.isdir())
+                    or not member.name.startswith("package/")
+                    or ".." in Path(member.name).parts):
+                raise ValueError("Unexpected archive member")
+            members.append(member)
+        t.extractall(destination, members=members, filter="data")
+    return destination / "package"
+
+
+def run_step(cli, cwd, env, args):
+    # A reviewed synthetic fixture only; suppress raw command output and paths.
+    completed = subprocess.run(["node", str(cli), *args], cwd=cwd, env=env,
+                               capture_output=True, timeout=60)
+    log = Path(env["npm_config_cache"]) / "_logs"
+    records = [completed.stdout[:65536], completed.stderr[:65536]]
+    if log.is_dir():
+        for file in sorted(log.glob("*-debug-0.log"))[-2:]:
+            if file.is_file() and file.stat().st_size <= 1048576:
+                records.append(file.read_bytes())
+    raw = b"\n".join(records).decode("utf-8", errors="replace")
+    # Only allowlisted machine error categories; no arbitrary log lines.
+    codes = sorted(set(re.findall(r"\b(?:ERR_PACKAGE_PATH_NOT_EXPORTED|ERR_REQUIRE_ESM|MODULE_NOT_FOUND|ENOTCACHED|EINTEGRITY|EBADENGINE|EUSAGE|ENOENT|EACCES|TypeError|ReferenceError|SyntaxError|RangeError)\b", raw)))
+    return {"exit_code": completed.returncode, "diagnostic_codes": codes}
+
+
+def compare(root, npm, tar, label, patched):
+    case = root / label
+    case.mkdir()
+    home = case / "home"
+    home.mkdir()
+    dist = case / "npm"
+    shutil.copytree(npm, dist)
+    if patched:
+        bundled = dist / "node_modules" / "tar"
+        if not bundled.is_dir() or bundled.is_symlink():
+            raise ValueError("Bundled tar not found")
+        shutil.rmtree(bundled)
+        shutil.copytree(tar, bundled)
+    installed = json.loads((dist / "node_modules/tar/package.json").read_text())
+    pkg = case / "package"
+    pkg.mkdir()
+    (pkg / "package.json").write_text(json.dumps({"name":"veriops-offline-fixture","version":"1.0.0","main":"index.js"}))
+    (pkg / "index.js").write_text("module.exports = 42;\n")
+    app = case / "app"
+    app.mkdir()
+    (app / "package.json").write_text(json.dumps({"name":"fixture-app","version":"1.0.0","private":True}))
+    env = {"PATH":os.environ["PATH"],"HOME":str(home),"LANG":"C.UTF-8",
+           "npm_config_cache":str(case / "cache"),"npm_config_userconfig":"/dev/null",
+           "npm_config_globalconfig":"/dev/null","npm_config_offline":"true",
+           "npm_config_ignore_scripts":"true","npm_config_audit":"false",
+           "npm_config_fund":"false","npm_config_update_notifier":"false",
+           "npm_config_loglevel":"verbose"}
+    cli = dist / "bin/npm-cli.js"
+    flags = ["--offline","--ignore-scripts","--no-audit","--no-fund"]
+    steps = {"version": run_step(cli, app, env, ["--version"])}
+    steps["pack"] = run_step(cli, pkg, env, ["pack", *flags, "--pack-destination", str(app)])
+    if steps["pack"]["exit_code"] == 0:
+        steps["install"] = run_step(cli, app, env, ["install", *flags, "./veriops-offline-fixture-1.0.0.tgz"])
+        if steps["install"]["exit_code"] == 0:
+            steps["ci"] = run_step(cli, app, env, ["ci", *flags])
+            if steps["ci"]["exit_code"] == 0:
+                proc = subprocess.run(["node","-e","if(require('veriops-offline-fixture')!==42)process.exit(1)"],
+                                      cwd=app, env=env, capture_output=True, timeout=20)
+                steps["module_smoke"] = {"exit_code":proc.returncode}
+    # Examine exact literal tar import requests in the bundled JavaScript.
+    imports = set()
+    for path in dist.rglob("*.js"):
+        if path.stat().st_size <= 2**20 and not path.is_symlink():
+            imports.update(re.findall(r"""require\(\s*['"](tar(?:/[A-Za-z0-9_./-]+)?)['"]\s*\)""", path.read_text(errors="replace")))
+        if len(imports) > 128:
+            raise ValueError("Import budget")
+    return {"npm_version":json.loads((dist/"package.json").read_text())["version"],
+            "tar_version":installed["version"],"literal_tar_imports":sorted(imports),
+            "steps":steps,"synthetic_passed":len(steps)==5 and all(x["exit_code"]==0 for x in steps.values())}
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix="veriops-npm-qa-") as folder:
+        root = Path(folder)
+        npm11 = root / "npm11.tgz"
+        npm12 = root / "npm12.tgz"
+        tar = root / "tar.tgz"
+        lock12 = root / "npm12.json"
+        lock12.write_text(json.dumps(NPM12))
+        checked_download("fetch_npm_distribution.mjs", ROOT/"constraints/npm-cli.json", npm11)
+        checked_download("fetch_npm_distribution.mjs", lock12, npm12)
+        if hashlib.sha256(npm12.read_bytes()).hexdigest() != NPM12_SHA256:
+            raise ValueError("npm12 archive digest mismatch")
+        checked_download("fetch_tar_candidate.mjs", ROOT/"constraints/npm-tar-candidate.json", tar)
+        n11, n12, t8 = (unpack(a, root/n) for a,n in ((npm11,"v11"),(npm12,"v12"),(tar,"tar8")))
+        result = {"revision":os.environ.get("GITHUB_SHA"),"scope":"Synthetic offline package fixture only; no full frontend compatibility, scan clearance or production approval.",
+                  "cases":{},"production_approved":False}
+        for name, npm, patched in (("npm11_control",n11,False),("npm11_tar8",n11,True),("npm12_tar8",n12,True)):
+            try:
+                result["cases"][name] = compare(root,npm,t8,name,patched)
+            except (ValueError,OSError,subprocess.SubprocessError) as exc:
+                result["cases"][name] = {"error_type":type(exc).__name__,"synthetic_passed":False}
+        print(json.dumps(result,sort_keys=True,indent=2))
+        return 0 if result["cases"]["npm11_control"]["synthetic_passed"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
