@@ -63,7 +63,7 @@ def recheck(root,base,ref):
     prior=dict(old_items);current=dict(new_items)
     after_keys={(x["file"],x["rule_id"]) for x in after}
     rows=[]
-    complete=not (old_skip or new_skip or old_cut or new_cut)
+    complete=not (old_skip or new_skip or old_cut or new_cut) and set(prior)<=set(current) and all(len(source)<=262144 for source in current.values())
     for path,rule in sorted({(x["file"],x["rule_id"]) for x in before}):
         if len(rows)>=1000:
             complete=False;break
@@ -72,7 +72,7 @@ def recheck(root,base,ref):
         row={"file":path,"rule_id":rule,"probe_id":"security_perimeter:2:"+rule,"before_text_sha256":hashlib.sha256(prior[path].encode()).hexdigest(),"after_text_sha256":hashlib.sha256(current[path].encode()).hexdigest() if available else None,"status":state}
         clean=redact_data(row)
         rows.append({**clean,"artifact_sha256":digest(clean)})
-    return {"revision":new_ref,"base":old_ref,"rechecks":rows,"complete_for_supported_scope":complete,"production_approved":False,"coverage":"Same static rule set re-executed on both revisions; cleared textual match is not RESOLVED."}
+    return {"revision":new_ref,"base":old_ref,"baseline_files":len(prior),"candidate_files":len(current),"before_findings":len(before),"after_findings":len(after),"rechecks":rows,"complete_for_supported_scope":complete,"production_approved":False,"coverage":"Same static rule set re-executed on both revisions; cleared textual match is not RESOLVED."}
 
 
 _probe_lock=threading.Lock()
