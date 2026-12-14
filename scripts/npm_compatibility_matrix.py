@@ -121,15 +121,22 @@ def compare(root, npm, tar, label, patched, *, bridge=False):
                 proc = subprocess.run(["node","-e","if(require('veriops-offline-fixture')!==42)process.exit(1)"],
                                       cwd=app, env=env, capture_output=True, timeout=20)
                 steps["module_smoke"] = {"exit_code":proc.returncode}
-    # Examine exact literal tar import requests in the bundled JavaScript.
+    # Inspect public, hash-pinned dependency call sites, not project or user logs.
     imports = set()
+    call_sites = []
     for path in dist.rglob("*.js"):
         if path.stat().st_size <= 2**20 and not path.is_symlink():
-            imports.update(re.findall(r"""require\(\s*['"](tar(?:/[A-Za-z0-9_./-]+)?)['"]\s*\)""", path.read_text(errors="replace")))
+            source = path.read_text(errors="replace")
+            hits = re.findall(r"""require\(\s*['"](tar(?:/[A-Za-z0-9_./-]+)?)['"]\s*\)""", source)
+            imports.update(hits)
+            if hits and len(call_sites)<64:
+                for number,line in enumerate(source.splitlines(),1):
+                    if re.search(r"\btar\.(?:c|create|x|extract|t|list|Pack|Unpack)\b",line) and len(call_sites)<64:
+                        call_sites.append({"file":str(path.relative_to(dist)),"line":number,"source":line.strip()[:220]})
         if len(imports) > 128:
             raise ValueError("Import budget")
     return {"npm_version":json.loads((dist/"package.json").read_text())["version"],
-            "tar_version":installed["version"],"experimental_stream_bridge":bridge,"literal_tar_imports":sorted(imports), "public_api_shape":api,
+            "tar_version":installed["version"],"experimental_stream_bridge":bridge,"literal_tar_imports":sorted(imports), "public_dependency_call_sites":call_sites, "public_api_shape":api,
             "steps":steps,"synthetic_passed":len(steps)==5 and all(x["exit_code"]==0 for x in steps.values())}
 
 
