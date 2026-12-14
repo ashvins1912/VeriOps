@@ -40,6 +40,8 @@ class StateStore:
             CREATE TABLE IF NOT EXISTS migrations (key TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS operations (namespace TEXT PRIMARY KEY, owner TEXT NOT NULL, pid INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS audit_events (seq INTEGER PRIMARY KEY, namespace TEXT NOT NULL, action TEXT NOT NULL, subject TEXT NOT NULL, created_at TEXT NOT NULL, payload_digest TEXT NOT NULL, previous_digest TEXT NOT NULL, digest TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS remediation_receipts (seq INTEGER PRIMARY KEY, namespace TEXT NOT NULL, project_id TEXT NOT NULL, payload TEXT NOT NULL, digest TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS remediation_receipt_project ON remediation_receipts(namespace,project_id,seq DESC);
             CREATE TABLE IF NOT EXISTS execution_receipts (seq INTEGER PRIMARY KEY, namespace TEXT NOT NULL, project_id TEXT NOT NULL, payload TEXT NOT NULL, digest TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS workspaces (namespace TEXT NOT NULL,id TEXT NOT NULL,payload TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(namespace,id));
             CREATE TABLE IF NOT EXISTS projects (namespace TEXT NOT NULL,id TEXT NOT NULL,payload TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(namespace,id));
@@ -76,6 +78,28 @@ class StateStore:
         values=(seq,namespace,action,subject,datetime.now(timezone.utc).isoformat(),payload_digest,previous)
         digest=hashlib.sha256(canonical(values).encode()).hexdigest()
         conn.execute("INSERT INTO audit_events VALUES(?,?,?,?,?,?,?,?)",(*values,digest))
+
+    def save_remediation_receipt(self,namespace,project_id,receipt):
+        from .assurance_models import digest as evidence_digest
+        if (receipt.get("project_id")!=project_id or receipt.get("production_approved") is not False
+                or receipt.get("receipt_sha256")!=evidence_digest({k:v for k,v in receipt.items() if k!="receipt_sha256"})
+                or redact_data(receipt)!=receipt):
+            raise ValueError("Invalid remediation receipt.")
+        payload,checksum=pack(receipt)
+        if len(payload.encode())>128*1024:raise ValueError("Receipt budget exceeded.")
+        with self.transaction() as conn:
+            if not conn.execute("SELECT 1 FROM projects WHERE namespace=? AND id=?",(namespace,project_id)).fetchone():
+                raise ValueError("Unknown project.")
+            conn.execute("INSERT INTO remediation_receipts(namespace,project_id,payload,digest) VALUES(?,?,?,?)",(namespace,project_id,payload,checksum))
+            self._event(conn,namespace,"remediation.scoped_receipt",project_id,checksum)
+            # Bounded recent history; audit-chain digests remain append-only.
+            conn.execute("DELETE FROM remediation_receipts WHERE namespace=? AND project_id=? AND seq NOT IN (SELECT seq FROM remediation_receipts WHERE namespace=? AND project_id=? ORDER BY seq DESC LIMIT 100)",(namespace,project_id,namespace,project_id))
+
+    def remediation_history(self,namespace,project_id):
+        with closing(self.connect()) as conn:
+            if not conn.execute("SELECT 1 FROM projects WHERE namespace=? AND id=?",(namespace,project_id)).fetchone():
+                raise ValueError("Unknown project.")
+            return [unpack(p,d) for p,d in conn.execute("SELECT payload,digest FROM remediation_receipts WHERE namespace=? AND project_id=? ORDER BY seq DESC LIMIT 100",(namespace,project_id))]
 
     def audit_integrity(self):
         previous="0"*64;expected=1

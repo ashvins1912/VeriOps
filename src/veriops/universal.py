@@ -46,7 +46,7 @@ def audit(registry,kind,body):
     if kind=="supply-chain":fields|={"base","verify_registries"}
     if kind=="aibom":fields|={"approved"}
     if kind=="compliance":fields|={"policy_packs"}
-    if kind not in {"jira-verify","incident-guard","supply-chain","aibom","migrations","topology","compliance","defects","scan-comparison","extended-scan","runtime-shield","auto-heal","semantic-index","impact-analysis","contract-diff","performance-profile"} or set(body)-fields or "project_id" not in body:
+    if kind not in {"jira-verify","incident-guard","supply-chain","aibom","migrations","topology","compliance","defects","scan-comparison","extended-scan","remediation-history","runtime-shield","auto-heal","semantic-index","impact-analysis","contract-diff","performance-profile"} or set(body)-fields or "project_id" not in body:
         raise ValueError("Invalid audit parameters.")
     project=registry.get(body["project_id"])
     root=project["root"]
@@ -62,6 +62,8 @@ def audit(registry,kind,body):
     if kind=="performance-profile":
         from .performance_profile import profile
         return profile(root,body.get("iterations",3))
+    if kind=="remediation-history":
+        return {"receipts":registry.state.remediation_history(registry.namespace,body["project_id"]),"production_approved":False}
     if kind=="extended-scan":
         from .extended_scan import scan
         from .projects import revision
@@ -91,7 +93,11 @@ def audit(registry,kind,body):
         if "remediation_target" in body or "expected_revision" in body:
             if type(target) is not str or not re.fullmatch(r"[a-f0-9]{64}",target) or expected!=ref:
                 raise ValueError("Selected finding or revision is stale or invalid; rescan.")
-        return auto_heal(root,True,project.get("policy_packs"),ref=ref,target=target)
+        proof=auto_heal(root,True,project.get("policy_packs"),ref=ref,target=target)
+        from .remediation_receipts import receipt
+        record=receipt(body["project_id"],proof,ref,target)
+        registry.state.save_remediation_receipt(registry.namespace,body["project_id"],record)
+        return {**proof,"remediation_receipt_sha256":record["receipt_sha256"]}
     if kind=="compliance":
         from .projects import inventory
         from .policy_engine import load_packs,DEFAULT_PACKS,OPTIONAL_PACKS
@@ -119,4 +125,4 @@ def audit(registry,kind,body):
     ref,items,skipped=tracked(root)
     return {"revision":ref,"topology":detect_topology([p for p,_ in items]),"skipped":skipped,"confidence":"heuristic"}
 
-KINDS=("project-profile","remove-workspace","integration-gaps","jira-verify","pentest","load-test","chaos-test","aibom","supply-chain","migrations","incident-guard","topology","compliance","defects","scan-comparison","extended-scan","runtime-shield","auto-heal","semantic-index","impact-analysis","contract-diff","performance-profile","declared-contracts")
+KINDS=("project-profile","remove-workspace","integration-gaps","jira-verify","pentest","load-test","chaos-test","aibom","supply-chain","migrations","incident-guard","topology","compliance","defects","scan-comparison","extended-scan","remediation-history","runtime-shield","auto-heal","semantic-index","impact-analysis","contract-diff","performance-profile","declared-contracts")
