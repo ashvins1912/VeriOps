@@ -117,3 +117,26 @@ def test_denied_authenticated_limit_updates_clock(setup):
     assert fw.decide(p,replace(r,records=11),now=180)["reason"]=="HARD_LIMIT"
     assert fw.decide(p,replace(r,request_id="older"),now=179)["reason"]=="CLOCK_ROLLBACK"
     assert fw.decide(p,replace(r,request_id="newer"),now=180)["allowed"]
+
+
+def test_signed_receipt_reuses_exact_verified_digest(setup, monkeypatch):
+    import veriops.agentic_shield as shield
+    fw,p,r,sign=setup
+    r=replace(r,records=3)
+    approval,signature=sign(r)
+    observed=[]
+    original=shield.request_digest
+    def counted(principal,request):
+        value=original(principal,request)
+        observed.append(value)
+        return value
+    monkeypatch.setattr(shield,"request_digest",counted)
+    result=fw.decide(p,r,now=150,approval=approval,signature=signature)
+    assert result["allowed"]
+    assert observed==[approval["request_sha256"]]
+    assert result["request_sha256"]==approval["request_sha256"]
+
+def test_scoped_denied_tool_cannot_reopen_expired_policy(setup):
+    fw,p,r,_=setup
+    assert fw.decide(p,replace(r,tool="unknown"),now=1000)["reason"]=="TOOL_DENIED"
+    assert fw.decide(p,replace(r,request_id="older"),now=150)["reason"]=="CLOCK_ROLLBACK"
