@@ -71,6 +71,7 @@ jobs:
             test -s "image-evidence/$profile-sbom.json" || failed=1
           done
           printf '%s\n' "$GITHUB_SHA" > image-evidence/source-sha.txt
+          python3 scripts/image_security_summary.py --root image-evidence --revision "$GITHUB_SHA" > image-evidence/summary.json || failed=1
           (cd image-evidence && sha256sum *.json *-id.txt source-sha.txt > SHA256SUMS)
           test "$failed" -eq 0
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
