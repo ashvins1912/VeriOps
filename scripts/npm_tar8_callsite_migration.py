@@ -95,12 +95,41 @@ def migrate(root):
     s=replace(s,"content = entry.concat()","content = Buffer.from(await entry.bytes())")
     s=replace(s,"  })\n    .on('error', /* istanbul ignore next */ e => {\n      throw e\n    })\n    .end(item)","  })")
     sources[name]=replace(s,"    untar({","    await untar({")
-    # node-gyp's streaming download path needs a separate reviewed migration.
-    # Leave it untouched and report it as unresolved rather than claiming
-    # complete compatibility from a fixture that does not invoke node-gyp.
+    # Node-gyp must consume the complete original download to compute its
+    # checksum. Use a private spool separate from the extraction directory;
+    # retain the original checksum transform, error handling and filter.
+    name="node_modules/node-gyp/lib/install.js"
+    s=sources[name]
+    begin=s.index("            await pipeline(")
+    end=s.index("\n          } catch (err)",begin)
+    old=s[begin:end]
+    if "new ShaSum" not in old or "tar.extract({" not in old:
+        raise ValueError("Unexpected node-gyp download call site")
+    sources[name]=replace(s,old,"""            const downloadDir = await fs.mkdtemp(path.join(os.tmpdir(), 'node-gyp-download-'))
+            try {
+              const archive = path.join(downloadDir, 'headers.tar')
+              await pipeline(
+                res.body,
+                new ShaSum((_, checksum) => {
+                  const filename = path.basename(release.tarballUrl).trim()
+                  contentShasums[filename] = checksum
+                  log.verbose('content checksum', filename, checksum)
+                }),
+                createWriteStream(archive, { flags: 'wx', mode: 0o600 })
+              )
+              await tar.extract({
+                file: archive,
+                strip: 1,
+                cwd: tarExtractDir,
+                filter: isValid,
+                onwarn,
+                preservePaths: false,
+              })
+            } finally {
+              await fs.rm(downloadDir, { recursive: true, force: true })
+            }""")
     for name,source in sources.items():
-        if name!="node_modules/node-gyp/lib/install.js":
-            (root/name).write_text(source,encoding="utf-8")
-    return {"migrated":[n for n in sources if n!="node_modules/node-gyp/lib/install.js"],
-            "unresolved":["node_modules/node-gyp/lib/install.js streaming extraction"],
+        (root/name).write_text(source,encoding="utf-8")
+    return {"migrated":list(sources),
+            "unresolved":["node-gyp download regression, full frontend build, other unreviewed npm call sites"],
             "production_approved":False}
