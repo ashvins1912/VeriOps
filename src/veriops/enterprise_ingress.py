@@ -56,15 +56,18 @@ class IngressLimits:
         if self.inflight>=self.max_inflight:return await reject(429,"Concurrent request limit reached.")
         self.inflight+=1
         try:
-            await self.handle(scope,receive,send,headers,kind,reject)
+            await self.handle(scope,receive,send,headers,reject)
         finally:self.inflight-=1
 
-    async def handle(self,scope,receive,send,headers,kind,reject):
+    async def handle(self,scope,receive,send,headers,reject):
         lengths=[v for k,v in headers if k.lower()==b"content-length"]
         if len(lengths)>1 or any(not v.isdigit() or len(v)>12 for v in lengths):
             return await reject(400,"Invalid content length.")
         if lengths and int(lengths[0])>self.max_body:return await reject(413,"Request body exceeds limit.")
-        if kind=="read":return await self.app(scope,receive,send)
+        # Every HTTP method has a bounded body and deadline, including GET/HEAD/OPTIONS.
+        # Reject ambiguous framing when the ASGI server exposes both headers.
+        if lengths and any(k.lower()==b"transfer-encoding" for k,v in headers):
+            return await reject(400,"Conflicting request framing.")
         body=bytearray()
         try:
             async with asyncio.timeout(self.body_seconds):
