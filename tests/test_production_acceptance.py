@@ -205,3 +205,25 @@ def test_production_cli_defaults_to_current_assurance_policy(tmp_path,monkeypatc
     assert verify(bundle,path,digest,REV,IMAGE,"synthetic",NOW,minimum_policy_version=1)["passed"]
     with pytest.raises(ValueError,match="required assurance version"):
         verify(bundle,path,digest,REV,IMAGE,"synthetic",NOW,minimum_policy_version=4)
+
+
+def test_ci_accepts_explicit_pr_merge_revision_only_for_identical_tree(tmp_path):
+    from veriops.production_acceptance import _ci_report,SECURITY_JOBS
+    bundle,*_=fixture(tmp_path)
+    report=json.loads((bundle/"exact_ci.json").read_bytes())
+    for event in ("push","pull_request","main"):
+        report[event]["jobs"].update(dict.fromkeys(SECURITY_JOBS,"success"))
+    report["pull_request_sha"]="f"*40
+    report["pull_request"]["sha"]="f"*40
+    _ci_report(canonical(report),REV,security=True)
+    report["pull_request"]["tree"]="9"*40
+    with pytest.raises(ValueError,match="commit/tree mismatch"):
+        _ci_report(canonical(report),REV,security=True)
+    report["pull_request"]["tree"]=report["source_tree"]
+    report["pull_request"]["sha"]=report["candidate_sha"]
+    with pytest.raises(ValueError,match="commit/tree mismatch"):
+        _ci_report(canonical(report),REV,security=True)
+    report["pull_request"]["sha"]=report["pull_request_sha"]
+    report["pull_request"]["jobs"]["image-vulnerability-qa"]="failure"
+    with pytest.raises(ValueError,match="not successful"):
+        _ci_report(canonical(report),REV,security=True)
