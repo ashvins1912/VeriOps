@@ -89,6 +89,10 @@ def _inventory(root,ref,policy_rules,snapshot,policy_cache,cache_scope):
     out["policy_skipped_files"]=skipped
     out.update(revision=ref,languages=languages,scanned_files=len(sources),skipped_files=skipped,
                coverage="Committed tracked sources; Python AST, bounded same-module direct-call PHI traces, and Java/JS/TS/SQL heuristics. Review leads are not confirmed vulnerabilities.")
+    if snapshot is None and re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}",ref):
+        from .unified_findings import build
+        from .assurance_models import digest
+        out["unified_scan"]=build(ref,sources,out,digest(rules))
     return out
 
 class ProjectRegistry:
