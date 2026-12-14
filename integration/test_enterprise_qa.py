@@ -1165,3 +1165,122 @@ def test_postgres_expand_lock_timeout_backfill_and_recovery():
                 assert owner.execute(statement("UPDATE {} SET note=legacy WHERE note IS NULL")).rowcount==0
         finally:
             owner.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(namespace))
+
+
+def test_postgres_concurrent_version_skew_backfill_disconnect_recovery():
+    """Concurrent transactions against the explicit disposable localhost QA DB.
+
+    The adapters are synthetic SQL query shapes, not deployed application
+    binaries. All writes are confined to a unique schema and bounded by
+    connection, statement, lock and idle-transaction timeouts.
+    """
+    import psycopg
+    from psycopg import errors, sql
+    from psycopg.conninfo import conninfo_to_dict
+    settings=conninfo_to_dict(DSN)
+    # This fixture is deliberately narrower than the ordinary QA suite.
+    if settings.get("host") not in {"127.0.0.1","::1"} or settings.get("dbname")!="veriops_qa" or settings.get("hostaddr") not in {None,settings.get("host")} or "service" in settings:
+        pytest.fail("Concurrent migration fixture requires the disposable local veriops_qa database.")
+    schema="veriops_skew_"+uuid4().hex
+    namespace=sql.Identifier(schema)
+    table=sql.Identifier(schema,"orders")
+    def query(template):
+        return sql.SQL(template).format(table)
+    def connect():
+        return psycopg.connect(DSN,connect_timeout=5,options="-c statement_timeout=5000 -c lock_timeout=500 -c idle_in_transaction_session_timeout=10000")
+    def rows(conn):
+        return conn.execute(query("SELECT id,legacy,note FROM {} ORDER BY id")).fetchall()
+    def batch(conn):
+        return conn.execute(sql.SQL(
+            "WITH picked AS (SELECT id FROM {table} WHERE note IS NULL ORDER BY id "
+            "FOR UPDATE SKIP LOCKED LIMIT 2) "
+            "UPDATE {table} AS target SET note=target.legacy FROM picked "
+            "WHERE target.id=picked.id AND target.note IS NULL RETURNING target.id"
+        ).format(table=table)).fetchall()
+    with connect() as owner:
+        owner.autocommit=True
+        assert owner.execute("SELECT current_database()").fetchone()==("veriops_qa",)
+        owner.execute(sql.SQL("CREATE SCHEMA {}").format(namespace))
+        try:
+            owner.execute(query("CREATE TABLE {} (id integer PRIMARY KEY, legacy text NOT NULL)"))
+            owner.execute(query("INSERT INTO {} (id,legacy) SELECT i,'legacy-'||i FROM generate_series(1,6) AS i"))
+            # A real old-reader lock must block the expand DDL, not partially apply it.
+            with connect() as old,connect() as migration:
+                assert old.execute(query("SELECT legacy FROM {} WHERE id=1")).fetchone()==("legacy-1",)
+                with pytest.raises(errors.LockNotAvailable):
+                    with migration.transaction():
+                        migration.execute(query("ALTER TABLE {} ADD COLUMN note text"))
+                assert owner.execute("SELECT count(*) FROM information_schema.columns WHERE table_schema=%s AND table_name='orders' AND column_name='note'",(schema,)).fetchone()==(0,)
+                old.rollback()
+                with migration.transaction():
+                    migration.execute(query("ALTER TABLE {} ADD COLUMN note text"))
+
+                # Old update remains uncommitted; the new writer commits a dual
+                # representation concurrently. Backfill must skip the old lock.
+                old.execute(query("UPDATE {} SET legacy='old-updated' WHERE id=1"))
+                with connect() as newer:
+                    with newer.transaction():
+                        newer.execute(query("INSERT INTO {} (id,legacy,note) VALUES (7,'new-legacy','new-note')"))
+                        assert newer.execute(query("SELECT legacy FROM {} WHERE id=1")).fetchone()==("legacy-1",)
+                    with migration.transaction():
+                        assert sorted(batch(migration))==[(2,),(3,)]
+                    assert owner.execute(query("SELECT note FROM {} WHERE id=1")).fetchone()==(None,)
+                    old.commit()
+                    assert owner.execute(query("SELECT legacy FROM {} WHERE id=1")).fetchone()==("old-updated",)
+                    # Old adapter can still write without knowing the new field.
+                    with old.transaction():
+                        old.execute(query("INSERT INTO {} (id,legacy) VALUES (8,'late-old')"))
+                    assert newer.execute(query("SELECT legacy,note FROM {} WHERE id=8")).fetchone()==("late-old",None)
+                    newer.rollback()
+
+                # Separate workers hold disjoint row locks at the same time.
+                # Closing the first worker before commit simulates connection
+                # loss; its uncommitted batch must be reclaimed by a retry.
+                abandoned=connect()
+                try:
+                    first=sorted(batch(abandoned))
+                    assert first==[(1,),(4,)]
+                    with connect() as second:
+                        with second.transaction():
+                            next_batch=sorted(batch(second))
+                            assert next_batch==[(5,),(6,)]
+                            assert set(first).isdisjoint(next_batch)
+                    assert owner.execute(query("SELECT note FROM {} WHERE id=1")).fetchone()==(None,)
+                finally:
+                    abandoned.close()
+                # Retry until the bounded workload is drained. No silent
+                # success on an incomplete batch or a skipped locked row.
+                # The server may process disconnect asynchronously, so a
+                # bounded polling loop allows the abandoned transaction to end.
+                from time import monotonic,sleep
+                deadline=monotonic()+5
+                recovered=[]
+                with connect() as retry:
+                    while monotonic()<deadline:
+                        with retry.transaction():
+                            recovered.extend(batch(retry))
+                            remaining=retry.execute(query("SELECT count(*) FROM {} WHERE note IS NULL")).fetchone()[0]
+                        if remaining==0:break
+                        sleep(.05)
+                    else:pytest.fail("Abandoned backfill rows were not recovered.")
+                    assert sorted(recovered)==[(1,),(4,),(8,)]
+                    with retry.transaction():
+                        assert batch(retry)==[]
+                expected=[(1,"old-updated","old-updated"),(2,"legacy-2","legacy-2"),(3,"legacy-3","legacy-3"),(4,"legacy-4","legacy-4"),(5,"legacy-5","legacy-5"),(6,"legacy-6","legacy-6"),(7,"new-legacy","new-note"),(8,"late-old","late-old")]
+                assert rows(owner)==expected
+
+                # Contracting while the old adapter is supported is unsafe.
+                # The negative control observes the real undefined-column
+                # failure, then rolls back both DDL and the failed statement.
+                with pytest.raises(errors.UndefinedColumn):
+                    with migration.transaction():
+                        migration.execute(query("ALTER TABLE {} DROP COLUMN legacy"))
+                        migration.execute(query("SELECT legacy FROM {} WHERE id=1"))
+                assert rows(owner)==expected
+                # Repeated backfill does not overwrite deliberate dual-write
+                # values or create additional rows.
+                with migration.transaction():
+                    assert batch(migration)==[]
+                assert rows(owner)==expected
+        finally:
+            owner.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(namespace))
