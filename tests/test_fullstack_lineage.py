@@ -177,3 +177,26 @@ def test_erasure_subject_reassignment_and_conditional_calls_not_counted():
     assert scan("    users.delete_by_user(user_id)\n    return\n    analytics.delete_by_user(user_id)\n")=={"users.delete_by_user":2}
     assert scan("    user_id = 'other'\n    users.delete_by_user(user_id)\n")=={}
     assert scan("    if flag:\n        users.delete_by_user(user_id)\n    analytics.delete_by_user(user_id)\n")=={}
+
+
+def test_event_nullable_drift_preserves_coordinates_and_checked_contract(repo):
+    from veriops.fullstack_lineage_auditor import FullstackLineageAnalyzer
+    root,write,commit=repo
+    write("events/producer.json",event(["string","null"]))
+    before=commit()
+    analyzer=FullstackLineageAnalyzer()
+    report=analyzer.analyze_checked(root,before)
+    rows=[row for row in report["findings"] if row["rule_id"]=="EVENT_NULLABLE"]
+    assert len(rows)==1 and rows[0]["severity"]=="HIGH"
+    coordinates=rows[0]["evidence"][0]["coordinates"]
+    assert coordinates[0]["nullable"] is True and coordinates[1]["nullable"] is False
+    assert coordinates[0]["file"]=="events/producer.json"
+    write("events/producer.json",event("string"))
+    after=commit()
+    assert not any(row["rule_id"]=="EVENT_NULLABLE" for row in analyzer.analyze_checked(root,after)["findings"])
+    write("events/producer.json",event(["string","integer"]))
+    bad=analyzer.analyze_checked(root,commit())
+    assert not bad["complete_for_supported_scope"] and bad["unresolved"]
+    write("events/producer.json",json.dumps({"type":"object","properties":{"name":{"type":"string"}},"required":["name","name"]},indent=2))
+    bad=analyzer.analyze_checked(root,commit())
+    assert not bad["complete_for_supported_scope"] and bad["unresolved"]
