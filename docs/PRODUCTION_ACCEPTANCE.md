@@ -127,3 +127,19 @@ Configure an active main ruleset with pull request review (at least one independ
 - Ranking: independent frozen detector/candidate holdouts and operator-approved statistical thresholds; do not infer calibration from synthetic tests. Preserve abstention and negative controls.
 - Enterprise: run isolated tenant boundary, identity, sandbox, worker failure, backup restore and peak-load drills; collect telemetry, alert delivery and owner-approved SLO/RPO/RTO evidence. Synthetic PostgreSQL restore is not production disaster recovery.
 - Acceptance: obtain actual independent signed reviews for the twelve authoritative gates, exact candidate and merged tree CI, and an approved immutable release image. No self-certification, deployment or numeric maturity promotion solely for source changes.
+
+## Measured acceptance continuation
+
+Node, Python, Gradle, Maven and PostgreSQL base references are pinned to digests observed in successful CI jobs [Docker](https://github.com/ashvins1912/VeriOps/actions/runs/49223290300/job/151429648405) and [recovery](https://github.com/ashvins1912/VeriOps/actions/runs/49223290300/job/151429648281). This records reproducible image identities, not image signing, vulnerability clearance or proof of every supported architecture. Revalidate platform support and scan approved images before release. The source-policy gate rejects mutable external Dockerfile bases, Compose database images and Actions service images, and rejects unapproved job permission escalation. Fixture publishing remains manually gated on main; administrators must actually configure the environment approval policy.
+
+CI now exports the actual resolved frontend package-lock.json, CycloneDX SBOM and their SHA-256 checksums, and Python resolved versions plus pip dependency consistency checks. npm ci is used when a lock exists. These artifacts are review candidates, not approved committed transitive locks; review and commit an actual generated lock, verify Python wheel hashes per supported environment, then require locked installs. Registry resolution was unavailable in the implementation environment, so no synthetic lock or vulnerability clearance is asserted.
+
+For a representative authorized committed repository, run:
+```sh
+veriops performance-profile --root /approved/repository --iterations 5 --output /private/profile.json
+veriops performance-acceptance --report /private/profile.json --policy /private/performance-policy.json --policy-sha256 APPROVED_POLICY_SHA256
+```
+
+The policy has revision, platform, min_files, min_warm_samples (2–4), max_cold_ms, max_warm_p95_ms, max_peak_rss_bytes and max_cache_bytes. Freeze the policy digest independently. The command recomputes warm p95 from observations, checks complete scan coverage, and refuses unknown RSS or insufficient samples. RSS is process-lifetime high-water, not per-scan memory; this is an observed local workload acceptance gate, not independently authenticated capacity evidence or a production SLO. A representative frozen workload and operator-reviewed thresholds are required.
+
+Retain all eleven engineering jobs per exact-SHA push, PR and merged main. Independent governance, security, identity, semantic and candidate accuracy, capacity, availability, disaster recovery and observability evidence is still mandatory for the signed twelve-gate verifier. Do not report a production maturity score above 9 solely from these source changes.
