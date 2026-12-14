@@ -156,6 +156,9 @@ jobs:
           VERIOPS_QA_BROWSER: '1'
 
   docker-local:
+    concurrency:
+      group: veriops-jvm-fixture-${{ github.event.pull_request.head.sha || github.sha }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -181,16 +184,32 @@ jobs:
           export VERIOPS_TEST_SANDBOX_IMAGE=$(docker image inspect --format '{{.Id}}' veriops:local)
           python -m pytest -q tests/test_isolated_adapters.py
       - uses: docker/setup-buildx-action@v3
-      - name: Build reviewed JVM fixture image and verify offline adapters
+      - name: Build reviewed JVM fixture (first attempt)
+        id: jvm_first
+        continue-on-error: true
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/sandbox-jvm.Dockerfile
+          tags: veriops:jvm-fixture
+          load: true
+          cache-from: type=gha,scope=veriops-jvm-fixture
+          cache-to: type=gha,scope=veriops-jvm-fixture,mode=max
+      - name: Back off before dependency preparation retry
+        if: steps.jvm_first.outcome == 'failure'
+        run: sleep "$((60 + RANDOM % 30))"
+      - name: Retry reviewed JVM fixture build
+        if: steps.jvm_first.outcome == 'failure'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/sandbox-jvm.Dockerfile
+          tags: veriops:jvm-fixture
+          load: true
+          cache-from: type=gha,scope=veriops-jvm-fixture
+          cache-to: type=gha,scope=veriops-jvm-fixture,mode=max
+      - name: Verify reviewed JVM fixture offline adapters
         run: |
-          # Retry only the dependency-image preparation, never a failed verification.
-          for attempt in 1 2 3; do
-            if docker buildx build --load --cache-from type=gha,scope=veriops-jvm-fixture --cache-to type=gha,scope=veriops-jvm-fixture,mode=max,ignore-error=true -f docker/sandbox-jvm.Dockerfile -t veriops:jvm-fixture .; then
-              break
-            fi
-            if [ "$attempt" = 3 ]; then exit 1; fi
-            sleep "$((30 * (1 << (attempt - 1)) + RANDOM % 15))"
-          done
           export VERIOPS_JVM_SANDBOX_IMAGE=$(docker image inspect --format '{{.Id}}' veriops:jvm-fixture)
           VERIOPS_EXECUTION_MODE=docker python -m pytest -q integration/test_native.py -k "maven or gradle"
       - name: Build preserved enterprise target
