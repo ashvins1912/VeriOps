@@ -63,7 +63,10 @@ def compare(root,base,ref):
             if unknown or len(hits)>remaining:unresolved.append(path)
         except (ValueError,RecursionError):unresolved.append(path)
     api=api_audit(root,base,ref=ref)
-    if api.get("skipped") or any(c.get("unresolved") for c in api["contracts"]):unresolved.append("openapi_coverage")
+    reverse_api=api_audit(root,ref,ref=base)
+    for direction,report in (("old_clients_new_server",api),("new_clients_old_server",reverse_api)):
+        if report.get("skipped") or not report["contracts"] or any(c.get("unresolved") for c in report["contracts"]):
+            unresolved.append("openapi_coverage:"+direction)
     event_findings=[]
     _,a,as_=tracked(root,base,lambda p:p==MANIFEST)
     _,b,bs_=tracked(root,ref,lambda p:p==MANIFEST)
@@ -89,7 +92,7 @@ def compare(root,base,ref):
         except (ValueError,KeyError,TypeError,RecursionError):unresolved.append("event_contract_coverage")
     else:unresolved.append("event_manifest_absent")
     blocked=any(x["policy_block"] for x in findings)
-    report={"revision":ref,"base":base,"analyzer":"rollout_compatibility_gate","analyzer_version":VERSION,"schema_version":1,"kind":"RolloutCompatibilityReport","findings":bind_findings(findings+event_findings,ref,"rollout_compatibility_gate",VERSION),"api_contracts":api,"unresolved":unresolved,"skipped":old_skip+new_skip,"status":"BLOCKED_EXPAND_ONLY_POLICY" if blocked else "REVIEW_REQUIRED","production_approved":False,"compatibility_proven":False,"coverage":"Selected SQL syntax and immutable migration policy; existing OpenAPI checks and explicitly declared flat event schemas in both skew directions. Database dialect, locks, actual N/N-1 runtime and rollback require independent tests."}
+    report={"revision":ref,"base":base,"analyzer":"rollout_compatibility_gate","analyzer_version":VERSION,"schema_version":1,"kind":"RolloutCompatibilityReport","findings":bind_findings(findings+event_findings,ref,"rollout_compatibility_gate",VERSION),"api_contracts":api,"api_skew":{"old_clients_new_server":api,"new_clients_old_server":reverse_api},"unresolved":unresolved,"skipped":old_skip+new_skip,"status":"BLOCKED_EXPAND_ONLY_POLICY" if blocked else "REVIEW_REQUIRED","production_approved":False,"compatibility_proven":False,"coverage":"Selected SQL syntax and immutable migration policy; existing OpenAPI checks and explicitly declared flat event schemas in both skew directions. Database dialect, locks, actual N/N-1 runtime and rollback require independent tests."}
     report=redact_data(report)
     return {**report,"artifact_sha256":digest(report)}
 
