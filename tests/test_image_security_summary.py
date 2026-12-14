@@ -39,3 +39,35 @@ def test_image_security_summary_rejects_missing_coverage_and_identity(tmp_path):
     with pytest.raises(ValueError,match="identity"):summarize(tmp_path,REV)
     p.write_text(json.dumps(original))
     with pytest.raises(ValueError,match="revision"):summarize(tmp_path,"b"*40)
+
+
+def test_remediation_inventory_preserves_profile_package_and_fix_status(tmp_path):
+    fixture(tmp_path)
+    for name in ("local","enterprise"):
+        p=tmp_path/(name+"-vulnerabilities.json")
+        data=json.loads(p.read_text())
+        row={"VulnerabilityID":"CVE-fixture","PkgName":"example","Severity":"HIGH",
+             "InstalledVersion":"1","FixedVersion":"2" if name=="local" else ""}
+        data["Results"][0]["Vulnerabilities"]=[row,row] if name=="local" else [row]
+        p.write_text(json.dumps(data))
+    result=summarize(tmp_path,REV)
+    assert not result["passed"]
+    rows=result["remediation"]
+    assert len(rows)==2
+    assert rows[0]["profile"]=="enterprise" and rows[0]["fixed_version"] is None
+    assert rows[0]["disposition"]=="upstream_fix_or_supported_replacement_required"
+    assert rows[1]["profile"]=="local" and rows[1]["fixed_version"]=="2"
+    assert rows[1]["finding_rows"]==2 and rows[1]["installed_version"]=="1"
+    assert rows[1]["disposition"]=="review_available_fix"
+    assert sum(r["finding_rows"] for r in rows)==result["totals"]["finding_rows"]==3
+
+def test_remediation_inventory_clean_and_invalid_version(tmp_path):
+    fixture(tmp_path)
+    assert summarize(tmp_path,REV)["remediation"]==[]
+    p=tmp_path/"local-vulnerabilities.json"
+    data=json.loads(p.read_text())
+    data["Results"][0]["Vulnerabilities"]=[{"VulnerabilityID":"CVE-fixture","PkgName":"example",
+        "Severity":"HIGH","InstalledVersion":42}]
+    p.write_text(json.dumps(data))
+    with pytest.raises(ValueError,match="installed version"):
+        summarize(tmp_path,REV)
