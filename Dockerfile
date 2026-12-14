@@ -14,6 +14,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y && apt-g
 WORKDIR /app
 COPY constraints/runtime-pip-hashed.txt /tmp/runtime-pip-hashed.txt
 RUN python -m pip --isolated install --no-cache-dir --index-url https://pypi.org/simple --only-binary=:all: --require-hashes --no-deps -r /tmp/runtime-pip-hashed.txt \
+ && python -c "from importlib.metadata import version; assert version('pip') == '26.3.1' and version('setuptools') == '81.0.0'" \
  && rm /tmp/runtime-pip-hashed.txt
 COPY pyproject.toml ./
 COPY src/ src/
@@ -21,7 +22,7 @@ COPY --from=frontend /build/dist frontend/dist
 
 # Retains the enterprise QA deployment contract; select --target enterprise.
 FROM runtime AS enterprise
-RUN python -m pip install --no-cache-dir '.[enterprise]'
+RUN python -m pip install --no-cache-dir --no-build-isolation '.[enterprise]'
 USER 10001:10001
 EXPOSE 8080
 ENTRYPOINT ["python","-m","veriops.enterprise"]
@@ -32,7 +33,7 @@ COPY --from=frontend /usr/local/bin/node /usr/local/bin/node
 COPY --from=frontend /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
- && python -m pip install --no-cache-dir '.[test,mcp]' \
+ && python -m pip install --no-cache-dir --no-build-isolation '.[test,mcp]' \
  && install -d -m 0700 -o 10001 -g 10001 /app/.veriops
 # Browser QA is included by default; skip only for a smaller static/CLI image.
 ARG INSTALL_BROWSER=1
