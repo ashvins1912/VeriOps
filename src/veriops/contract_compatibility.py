@@ -35,7 +35,7 @@ def compare(old,new):
     def add(rule,where,description):findings.append({"rule_id":rule,"severity":"HIGH","location":where,"description":description})
     def schema(a,b,where,direction,depth=0):
         if depth>12 or not isinstance(a,dict) or not isinstance(b,dict) or any(k in x for x in (a,b) for k in ("$ref","allOf","anyOf","oneOf","not","$dynamicRef","additionalProperties","patternProperties","if","then","else","nullable","format","minimum","maximum","minLength","maxLength","pattern","minItems","maxItems")):
-            if a!=b:unknown.append(where)
+            unknown.append(where)
             return
         if a.get("type")!=b.get("type"):add("CONTRACT_TYPE",where,"Declared schema type changed; review consumer compatibility.")
         ar=set(a.get("required",[]));br=set(b.get("required",[]))
@@ -51,7 +51,7 @@ def compare(old,new):
         if any(a.get(k)!=b.get(k) for k in (a.keys()|b.keys())-recognized):unknown.append(where)
     def content(a,b,where,direction):
         if not isinstance(a,dict) or not isinstance(b,dict) or "$ref" in a or "$ref" in b:
-            if a!=b:unknown.append(where)
+            unknown.append(where)
             return
         ac=a.get("content",{});bc=b.get("content",{})
         if ac.keys()-bc.keys():add("CONTRACT_MEDIA",where,"Previously declared media type removed.")
@@ -63,7 +63,7 @@ def compare(old,new):
             where=method.upper()+" "+path;b=new.get("paths",{}).get(path,{}).get(method)
             if b is None:add("CONTRACT_ROUTE",where,"Previously declared operation removed.");continue
             if a.get("security",old.get("security",[]))!=b.get("security",new.get("security",[])):add("CONTRACT_AUTH",where,"Security requirement changed; review authentication and authorization compatibility.")
-            if a.get("parameters",[])!=b.get("parameters",[]) or ops.get("parameters",[])!=new["paths"][path].get("parameters",[]):unknown.append(where+"/parameters")
+            if any((a.get("parameters"),b.get("parameters"),ops.get("parameters"),new["paths"][path].get("parameters"))):unknown.append(where+"/parameters")
             ab=a.get("requestBody",{});bb=b.get("requestBody",{})
             if bb.get("required") and not ab.get("required"):add("CONTRACT_REQUIRED",where,"Request body newly required.")
             content(ab,bb,where+"/request","request")
@@ -71,7 +71,7 @@ def compare(old,new):
                 if code not in b.get("responses",{}):add("CONTRACT_RESPONSE",where,"Previously declared response status removed.")
                 else:content(response,b["responses"][code],where+"/response/"+str(code),"response")
             if a!=b and (set(a)|set(b))-{"security","parameters","requestBody","responses","summary","description","operationId","tags","deprecated"}:unknown.append(where)
-    if old.get("components")!=new.get("components"):unknown.append("components")
+    if old.get("components") or new.get("components"):unknown.append("components")
     return redact_data({"findings":findings,"unresolved":sorted(set(unknown)),"compatibility_proven":False,"coverage":"Direct OpenAPI operation, auth, media, type, required/property and enum changes. Unresolved references and advanced schema constraints require independent contract tests."})
 
 def audit(root,base,ref=None):
