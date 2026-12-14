@@ -11,7 +11,13 @@ def trace_phi(tree,path,ident,sinks,safeguards):
     # Use the same conservative module binding inventory as semantic-index.
     # A rebound/decorated/wildcard-imported function is not a resolved callee.
     from .semantic_index import _module_bindings,_BindingWrites
-    _,functions,_=_module_bindings(tree)
+    from collections import Counter
+    candidates=[n for n in tree.body if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef))]
+    counts=Counter(n.name for n in candidates)
+    # Decorated endpoints can still seed a review lead. Only resolved targets
+    # must satisfy the stricter binding inventory.
+    functions={n.name:n for n in candidates if counts[n.name]==1}
+    _,targets,_=_module_bindings(tree)
     if len(functions)>250:
         return []
     shadows={}
@@ -79,11 +85,11 @@ def trace_phi(tree,path,ident,sinks,safeguards):
                 if chain and len(stack)>1:
                     signature=ast.dump(node,include_attributes=False)
                     results.setdefault((node.lineno,signature),{"line":node.lineno,"signature":signature,"description":name+"(<sensitive identifier via direct call>)","taint_chain":[*chain,origin(node.lineno,"Potential logging sink")]})
-            if isinstance(node.func,ast.Name) and name in functions and name not in shadows[fn.name] and name not in stack and len(stack)<5:
+            if isinstance(node.func,ast.Name) and name in targets and name not in shadows[fn.name] and name not in stack and len(stack)<5:
                 # Unsupported unpacking or ambiguous argument binding must
                 # never generate a purported direct-call evidence chain.
                 if any(isinstance(arg,ast.Starred) for arg in node.args) or any(kw.arg is None for kw in node.keywords):continue
-                target=functions[name]
+                target=targets[name]
                 positional=[a.arg for a in target.args.posonlyargs+target.args.args]
                 keyword_names={a.arg for a in target.args.args+target.args.kwonlyargs}
                 kwargs=[kw.arg for kw in node.keywords]
