@@ -3,7 +3,7 @@ FROM gradle:8.14.3-jdk17@sha256:ce50078d456e497bc86b76d386503e84aa45416d85069ad6
 FROM maven:3.9.9-eclipse-temurin-17@sha256:f58d59b6273e785ac0a4477f6e9b5ba1d7731c75b906c0f7b34076f1851318cc
 COPY --from=gradle /opt/gradle /opt/gradle
 ENV PATH="/opt/gradle/bin:${PATH}"
-RUN apt-get update && apt-get install -y --no-install-recommends python3 && ln -sf /usr/bin/python3 /usr/local/bin/python && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y && apt-get install -y --no-install-recommends python3 && ln -sf /usr/bin/python3 /usr/local/bin/python && rm -rf /var/lib/apt/lists/*
 COPY docker/sandbox-jvm-fixture /fixture
 WORKDIR /fixture
 RUN mkdir -p /opt/veriops/m2 /opt/veriops/gradle-cache \
