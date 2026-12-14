@@ -9,7 +9,7 @@ import re
 import subprocess
 from pathlib import PurePosixPath
 from .analysis_context import analysis_scope
-from .assurance_models import VeriOpsAnalyzer,digest
+from .assurance_models import VeriOpsAnalyzer,digest,bind_findings
 from .lineage_parsers import IDENT,safe_path,source_ref
 from .privacy_leak_guard import classification
 from .production_acceptance import _decode
@@ -90,7 +90,7 @@ def synthesize(root,ref,frame,reviewed_contract):
             evidence={"kind":"ASTNodeRef","probe_id":"incident_synthesizer:1:OPTIONAL_KEY_DIRECT_ACCESS","location":location}
             siblings.append({"rule_id":"INCIDENT_SIBLING_KEY_ACCESS","severity":"MEDIUM","file":location["file"],"line":location["line"],"confidence":"HEURISTIC_UNVERIFIED","automatic_candidate":False,"status":"DETECTED","evidence":[{**evidence,"artifact_sha256":digest(evidence)}],"description":"Similar direct dictionary lookup; expected behavior and dataflow require independent review."})
     proof={"kind":"SanitizedTraceArtifact","frame":clean,"source":source_ref("SERVICE",path,source,line),"reviewed_contract":reviewed_contract,"test_sha256":hashlib.sha256(test.encode()).hexdigest(),"status":"TEST_EXECUTION_REQUIRED"}
-    return {"revision":ref,"schema_version":1,"kind":"SynthesizedIncidentTest","analyzer":"incident_synthesizer","analyzer_version":VERSION,"findings":siblings,"test_source":test,"evidence":{**proof,"artifact_sha256":digest(proof)},"coverage_incomplete":incomplete,"production_approved":False,"red_verified":False,"green_verified":False,"coverage":"Narrow reviewed Python direct dict subscript recipe. Test is generated but not executed; production behavior and sibling fixes are not proven."}
+    return {"revision":ref,"schema_version":1,"kind":"SynthesizedIncidentTest","analyzer":"incident_synthesizer","analyzer_version":VERSION,"findings":bind_findings(siblings,ref,"incident_synthesizer",VERSION),"test_source":test,"evidence":{**proof,"artifact_sha256":digest(proof)},"coverage_incomplete":incomplete,"production_approved":False,"red_verified":False,"green_verified":False,"coverage":"Narrow reviewed Python direct dict subscript recipe. Test is generated but not executed; production behavior and sibling fixes are not proven."}
 
 class IncidentAnalyzer(VeriOpsAnalyzer):
     name="incident_synthesizer"
