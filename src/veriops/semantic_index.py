@@ -154,11 +154,27 @@ def affected(root,base,ref=None,indexer=None):
     indexer=indexer or index
     current=indexer(root,ref);old=indexer(root,base)
     changed=set(git(root,"diff","--no-renames","--name-only","-z",base,current["revision"],"--").decode("utf-8",errors="replace").split("\0"))-{""}
-    reverse=defaultdict(set)
-    for edge in old["imports"]+current["imports"]:reverse[edge["to"]].add(edge["from"])
+    reverse=defaultdict(set);call_edges=set();coverage=[]
+    for snapshot in (old,current):
+        for edge in snapshot["imports"]:reverse[edge["to"]].add(edge["from"])
+        for call in snapshot.get("calls",[]):
+            if call.get("evidence")=="direct_static_candidate":
+                call_edges.add((call["file"],call["target_file"],"python"))
+        semantic=snapshot.get("compiler_index",{}).get("semantic_checks",{})
+        for language in ("java","typescript"):
+            report=semantic.get(language,{})
+            # Only complete, error-free compiler analysis can supply semantic
+            # dependency edges. Partial results never establish absence.
+            complete=report.get("status")=="checked" and report.get("errors")==0 and report.get("skipped")==0
+            coverage.append({"revision":snapshot["revision"],"language":language,"status":report.get("status","unavailable"),"complete":complete})
+            if complete:
+                for call in report.get("internal_calls",[]):
+                    if call.get("evidence")=="compiler_resolved_declaration":
+                        call_edges.add((call["from"],call["to"],language))
+    for caller,target,language in call_edges:reverse[target].add(caller)
     closure=set(changed);queue=deque(sorted(changed))
     while queue:
         for dependent in sorted(reverse[queue.popleft()]-closure):
             closure.add(dependent);queue.append(dependent)
     tests=[p for p in sorted(closure) if re.search(r"(^|/)(?:tests?|e2e)/|(^|/)test_|\.spec\.|\.test\.",p)]
-    return redact_data({"revision":current["revision"],"base":base,"changed":sorted(changed),"affected":sorted(closure),"suggested_tests":tests,"full_regression_required":True,"coverage":"Union of old and new conservative Python and optional compiler-derived import graphs; unresolved dependencies require full verification."})
+    return redact_data({"revision":current["revision"],"base":base,"changed":sorted(changed),"affected":sorted(closure),"suggested_tests":tests,"semantic_call_edges":len(call_edges),"semantic_coverage":coverage,"full_regression_required":True,"coverage":"Union of old and new conservative import graphs, Python direct call candidates and complete source-only Java/TypeScript compiler-resolved declaration edges. File-level impact is not runtime reachability; unresolved dependencies require full verification."})
