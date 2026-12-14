@@ -192,11 +192,22 @@ class Store:
                     raise ValueError("Authentication role must not own application tables.")
             conn.execute(sql.SQL("GRANT SELECT ON tenants,api_keys TO {}").format(sql.Identifier(role)))
 
+    @staticmethod
+    def validate_dedicated_login(conn,label):
+        # A dedicated service login must not be able to switch into another
+        # role, inherit elevated privileges, or administer its database.
+        row=conn.execute("""SELECT r.rolsuper,r.rolbypassrls,r.rolcreaterole,r.rolcreatedb,r.rolreplication,
+            current_user<>session_user AS switched,
+            EXISTS(SELECT 1 FROM pg_auth_members m WHERE m.member=r.oid) AS member,
+            EXISTS(SELECT 1 FROM pg_database d WHERE d.datname=current_database() AND d.datdba=r.oid) AS owner
+            FROM pg_roles r WHERE r.rolname=current_user""").fetchone()
+        if not row or any(row.values()):
+            raise RuntimeError(label+" requires a dedicated non-privileged database login without role memberships.")
+
     def validate_auth_role(self):
         if not self.auth_dsn:raise RuntimeError("Production requires a dedicated authentication DSN.")
         with self.auth_connection() as conn:
-            info=conn.execute("SELECT rolsuper,rolbypassrls,rolcreaterole,rolcreatedb,rolreplication FROM pg_roles WHERE rolname=current_user").fetchone()
-            if not info or any(info.values()):raise RuntimeError("Authentication role must be non-privileged.")
+            self.validate_dedicated_login(conn,"Authentication role")
             for table in ("tenants","api_keys","projects","runs","audit_events","candidate_approvals","finding_reviews","workspaces","workspace_projects"):
                 row=conn.execute("""SELECT pg_has_role(relowner,'MEMBER') AS owner,
                     has_table_privilege(current_user,oid,'SELECT') AS readable,
@@ -252,6 +263,13 @@ class Store:
         if not self.tenant_dsn or not self.repository_root:raise RuntimeError('Production requires a restricted tenant DSN and approved repository root.')
         if not self.repository_root.is_dir():raise RuntimeError("Approved repository root is not provisioned.")
         with self.tenant_connection('__startup_probe__') as conn:
+            self.validate_dedicated_login(conn,"Tenant role")
+            for table in ("tenants","api_keys"):
+                access=conn.execute("""SELECT has_table_privilege(current_user,oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') OR
+                    has_any_column_privilege(current_user,oid,'SELECT,INSERT,UPDATE,REFERENCES') AS allowed
+                    FROM pg_class WHERE oid=%s::regclass""",(table,)).fetchone()
+                if not access or access["allowed"]:
+                    raise RuntimeError("Tenant role must not access authentication tables.")
             if conn.execute("SELECT count(*) AS n FROM projects").fetchone()['n']!=0:
                 raise RuntimeError('Tenant scope startup probe failed.')
         self.validate_auth_role()
@@ -312,6 +330,10 @@ class Store:
                 raise ValueError("Repository must be a standalone checkout under the tenant directory.")
             if not (root/".git").is_dir() or (root/".git").resolve()!=root/".git":
                 raise ValueError("Linked Git metadata is not allowed in production.")
+            for relative in ("objects","objects/info","objects/pack","refs","HEAD","config","packed-refs","shallow"):
+                metadata=root/".git"/relative
+                if metadata.is_symlink():
+                    raise ValueError("Linked Git metadata is not allowed in production.")
             for relative in ("commondir","objects/info/alternates","objects/info/http-alternates"):
                 if (root/".git"/relative).exists() or (root/".git"/relative).is_symlink():
                     raise ValueError("External Git object stores are not allowed in production.")
