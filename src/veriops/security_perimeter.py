@@ -75,6 +75,77 @@ def recheck(root,base,ref):
     return {"revision":new_ref,"base":old_ref,"baseline_files":len(prior),"candidate_files":len(current),"before_findings":len(before),"after_findings":len(after),"rechecks":rows,"complete_for_supported_scope":complete,"production_approved":False,"coverage":"Same static rule set re-executed on both revisions; cleared textual match is not RESOLVED."}
 
 
+
+MAX_HEADER_BYTES=16384
+
+def review_http_headers(raw):
+    """Review one bounded HEAD response, never exporting header values."""
+    if not isinstance(raw,bytes) or len(raw)>MAX_HEADER_BYTES or not raw.endswith(b"\r\n\r\n"):
+        raise ValueError("Incomplete or oversized header block.")
+    lines=raw[:-4].split(b"\r\n")
+    status=re.fullmatch(rb"HTTP/1\.[01] ([2-5][0-9]{2})(?: [\x20-\x7e]*)?",lines[0])
+    if not status or len(lines)>101:raise ValueError("Unsupported HTTP response.")
+    fields={}
+    for line in lines[1:]:
+        name,sep,value=line.partition(b":")
+        if not sep or not re.fullmatch(rb"[!#$%&'*+.^_\x60|~0-9A-Za-z-]+",name) or any((ch<32 and ch!=9) or ch==127 for ch in value):
+            raise ValueError("Invalid HTTP header.")
+        fields.setdefault(name.decode("ascii").lower(),[]).append(value.strip().decode("latin-1"))
+    findings=[]
+    def add(rule,severity):
+        findings.append({"rule_id":rule,"severity":severity,"confidence":"HEURISTIC_UNVERIFIED"})
+    def single(name):
+        values=fields.get(name,[])
+        if len(values)>1:raise ValueError("Ambiguous singleton header.")
+        return values[0] if values else None
+    hsts=single("strict-transport-security")
+    if hsts is None:add("HSTS_MISSING","MEDIUM")
+    else:
+        directives=[v.strip().lower() for v in hsts.split(";") if v.strip()]
+        ages=[v.split("=",1)[1].strip() for v in directives if re.match(r"^max-age\s*=",v)]
+        if len(ages)!=1 or not re.fullmatch(r"[0-9]{1,12}",ages[0]):add("HSTS_INVALID","MEDIUM")
+        elif int(ages[0])<31536000:add("HSTS_SHORT_MAX_AGE","MEDIUM")
+        if "includesubdomains" not in directives:add("HSTS_SUBDOMAINS_MISSING","LOW")
+    nosniff=single("x-content-type-options")
+    if nosniff is None or nosniff.lower()!="nosniff":add("NOSNIFF_MISSING_OR_INVALID","MEDIUM")
+    csp=fields.get("content-security-policy",[])
+    if not csp:add("CSP_MISSING","MEDIUM")
+    elif any(re.search(r"(?i)(?:^|[\s;])'(?:unsafe-inline|unsafe-eval)'(?:$|[\s;])",v) for v in csp):add("CSP_UNSAFE_DIRECTIVE","MEDIUM")
+    frame=single("x-frame-options")
+    if (frame is None or frame.upper() not in {"DENY","SAMEORIGIN"}) and not any(re.search(r"(?i)(?:^|;)\s*frame-ancestors\s+[^;]+",v) for v in csp):
+        add("FRAME_POLICY_NOT_OBSERVED","MEDIUM")
+    origin=single("access-control-allow-origin");credentials=single("access-control-allow-credentials")
+    if origin=="*":add("CORS_WILDCARD_CREDENTIALS" if credentials=="true" else "CORS_WILDCARD","MEDIUM")
+    cookies=fields.get("set-cookie",[])
+    counts={"observed":len(cookies),"secure_missing":0,"httponly_missing":0,"samesite_strict_or_lax_missing":0}
+    for value in cookies:
+        attributes=[v.strip().lower() for v in value.split(";")[1:] if v.strip()]
+        counts["secure_missing"]+=int("secure" not in attributes)
+        counts["httponly_missing"]+=int("httponly" not in attributes)
+        counts["samesite_strict_or_lax_missing"]+=int(not any(re.fullmatch(r"samesite\s*=\s*(strict|lax)",v) for v in attributes))
+    if counts["secure_missing"]:add("COOKIE_SECURE_NOT_OBSERVED","MEDIUM")
+    if counts["httponly_missing"]:add("COOKIE_HTTPONLY_NOT_OBSERVED","MEDIUM")
+    if counts["samesite_strict_or_lax_missing"]:add("COOKIE_SAMESITE_REVIEW","LOW")
+    result={"kind":"HTTPExchangeTrace","status":"HEADERS_OBSERVED","http_status":int(status[1]),"method":"HEAD","path":"/","findings":findings,"cookie_attribute_counts":counts,"coverage":"One TLS-authenticated root HEAD response. Header declarations are review leads; GET equivalence, redirects, body, origin reflection and session classification are not established."}
+    return {**result,"artifact_sha256":digest(result)}
+
+def _inspect_headers(tls,hostname,port,timeout):
+    """Fixed read-only root request; no redirects, credentials or body export."""
+    deadline=time.monotonic()+timeout
+    tls.settimeout(timeout)
+    tls.sendall(f"HEAD / HTTP/1.1\r\nHost: {hostname}:{port}\r\nConnection: close\r\n\r\n".encode("ascii"))
+    data=bytearray()
+    while len(data)<MAX_HEADER_BYTES:
+        remaining=deadline-time.monotonic()
+        if remaining<=0:raise TimeoutError("Header deadline exceeded.")
+        tls.settimeout(remaining)
+        chunk=tls.recv(min(2048,MAX_HEADER_BYTES-len(data)))
+        if not chunk:break
+        data.extend(chunk)
+        end=data.find(b"\r\n\r\n")
+        if end>=0:return review_http_headers(bytes(data[:end+4]))
+    raise ValueError("Header block incomplete or exceeds budget.")
+
 _probe_lock=threading.Lock()
 _probe_last={}
 def _admit_probe(target,rate):
@@ -105,7 +176,7 @@ def inspect_local_tls(policy_path,policy_sha256):
         raise ValueError("Trusted target policy digest mismatch.")
     policy=_decode(raw)
     required={"scope","address","port","hostname"}
-    if not isinstance(policy,dict) or not required<=set(policy) or set(policy)-required-{"timeout_seconds","requests_per_minute"} or policy["scope"]!="approved_loopback_fixture":
+    if not isinstance(policy,dict) or not required<=set(policy) or set(policy)-required-{"timeout_seconds","requests_per_minute","inspect_http_headers"} or policy["scope"]!="approved_loopback_fixture":
         raise ValueError("Explicit loopback fixture policy required.")
     address=policy["address"];port=policy["port"];hostname=policy["hostname"]
     if address not in ("127.0.0.1","::1") or type(port) is not int or not 1<=port<=65535:
@@ -117,6 +188,8 @@ def inspect_local_tls(policy_path,policy_sha256):
     if len(allowed)>4096 or target not in {part.strip() for part in allowed.split(",")}:
         raise ValueError("Target is not explicitly allowlisted.")
     timeout=policy.get("timeout_seconds",5);rate=policy.get("requests_per_minute",6)
+    inspect_http=policy.get("inspect_http_headers",False)
+    if type(inspect_http) is not bool:raise ValueError("Explicit boolean header-inspection option required.")
     if type(timeout) is not int or not 1<=timeout<=10 or type(rate) is not int or not 1<=rate<=60:
         raise ValueError("Invalid bounded probe policy.")
     if not _admit_probe(target,rate):
@@ -134,6 +207,10 @@ def inspect_local_tls(policy_path,policy_sha256):
                 expires=ssl.cert_time_to_seconds(cert["notAfter"])
                 days=int((expires-time.time())//86400)
                 result.update(status="verified",protocol=tls.version(),cipher=tls.cipher()[0],certificate_sha256=hashlib.sha256(tls.getpeercert(binary_form=True)).hexdigest(),days_to_expiry=days,expires_within_30_days=days<30,expiry_severity="CRITICAL" if days<7 else "MEDIUM" if days<30 else "INFO")
+                if inspect_http:
+                    try:result["http_headers"]=_inspect_headers(tls,hostname,port,timeout)
+                    except (OSError,ValueError):
+                        result["http_headers"]={"status":"INCOMPLETE_EVIDENCE","coverage":"Bounded root HEAD response unavailable or ambiguous."}
     except ssl.SSLCertVerificationError as exc:
         result.update(status="certificate_verification_failed",verify_code=exc.verify_code)
     except (OSError,ValueError,KeyError):
@@ -153,6 +230,6 @@ def main():
     except (ValueError,OSError):
         print(json.dumps({"status":"invalid_policy"}));return 1
     print(json.dumps(result,sort_keys=True,indent=2))
-    return 0 if result["status"]=="verified" else 1
+    return 0 if result["status"]=="verified" and result.get("http_headers",{}).get("status")!="INCOMPLETE_EVIDENCE" else 1
 
 if __name__=="__main__":raise SystemExit(main())
