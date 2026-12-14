@@ -186,3 +186,7 @@ Version 3 uses the version 2 operational limits and additionally checks the sign
 ## Runtime reliability continuation
 
 A missing lease timestamp in a running job is treated as expired during admission and retry-budget/cancellation cleanup. Old lease tokens remain fenced. Dedicated QA PostgreSQL regression tests exercise this malformed-state repair and three abandoned independent worker processes with real lease expiration, reclaim, stale completion rejection and exactly one accepted completion. The isolated recovery drill also verifies restored idempotency and status constraints and unchanged rows after rejected mutations. These are synthetic QA checks, not production HA, RPO/RTO or load certification. No production databases, live credentials or remote systems are used by these fixtures.
+
+### Reliability fixes and bounded assurance
+
+Both candidate workflows at 10f660b0984448424d0ace3924b51def4388f69b passed enterprise QA and Docker but failed the new PostgreSQL recovery SQL probe because of malformed dollar quoting. The delimiter is corrected, a source-level regression added, and synthetic SQL diagnostics bounded. Actual PostgreSQL CI must still pass. Duplicate-patch evidence comparison now distinguishes boolean and numeric values to avoid accepting contradictory evidence. HTTP metrics always expose all six fixed status classes, including zero values, and concurrent observation accounting has regression coverage. These changes do not establish independent ranking accuracy, external alert delivery or production availability.
