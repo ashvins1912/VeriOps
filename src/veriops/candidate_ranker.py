@@ -27,7 +27,9 @@ def rank_candidates(records):
         signature=(row.get("gates"),row.get("lines_changed"),row.get("duplicate_leads"),row.get("mutation"))
         if digest in signatures and signatures[digest]!=signature:conflicting.add(digest)
         signatures[digest]=signature
-    for row in sorted(records,key=lambda row:row["candidate_id"]):
+    # Preserve the first submitted representative for identical patch evidence.
+    # Patch ranking itself remains independent of submission order.
+    for row in records:
         digest=row.get("patch_sha256")
         gates=row.get("gates")
         reasons=[gate for gate in GATES if not isinstance(gates,dict) or gates.get(gate) is not True]
