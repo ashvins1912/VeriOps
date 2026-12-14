@@ -697,6 +697,18 @@ def test_enterprise_role_import_and_access_lifecycle(tmp_path,monkeypatch):
         assert client.post("/v1/runs",json=payload,headers=qa).json()["id"]==ident
         assert work_once(store)
         assert client.get("/v1/runs/"+ident,headers=headers(tokens["viewer"])).json()["status"]=="scanned"
+        # Real in-process HTTP exchanges against the disposable tenant fixture.
+        import hashlib
+        from veriops.adversarial_qa import evaluate_bola
+        fixture_digest=lambda value:hashlib.sha256(value.encode()).hexdigest()
+        owner=client.get("/v1/runs/"+ident,headers=headers(tokens["viewer"]))
+        foreign=client.get("/v1/runs/"+ident,headers=headers(outside))
+        assert owner.json()["id"]==ident
+        observed=evaluate_bola({"owner_context_digest":fixture_digest(tenant+":viewer"),"foreign_context_digest":fixture_digest(other+":admin"),"resource_digest":fixture_digest(ident),"owner_status":owner.status_code,"foreign_status":foreign.status_code,"fixture_scope":"synthetic"})
+        assert observed["verdict"]=="DENIAL_OBSERVED" and observed["production_certified"] is False
+        privileged=client.get("/v1/admin/keys",headers=admin)
+        restricted=client.get("/v1/admin/keys",headers=headers(tokens["viewer"]))
+        assert privileged.status_code==200 and restricted.status_code==403
         assert client.get("/v1/runs/"+ident,headers=headers(outside)).status_code==404
         for role in ("admin","operator"):
             r=client.post("/v1/runs",json=payload,headers=headers(tokens[role]));assert r.status_code==202
@@ -732,7 +744,7 @@ def test_enterprise_role_import_and_access_lifecycle(tmp_path,monkeypatch):
         from veriops.enterprise_lab import OPERATIONS
         for operation in OPERATIONS:
             lab={**payload,"operation":operation}
-            if operation in ("impact-analysis","contract-diff"):lab["base"]=ref
+            if operation in ("impact-analysis","contract-diff","perimeter-recheck"):lab["base"]=ref
             if operation=="jira-verify":lab["spec"]="AC-1: verify answer"
             if operation=="incident-guard":lab["spec"]="app.py:1"
             result=client.post("/v1/qa-lab",json=lab,headers=qa)
