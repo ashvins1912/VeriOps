@@ -432,3 +432,76 @@ def test_distributed_candidate_admission_and_revocation(tmp_path,monkeypatch):
         assert result["status"]=="scanned" and result["result"]["winner_verified"]
         assert "patch" not in result["result"]
     store.candidate_approval(tenant,project,ref,approve=False)
+
+
+def test_abandoned_worker_process_reclaims_lease_and_fences_stale_result(tmp_path,monkeypatch):
+    """Dedicated QA DB only; simulate worker disappearance without touching live services."""
+    import sys
+    import time
+    from veriops.enterprise import Store
+    from veriops.projects import inventory
+    store=Store(DSN);store.initialize()
+    tenant=str(uuid4());store.provision(tenant,"operator",secrets.token_urlsafe(40))
+    root=tmp_path/"abandoned";root.mkdir()
+    subprocess.run(["git","init","-q",str(root)],check=True)
+    (root/"app.py").write_text("x=1\n")
+    subprocess.run(["git","-C",str(root),"add","."],check=True)
+    subprocess.run(["git","-C",str(root),"-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","fixture"],check=True)
+    ref=subprocess.check_output(["git","-C",str(root),"rev-parse","HEAD"],text=True).strip()
+    project=store.register(tenant,"Abandoned worker fixture",root)
+    monkeypatch.setenv("VERIOPS_CLUSTER_ACTIVE_SCANS","1")
+    monkeypatch.setenv("VERIOPS_ENABLE_DISTRIBUTED_CANDIDATES","0")
+    for _ in range(3):
+        ident=store.enqueue(tenant,project,ref,"abandoned-"+uuid4().hex,"operator")["id"]
+        # A distinct worker process claims and exits without renewing or finishing.
+        # Only the synthetic lease identity is returned; never print the QA DSN.
+        code="import json,os; from veriops.enterprise import Store; j=Store(os.environ['VERIOPS_QA_DSN']).claim(lease_seconds=1); print(json.dumps({k:j[k] for k in ('id','tenant_id','lease')}))"
+        child=subprocess.run([sys.executable,"-c",code],env=os.environ.copy(),capture_output=True,text=True,check=True,timeout=20)
+        stale=json.loads(child.stdout.strip().splitlines()[-1])
+        assert stale["id"]==ident
+        deadline=time.monotonic()+10
+        recovered=None
+        while recovered is None and time.monotonic()<deadline:
+            recovered=store.claim()
+            if recovered is None:time.sleep(.1)
+        assert recovered is not None and recovered["id"]==ident and recovered["lease"]!=stale["lease"]
+        assert recovered["attempts"]==2
+        assert not store.renew(stale)
+        assert not store.finish(stale,result={"revision":ref})
+        assert store.finish(recovered,result=inventory(root,ref))
+        assert not store.finish(recovered,result={"revision":ref})
+        assert store.run(tenant,ident)["status"]=="scanned"
+    assert store.claim() is None
+
+
+def test_missing_lease_timestamp_recovers_or_blocks(tmp_path,monkeypatch):
+    """A damaged running row must not be stranded or evade the retry budget."""
+    from veriops.enterprise import Store
+    store=Store(DSN);store.initialize()
+    tenant=str(uuid4());store.provision(tenant,"operator",secrets.token_urlsafe(40))
+    root=tmp_path/"missing-lease";root.mkdir()
+    subprocess.run(["git","init","-q",str(root)],check=True)
+    (root/"app.py").write_text("x=1\n")
+    subprocess.run(["git","-C",str(root),"add","."],check=True)
+    subprocess.run(["git","-C",str(root),"-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","fixture"],check=True)
+    ref=subprocess.check_output(["git","-C",str(root),"rev-parse","HEAD"],text=True).strip()
+    project=store.register(tenant,"Missing lease fixture",root)
+    monkeypatch.setenv("VERIOPS_ENABLE_DISTRIBUTED_CANDIDATES","0")
+    for attempts,cancelled in ((1,False),(3,False),(1,True)):
+        ident=store.enqueue(tenant,project,ref,"missing-"+uuid4().hex,"operator")["id"]
+        first=store.claim()
+        assert first["id"]==ident
+        with store.connect() as conn:
+            conn.execute("UPDATE runs SET lease_until=NULL,attempts=%s,cancel_requested=%s WHERE id=%s",(attempts,cancelled,ident))
+        assert not store.renew(first)
+        assert not store.finish(first,result={"revision":ref})
+        recovered=store.claim()
+        if attempts==1 and not cancelled:
+            assert recovered is not None and recovered["id"]==ident and recovered["attempts"]==2
+            assert recovered["lease"]!=first["lease"]
+            assert store.finish(recovered,result={"revision":ref})
+            assert store.run(tenant,ident)["status"]=="scanned"
+        else:
+            assert recovered is None
+            result=store.run(tenant,ident)
+            assert result["status"]=="blocked" and result["result"] is None
