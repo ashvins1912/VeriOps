@@ -30,3 +30,19 @@ def test_ingress_rejects_oversized_and_invalid_body():
     assert asyncio.run(request([(b'content-length',b'5')],[b'']))[0]==413
     assert asyncio.run(request([(b'content-length',b'2')],[b'a']))[0]==400
     assert asyncio.run(request([(b'authorization',b'a'),(b'authorization',b'b')],[b'a']))[0]==400
+
+def test_body_timeout_and_concurrency_release():
+    import asyncio
+    async def scenario():
+        async def inner(scope,receive,send):
+            raise AssertionError("No incomplete body should reach the app.")
+        app=IngressLimits(inner,body_seconds=.01,max_inflight=1)
+        scope={"type":"http","path":"/v1/test","method":"POST","headers":[]}
+        async def receive():
+            await asyncio.sleep(1)
+            return {"type":"http.request","body":b"x"}
+        results=[]
+        async def send(msg):results.append(msg)
+        await app(scope,receive,send)
+        assert results[0]["status"]==408 and app.inflight==0
+    asyncio.run(scenario())

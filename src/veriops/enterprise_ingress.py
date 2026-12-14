@@ -1,5 +1,6 @@
 """Bounded per-process ingress protection, not a distributed gateway quota."""
 from collections import OrderedDict
+import asyncio
 import hashlib
 import threading
 import time
@@ -33,8 +34,9 @@ class Admission:
             return self.consume(bucket,kind,self.actor_limits[kind],now)
 
 class IngressLimits:
-    def __init__(self,app,max_body=1024*1024,admission=None):
+    def __init__(self,app,max_body=1024*1024,admission=None,body_seconds=15,max_inflight=64):
         self.app=app;self.max_body=max_body;self.admission=admission or Admission()
+        self.body_seconds=body_seconds;self.max_inflight=max_inflight;self.inflight=0
 
     async def __call__(self,scope,receive,send):
         if scope["type"]!="http" or not scope.get("path","").startswith("/v1/"):
@@ -50,20 +52,32 @@ class IngressLimits:
         # Do not retain bearer values or allow unbounded per-credential state.
         key=hashlib.sha256(auth[0] if auth else b"anonymous").digest()
         if not self.admission.allow(key,kind):return await reject(429,"Request admission limit reached. Retry later.")
+        # Per ASGI worker/event loop, no unbounded body buffers or queued waits.
+        if self.inflight>=self.max_inflight:return await reject(429,"Concurrent request limit reached.")
+        self.inflight+=1
+        try:
+            await self.handle(scope,receive,send,headers,kind,reject)
+        finally:self.inflight-=1
+
+    async def handle(self,scope,receive,send,headers,kind,reject):
         lengths=[v for k,v in headers if k.lower()==b"content-length"]
         if len(lengths)>1 or any(not v.isdigit() or len(v)>12 for v in lengths):
             return await reject(400,"Invalid content length.")
         if lengths and int(lengths[0])>self.max_body:return await reject(413,"Request body exceeds limit.")
         if kind=="read":return await self.app(scope,receive,send)
         body=bytearray()
-        while True:
-            message=await receive()
-            if message["type"]=="http.disconnect":return
-            if message["type"]!="http.request":return await reject(400,"Invalid request body.")
-            chunk=message.get("body",b"")
-            if len(body)+len(chunk)>self.max_body:return await reject(413,"Request body exceeds limit.")
-            body.extend(chunk)
-            if not message.get("more_body",False):break
+        try:
+            async with asyncio.timeout(self.body_seconds):
+                while True:
+                    message=await receive()
+                    if message["type"]=="http.disconnect":return
+                    if message["type"]!="http.request":return await reject(400,"Invalid request body.")
+                    chunk=message.get("body",b"")
+                    if len(body)+len(chunk)>self.max_body:return await reject(413,"Request body exceeds limit.")
+                    body.extend(chunk)
+                    if not message.get("more_body",False):break
+        except TimeoutError:
+            return await reject(408,"Request body deadline exceeded.")
         if lengths and int(lengths[0])!=len(body):return await reject(400,"Invalid content length.")
         consumed=False
         async def replay():

@@ -836,3 +836,37 @@ def test_enterprise_role_import_and_access_lifecycle(tmp_path,monkeypatch):
 
 
 
+
+
+def test_production_mode_requires_tenant_dsn_and_actual_rls(tmp_path,monkeypatch):
+    from veriops.enterprise import Store
+    from psycopg import sql
+    from psycopg.conninfo import make_conninfo
+    monkeypatch.setenv("VERIOPS_PRODUCTION_MODE","1")
+    store=Store(DSN,repository_root=tmp_path);store.initialize()
+    with pytest.raises(RuntimeError,match="restricted tenant DSN"):
+        store.validate_production()
+    tenant,other=str(uuid4()),str(uuid4())
+    store.provision(tenant,"admin",secrets.token_urlsafe(40))
+    store.provision(other,"admin",secrets.token_urlsafe(40))
+    role="production_probe_"+uuid4().hex[:10];password=secrets.token_urlsafe(32)
+    with store.connect() as conn:
+        conn.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(sql.Identifier(role),sql.Literal(password)))
+    try:
+        store.initialize_rls(role)
+        restricted=Store(DSN,repository_root=tmp_path,tenant_dsn=make_conninfo(DSN,user=role,password=password))
+        restricted.validate_production()
+        with store.connect() as conn:
+            conn.execute("INSERT INTO audit_events(tenant_id,actor,action,subject) VALUES (%s,'qa','test','a'),(%s,'qa','test','b')",(tenant,other))
+        with restricted.tenant_connection(tenant) as conn:
+            assert {r["tenant_id"] for r in conn.execute("SELECT tenant_id FROM audit_events").fetchall()}=={tenant}
+        with pytest.raises(RuntimeError,match="row-level security"):
+            Store(DSN,repository_root=tmp_path,tenant_dsn=DSN).validate_production()
+    finally:
+        with store.connect() as conn:
+            for table in ("projects","runs","audit_events","candidate_approvals","finding_reviews"):
+                for policy in ("veriops_tenant_scope","veriops_tenant_guard"):
+                    conn.execute(sql.SQL("DROP POLICY IF EXISTS {} ON {}").format(sql.Identifier(policy),sql.Identifier(table)))
+                conn.execute(sql.SQL("ALTER TABLE {} DISABLE ROW LEVEL SECURITY").format(sql.Identifier(table)))
+            conn.execute(sql.SQL("DROP OWNED BY {}").format(sql.Identifier(role)))
+            conn.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(role)))
