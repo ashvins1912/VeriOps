@@ -87,6 +87,10 @@ ALTER TABLE runs ADD COLUMN IF NOT EXISTS cancel_requested BOOLEAN NOT NULL DEFA
 ALTER TABLE runs ADD COLUMN IF NOT EXISTS traceparent TEXT;
 ALTER TABLE runs ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'scan' CHECK(kind IN ('scan','candidate'));
 ALTER TABLE runs ADD COLUMN IF NOT EXISTS approval_epoch TEXT;
+ALTER TABLE runs DROP CONSTRAINT IF EXISTS runs_kind_check;
+ALTER TABLE runs ADD CONSTRAINT runs_kind_check CHECK(kind IN ('scan','candidate','qa'));
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS operation TEXT;
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS qa_input JSONB;
 CREATE TABLE IF NOT EXISTS candidate_approvals (
  tenant_id TEXT NOT NULL, project_id TEXT NOT NULL, revision TEXT NOT NULL, image TEXT NOT NULL,
  approved_at TIMESTAMPTZ NOT NULL DEFAULT now(), epoch TEXT NOT NULL,
@@ -127,7 +131,7 @@ def candidate_image():
     return image if os.environ.get("VERIOPS_ENABLE_DISTRIBUTED_CANDIDATES")=="1" and re.fullmatch(r"sha256:[0-9a-f]{64}",image) else None
 
 def public_run(row):
-    return {k:v for k,v in row.items() if k not in {"tenant_id","request_key","fingerprint","lease","lease_until","traceparent","approval_epoch"}}
+    return {k:v for k,v in row.items() if k not in {"tenant_id","request_key","fingerprint","lease","lease_until","traceparent","approval_epoch","qa_input"}}
 
 class Store:
     def __init__(self, dsn, repository_root=None, tenant_dsn=None, oidc=None, tracing=None):
@@ -377,12 +381,17 @@ class Store:
         row=conn.execute("SELECT image FROM candidate_approvals WHERE tenant_id=%s AND project_id=%s AND revision=%s AND epoch=%s"+(" FOR SHARE" if lock else ""),(job["tenant_id"],job["project_id"],job["revision"],job.get("approval_epoch"))).fetchone()
         return row["image"] if row else None
 
-    def enqueue(self,tenant,project,ref,key,actor,trigger="manual",pr_number=None,kind="scan"):
+    def enqueue(self,tenant,project,ref,key,actor,trigger="manual",pr_number=None,kind="scan",operation=None,qa_input=None):
         if not KEY.fullmatch(key):
             raise ValueError("Invalid idempotency key.")
         ref=require_sha(ref)
-        if kind not in {"scan","candidate"}:raise ValueError("Unsupported run kind.")
-        fingerprint=digest(json.dumps([project,ref,trigger,pr_number]+([kind] if kind!="scan" else []),separators=(",",":")))
+        if kind not in {"scan","candidate","qa"}:raise ValueError("Unsupported run kind.")
+        if kind=="qa":
+            from .enterprise_lab import validate_inputs
+            if not isinstance(qa_input,dict) or set(qa_input)!={"base","spec"}:raise ValueError("Invalid QA job input.")
+            validate_inputs(operation,qa_input["base"],qa_input["spec"])
+        elif operation is not None or qa_input is not None:raise ValueError("Unexpected job inputs.")
+        fingerprint=digest(json.dumps([project,ref,trigger,pr_number]+([kind] if kind!="scan" else [])+([operation,qa_input] if kind=="qa" else []),separators=(",",":"),sort_keys=True))
         with self.tenant_connection(tenant) as conn:
             # Tenant advisory lock avoids granting tenant roles access to the tenants table.
             conn.execute("SELECT pg_advisory_xact_lock(1283261002,hashtext(%s))",(tenant,))
@@ -403,10 +412,10 @@ class Store:
             if conn.execute("SELECT count(*) AS n FROM runs WHERE tenant_id=%s AND status IN ('queued','running')",(tenant,)).fetchone()["n"]>=cap:
                 raise Conflict("Tenant scan queue capacity reached.")
             inserted=conn.execute(
-                """INSERT INTO runs(id,tenant_id,project_id,revision,trigger,pr_number,request_key,fingerprint,status,traceparent,kind,approval_epoch)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'queued',%s,%s,%s)
+                """INSERT INTO runs(id,tenant_id,project_id,revision,trigger,pr_number,request_key,fingerprint,status,traceparent,kind,approval_epoch,operation,qa_input)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'queued',%s,%s,%s,%s,%s)
                    ON CONFLICT(tenant_id,request_key) DO NOTHING RETURNING *""",
-                (uuid4().hex,tenant,project,ref,trigger,pr_number,key,fingerprint,self.tracing.capture(),kind,epoch)).fetchone()
+                (uuid4().hex,tenant,project,ref,trigger,pr_number,key,fingerprint,self.tracing.capture(),kind,epoch,operation,Jsonb(redact_data(qa_input)) if qa_input is not None else None)).fetchone()
             if inserted:
                 self.event(conn,tenant,actor,"run.queued",inserted["id"])
                 return public_run(inserted)
@@ -426,7 +435,7 @@ class Store:
 
     def runs(self,tenant):
         with self.tenant_connection(tenant) as conn:
-            return [public_run(r) for r in conn.execute("SELECT id,tenant_id,project_id,revision,trigger,pr_number,status,error,attempts,created_at,finished_at,cancel_requested,kind FROM runs WHERE tenant_id=%s ORDER BY created_at DESC,id LIMIT 200",(tenant,)).fetchall()]
+            return [public_run(r) for r in conn.execute("SELECT id,tenant_id,project_id,revision,trigger,pr_number,status,error,attempts,created_at,finished_at,cancel_requested,kind,operation FROM runs WHERE tenant_id=%s ORDER BY created_at DESC,id LIMIT 200",(tenant,)).fetchall()]
 
     def run(self,tenant,run_id):
         with self.tenant_connection(tenant) as conn:
@@ -474,16 +483,16 @@ class Store:
             # cannot simultaneously exceed the tenant's active lease budget.
             tenant=conn.execute("""SELECT t.id FROM tenants t
                 WHERE EXISTS (SELECT 1 FROM runs r WHERE r.tenant_id=t.id
-                    AND (r.kind='scan' OR %s) AND (r.status='queued' OR (r.status='running' AND (r.lease_until IS NULL OR r.lease_until<=now()) AND r.attempts<3 AND NOT r.cancel_requested)))
+                    AND (r.kind IN ('scan','qa') OR %s) AND (r.status='queued' OR (r.status='running' AND (r.lease_until IS NULL OR r.lease_until<=now()) AND r.attempts<3 AND NOT r.cancel_requested)))
                 AND (SELECT count(*) FROM runs r WHERE r.tenant_id=t.id AND r.status='running' AND r.lease_until>now())<%s
                 ORDER BY (SELECT min(r.created_at) FROM runs r WHERE r.tenant_id=t.id
-                    AND (r.kind='scan' OR %s) AND (r.status='queued' OR (r.status='running' AND (r.lease_until IS NULL OR r.lease_until<=now()) AND r.attempts<3 AND NOT r.cancel_requested))),t.id
+                    AND (r.kind IN ('scan','qa') OR %s) AND (r.status='queued' OR (r.status='running' AND (r.lease_until IS NULL OR r.lease_until<=now()) AND r.attempts<3 AND NOT r.cancel_requested))),t.id
                 LIMIT 1 FOR UPDATE OF t SKIP LOCKED""",(allow_candidate,cap,allow_candidate)).fetchone()
             if not tenant:return None
             active=conn.execute("SELECT count(*) AS n FROM runs WHERE tenant_id=%s AND status='running' AND lease_until>now()",(tenant["id"],)).fetchone()["n"]
             if active>=cap:return None
             job=conn.execute("""WITH picked AS (
-                    SELECT id FROM runs WHERE tenant_id=%s AND (kind='scan' OR %s) AND (status='queued' OR (status='running' AND (lease_until IS NULL OR lease_until<=now()) AND attempts<3 AND NOT cancel_requested))
+                    SELECT id FROM runs WHERE tenant_id=%s AND (kind IN ('scan','qa') OR %s) AND (status='queued' OR (status='running' AND (lease_until IS NULL OR lease_until<=now()) AND attempts<3 AND NOT cancel_requested))
                     ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
                 ) UPDATE runs r SET status='running',attempts=r.attempts+1,lease=%s,lease_until=now()+(%s * interval '1 second')
                   FROM picked WHERE r.id=picked.id RETURNING r.*""",(tenant["id"],allow_candidate,token,lease_seconds)).fetchone()
@@ -545,7 +554,7 @@ def work_once(store):
     lease_seconds=1800
     job=store.claim(lease_seconds)
     if not job:return False
-    with store.tracing.span('candidate.execute' if job.get('kind')=='candidate' else 'scan.execute',job.get('traceparent')):
+    with store.tracing.span({'candidate':'candidate.execute','qa':'qa.execute'}.get(job.get('kind'),'scan.execute'),job.get('traceparent')):
         return _execute_claimed(store,job,lease_seconds)
 
 def _execute_claimed(store,job,lease_seconds):
@@ -573,6 +582,12 @@ def _execute_claimed(store,job,lease_seconds):
             result["winner_verified"]=proof.get("status")=="verified_scoped"
             if not lost.is_set():
                 store.finish(job,result=result,error=None if result["winner_verified"] else "No scoped candidate verified.")
+        elif job.get("kind")=="qa":
+            from .enterprise_lab import run
+            inputs=job["qa_input"]
+            result=redact_data(run(root,ref,job["operation"],inputs["base"],inputs["spec"]))
+            if len(json.dumps(result,default=str).encode())>4*1024*1024:raise ValueError("QA evidence exceeds export budget.")
+            if not lost.is_set():store.finish(job,result=result)
         else:
             result=inventory(root,ref)
             if not lost.is_set():store.finish(job,result=result)
@@ -700,8 +715,14 @@ def create_app(store,webhook_secret=None,dist=None):
         try:return store.import_remote(p["tenant_id"],body.name,body.url,body.branch,body.access_token,p["actor"])
         except ValueError as exc:raise error(exc) from None
 
+    @app.post("/v1/qa-runs",status_code=202)
+    def queue_qa(body:LabRequest,idempotency_key:Annotated[str,Header(min_length=1,max_length=110)],p=Depends(operator)):
+        try:return store.enqueue(p["tenant_id"],body.project_id,body.revision,"qa:"+idempotency_key,p["actor"],kind="qa",operation=body.operation,qa_input={"base":body.base,"spec":body.spec})
+        except ValueError as exc:raise error(exc) from None
+
     @app.post("/v1/qa-lab")
     def qa_lab(body:LabRequest,p=Depends(operator)):
+        if store.production:raise HTTPException(409,"Use the durable QA run endpoint in production.")
         try:return store.qa_lab(p["tenant_id"],body.project_id,body.revision,body.operation,body.base,body.spec,p["actor"])
         except ValueError as exc:raise error(exc) from None
 

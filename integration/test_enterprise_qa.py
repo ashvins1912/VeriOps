@@ -739,6 +739,21 @@ def test_enterprise_role_import_and_access_lifecycle(tmp_path,monkeypatch):
             assert result.status_code==200,(operation,result.status_code,result.text[:1000])
             assert result.json()["operation"]==operation and result.json()["revision"]==ref
             assert "result" in result.json()
+        queued_input={**payload,"operation":"defects"}
+        qh=headers(tokens["qa"])
+        queued=client.post("/v1/qa-runs",json=queued_input,headers=qh)
+        assert queued.status_code==202,queued.text
+        qid=queued.json()["id"]
+        assert queued.json()["kind"]=="qa" and "qa_input" not in queued.json()
+        assert client.post("/v1/qa-runs",json=queued_input,headers=qh).json()["id"]==qid
+        assert client.post("/v1/qa-runs",json={**queued_input,"operation":"compliance"},headers=qh).status_code==409
+        assert client.get("/v1/runs/"+qid,headers=headers(outside)).status_code==404
+        assert work_once(store)
+        qr=client.get("/v1/runs/"+qid,headers=headers(tokens["viewer"])).json()
+        assert qr["status"]=="scanned" and qr["operation"]=="defects" and "result" in qr and "qa_input" not in qr
+        assert client.post("/v1/qa-runs",json=queued_input,headers=headers(tokens["viewer"])).status_code==403
+        cancel=client.post("/v1/qa-runs",json=queued_input,headers=headers(tokens["qa"])).json()["id"]
+        assert client.post("/v1/runs/"+cancel+"/cancel",headers=qa).json()["status"]=="blocked"
         lab={**payload,"operation":"defects"}
         assert client.post("/v1/qa-lab",json=lab,headers=headers(tokens["viewer"])).status_code==403
         assert client.post("/v1/qa-lab",json=lab,headers=headers(outside)).status_code==404

@@ -45,8 +45,8 @@ try {
   await page.getByLabel('QA repository',{exact:true}).selectOption(process.env.VERIOPS_QA_PROJECT);
   await page.getByLabel('QA operation',{exact:true}).selectOption('defects');
   await page.getByRole('button',{name:'Run QA analysis',exact:true}).click();
-  await page.getByRole('heading',{name:'QA evidence',exact:true}).waitFor();
-  await page.getByRole('button',{name:'Export QA evidence'}).waitFor();
+  await page.getByText('QA run queued. A configured worker will process it.').waitFor();
+  await page.getByRole('row').filter({hasText:'defects'}).waitFor();
   await logout();
   for(const token of [process.env.VERIOPS_API_TOKEN,process.env.VERIOPS_QA_QA_TOKEN]){
     await login(token);await nav('Projects');
