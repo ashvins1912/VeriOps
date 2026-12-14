@@ -312,7 +312,9 @@ jobs:
       - name: Build preserved enterprise target
         run: docker build --target enterprise -t veriops:enterprise .
       - name: Verify enterprise image entrypoint
-        run: docker run --rm veriops:enterprise --help
+        run: |
+          docker run --rm veriops:enterprise --help
+          docker run --rm --entrypoint python veriops:enterprise -c "import importlib.util; import veriops.enterprise; assert importlib.util.find_spec('pip') is None and importlib.util.find_spec('setuptools') is None"
 
   process-tree-platforms:
     strategy:

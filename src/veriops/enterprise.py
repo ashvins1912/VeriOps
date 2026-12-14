@@ -111,6 +111,15 @@ CREATE TABLE IF NOT EXISTS audit_events (
  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS events_tenant_idx ON audit_events(tenant_id,id DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS runs_tenant_identity_idx ON runs(tenant_id,id);
+CREATE TABLE IF NOT EXISTS finding_reviews (
+ tenant_id TEXT NOT NULL,run_id TEXT NOT NULL,finding_index INTEGER NOT NULL CHECK(finding_index>=0),
+ evidence_digest TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('open','in_review','remediation_planned','verification_required','false_positive','accepted_risk')),
+ note TEXT NOT NULL,reviewer TEXT NOT NULL,version INTEGER NOT NULL CHECK(version>=1),
+ updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+ PRIMARY KEY(tenant_id,run_id,finding_index),
+ FOREIGN KEY(tenant_id,run_id) REFERENCES runs(tenant_id,id)
+);
 """
 
 class NotFound(ValueError):
@@ -157,7 +166,7 @@ class Store:
             return
         with psycopg.connect(self.tenant_dsn,row_factory=dict_row,connect_timeout=5) as conn:
             conn.execute("SELECT set_config('veriops.tenant_id',%s,true)",(tenant,))
-            for table in ("projects","runs","audit_events","candidate_approvals"):
+            for table in ("projects","runs","audit_events","candidate_approvals","finding_reviews"):
                 if not conn.execute("SELECT row_security_active(%s::regclass) AS active",(table,)).fetchone()["active"]:
                     raise RuntimeError("Tenant role must be subject to row-level security.")
             yield conn
@@ -168,7 +177,7 @@ class Store:
         with self.connect() as conn:
             info=conn.execute("SELECT rolsuper,rolbypassrls,rolcreaterole FROM pg_roles WHERE rolname=%s",(role,)).fetchone()
             if not info or any(info.values()):raise ValueError("Dedicated non-privileged role required.")
-            for table in ("projects","runs","audit_events","candidate_approvals"):
+            for table in ("projects","runs","audit_events","candidate_approvals","finding_reviews"):
                 owner=conn.execute("SELECT pg_has_role(%s,relowner,'MEMBER') AS owner FROM pg_class WHERE oid=%s::regclass",(role,table)).fetchone()
                 if owner["owner"]:raise ValueError("Tenant role must not own protected tables.")
                 ident=sql.Identifier(table)
@@ -177,10 +186,11 @@ class Store:
                     conn.execute(sql.SQL("DROP POLICY IF EXISTS {} ON {}").format(sql.Identifier(policy),ident))
                     mode=sql.SQL("RESTRICTIVE") if policy.endswith("guard") else sql.SQL("PERMISSIVE")
                     conn.execute(sql.SQL("CREATE POLICY {} ON {} AS {} TO {} USING (tenant_id = current_setting('veriops.tenant_id',true)) WITH CHECK (tenant_id = current_setting('veriops.tenant_id',true))").format(sql.Identifier(policy),ident,mode,sql.Identifier(role)))
-            conn.execute(sql.SQL("GRANT SELECT ON projects,runs,audit_events,candidate_approvals TO {}").format(sql.Identifier(role)))
-            conn.execute(sql.SQL("GRANT INSERT ON runs,audit_events TO {}").format(sql.Identifier(role)))
+            conn.execute(sql.SQL("GRANT SELECT ON projects,runs,audit_events,candidate_approvals,finding_reviews TO {}").format(sql.Identifier(role)))
+            conn.execute(sql.SQL("GRANT INSERT ON runs,audit_events,finding_reviews TO {}").format(sql.Identifier(role)))
             conn.execute(sql.SQL("GRANT UPDATE(status,error,finished_at,cancel_requested) ON runs TO {}").format(sql.Identifier(role)))
             conn.execute(sql.SQL("GRANT UPDATE(name,revision,archived_at) ON projects TO {}").format(sql.Identifier(role)))
+            conn.execute(sql.SQL("GRANT UPDATE(state,note,reviewer,version,updated_at) ON finding_reviews TO {}").format(sql.Identifier(role)))
             conn.execute(sql.SQL("GRANT USAGE ON SEQUENCE audit_events_id_seq TO {}").format(sql.Identifier(role)))
 
     def validate_production(self):
@@ -301,8 +311,9 @@ class Store:
         from .enterprise_lab import run
         ref=require_sha(ref)
         with self.tenant_connection(tenant) as conn:
-            row=conn.execute("SELECT root FROM projects WHERE tenant_id=%s AND id=%s",(tenant,project)).fetchone()
+            row=conn.execute("SELECT root,archived_at FROM projects WHERE tenant_id=%s AND id=%s",(tenant,project)).fetchone()
         if not row:raise NotFound("Project not found.")
+        if row["archived_at"] is not None:raise Conflict("Restore the project before running analysis.")
         root=self.checked_root(row["root"])
         # Cross-process admission cap; no network or arbitrary target execution.
         with self.connect() as conn:
@@ -489,6 +500,33 @@ class Store:
                 raise NotFound("Run not found.")
             return public_run(row)
 
+    def finding_review(self,tenant,run_id,index,actor=None,state=None,note="",expected_version=None):
+        if type(index) is not int or not 0<=index<100000:raise ValueError("Invalid finding index.")
+        allowed={"open","in_review","remediation_planned","verification_required","false_positive","accepted_risk"}
+        if state is not None and (state not in allowed or not isinstance(note,str) or len(note)>1000 or type(expected_version) is not int or not 0<=expected_version<2**31-1):
+            raise ValueError("Invalid finding review.")
+        with self.tenant_connection(tenant) as conn:
+            # A review refers to an exact completed run and finding, not to
+            # arbitrary client-supplied source or a release-policy exception.
+            locked=" FOR UPDATE" if state is not None else ""
+            row=conn.execute("""SELECT result->'findings'->%s::int AS finding FROM runs
+                WHERE tenant_id=%s AND id=%s AND kind='scan' AND status='scanned'"""+locked,(index,tenant,run_id)).fetchone()
+            if not row or not isinstance(row["finding"],dict):raise NotFound("Completed scan finding not found.")
+            identity=digest(json.dumps(row["finding"],sort_keys=True,separators=(",",":")))
+            current=conn.execute("""SELECT evidence_digest,state,note,reviewer,version,updated_at FROM finding_reviews
+                WHERE tenant_id=%s AND run_id=%s AND finding_index=%s""",(tenant,run_id,index)).fetchone()
+            if current and current["evidence_digest"]!=identity:raise Conflict("Finding evidence changed.")
+            if state is None:
+                return current or {"evidence_digest":identity,"state":"open","note":"","reviewer":None,"version":0,"updated_at":None}
+            version=current["version"] if current else 0
+            if expected_version!=version:raise Conflict("Review changed; reload before updating.")
+            updated=conn.execute("""INSERT INTO finding_reviews(tenant_id,run_id,finding_index,evidence_digest,state,note,reviewer,version)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+                ON CONFLICT(tenant_id,run_id,finding_index) DO UPDATE SET state=excluded.state,note=excluded.note,reviewer=excluded.reviewer,version=excluded.version,updated_at=now()
+                RETURNING evidence_digest,state,note,reviewer,version,updated_at""",(tenant,run_id,index,identity,state,redact_data(note),actor,version+1)).fetchone()
+            self.event(conn,tenant,actor,"finding.review."+state,run_id+":"+str(index))
+            return updated
+
     def queue_metrics(self,tenant):
         # Only this authenticated tenant; no project, run or tenant labels.
         with self.tenant_connection(tenant) as conn:
@@ -646,6 +684,12 @@ class ImportRequest(BaseModel):
     model_config=ConfigDict(extra="forbid")
     name: str=Field(min_length=1,max_length=120)
     checkout: str=Field(min_length=1,max_length=512)
+
+class FindingReview(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    state:str=Field(min_length=1,max_length=32)
+    note:str=Field(default="",max_length=1000)
+    expected_version:int=Field(ge=0,lt=2147483647,strict=True)
 
 class ProjectUpdate(BaseModel):
     model_config=ConfigDict(extra="forbid")
@@ -822,6 +866,18 @@ def create_app(store,webhook_secret=None,dist=None):
             return store.run(p["tenant_id"],run_id)
         except ValueError as exc:
             raise error(exc) from None
+
+    @app.get("/v1/runs/{run_id}/findings/{index}/review")
+    def read_review(run_id:str,index:int,p=Depends(principal)):
+        try:return store.finding_review(p["tenant_id"],run_id,index)
+        except ValueError as exc:raise error(exc) from None
+
+    @app.put("/v1/runs/{run_id}/findings/{index}/review")
+    def write_review(run_id:str,index:int,body:FindingReview,p=Depends(operator)):
+        if body.state in {"accepted_risk","false_positive"} and p["role"]!="admin":
+            raise HTTPException(403,"Administrator review required for this disposition.")
+        try:return store.finding_review(p["tenant_id"],run_id,index,p["actor"],body.state,body.note,body.expected_version)
+        except ValueError as exc:raise error(exc) from None
 
     @app.post("/v1/runs",status_code=202)
     def enqueue(body:ScanRequest,idempotency_key:Annotated[str,Header(min_length=1,max_length=120)],p=Depends(operator)):

@@ -173,7 +173,7 @@ def test_database_rls_without_application_filter(tmp_path):
             assert conn.execute("SELECT count(*) AS n FROM audit_events").fetchone()["n"]==0
     finally:
         with store.connect() as conn:
-            for table in ("projects","runs","audit_events"):
+            for table in ("projects","runs","audit_events","candidate_approvals","finding_reviews"):
                 for policy in ("veriops_tenant_scope","veriops_tenant_guard"):
                     conn.execute(sql.SQL("DROP POLICY IF EXISTS {} ON {}").format(sql.Identifier(policy),sql.Identifier(table)))
                 conn.execute(sql.SQL("ALTER TABLE {} DISABLE ROW LEVEL SECURITY").format(sql.Identifier(table)))
@@ -811,5 +811,28 @@ def test_enterprise_role_import_and_access_lifecycle(tmp_path,monkeypatch):
         assert ev["next_cursor"] and len(ev["items"])==2
         ev2=client.get("/v1/events/page",params={"limit":2,"before":ev["next_cursor"]},headers=qa).json()
         assert max(r["id"] for r in ev2["items"])<min(r["id"] for r in ev["items"])
+        # Bind a disposition to a real completed run. A synthetic fixture
+        # finding is inserted through the normal fenced completion API.
+        review_job=store.enqueue(tenant,project,ref,"review-"+uuid4().hex,"qa")
+        claimed=store.claim()
+        assert claimed["id"]==review_job["id"]
+        assert store.finish(claimed,result={"revision":ref,"findings":[{"rule":"QA","file":"app.py","line":1,"summary":"Synthetic review lead"}]})
+        path="/v1/runs/"+review_job["id"]+"/findings/0/review"
+        view=headers(tokens["viewer"])
+        first=client.get(path,headers=view).json()
+        assert first["state"]=="open" and first["version"]==0
+        assert client.get(path,headers=headers(outside)).status_code==404
+        review={"state":"remediation_planned","note":"Follow-up in QA","expected_version":0}
+        assert client.put(path,json=review,headers=view).status_code==403
+        saved=client.put(path,json=review,headers=qa)
+        assert saved.status_code==200 and saved.json()["version"]==1
+        assert client.put(path,json=review,headers=qa).status_code==409
+        risk={"state":"accepted_risk","note":"Synthetic review only","expected_version":1}
+        assert client.put(path,json=risk,headers=qa).status_code==403
+        assert client.put(path,json=risk,headers=admin).status_code==200
+        final=client.get(path,headers=view).json()
+        assert final["version"]==2 and final["state"]=="accepted_risk" and final["evidence_digest"]==first["evidence_digest"]
+        assert client.get(path.replace("/0/","/1/"),headers=view).status_code==404
+
 
 
