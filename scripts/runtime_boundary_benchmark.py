@@ -5,8 +5,9 @@ real tool calls, credentials, data stores, or production acceptance claims.
 """
 import asyncio
 from collections import Counter
-from dataclasses import replace
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -39,7 +40,7 @@ def _git(*args):
                                    text=True, timeout=10).strip()
 
 
-def fixture(revision):
+def fixture(revision, executor=None):
     # Ephemeral keys are intentionally synthetic and never persisted.
     policy_key, approval_key, patch_key = (Ed25519PrivateKey.generate() for _ in range(3))
     pub = lambda key: key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
@@ -101,34 +102,45 @@ def fixture(revision):
             if decision != "NO_MATCH":
                 return JSONResponse({"reason":"PATCH_DENIED"},status_code=403)
             kwargs = {"approval":body["approval"],"signature":bytes.fromhex(body["signature"])} if "approval" in body else {}
-            result = await run_in_threadpool(lambda:firewall.decide(principal,req,now=NOW,**kwargs))
+            decision_call = partial(firewall.decide, principal, req, now=NOW, **kwargs)
+            if executor is None:
+                result = await run_in_threadpool(decision_call)
+            else:
+                result = await asyncio.get_running_loop().run_in_executor(executor, decision_call)
             return JSONResponse({"reason":result["reason"]},status_code=200 if result["allowed"] else 403)
         except (ValueError,TypeError,KeyError):
             return JSONResponse({"reason":"INVALID_FIXTURE"},status_code=400)
     return Starlette(routes=[Route("/fixture",handle,methods=["POST"]),Route("/blocked",handle,methods=["POST"])]),wire
 
 
-async def benchmark(revision, *, samples_per_path=1000, concurrency=8):
+async def benchmark(revision, *, samples_per_path=1000, concurrency=8, executor=None):
     if type(samples_per_path) is not int or not 1<=samples_per_path<=2000:
         raise ValueError("Sample budget")
     if type(concurrency) is not int or not 1<=concurrency<=32:
         raise ValueError("Concurrency budget")
-    app,wire=fixture(revision)
+    app,wire=fixture(revision,executor)
     cases=[(path,*wire(i*len(PATHS)+j,path)) for i in range(samples_per_path) for j,path in enumerate(PATHS)]
     sem=asyncio.Semaphore(concurrency)
     rows={p:[] for p in PATHS}
+    in_flight=peak_in_flight=0
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                  base_url="http://synthetic.invalid",trust_env=False) as client:
         async def sample(case):
             path,route,body,expected=case
+            nonlocal in_flight,peak_in_flight
             async with sem:
+                in_flight+=1
+                peak_in_flight=max(peak_in_flight,in_flight)
                 start=perf_counter_ns()
-                response=await client.post(route,json=body)
-                observed=response.json().get("reason")
-                elapsed=perf_counter_ns()-start
-                ok=observed==expected and response.status_code==(403 if path=="denied" else 200)
-                return path,{"elapsed_ns":elapsed,"expected_outcome_observed":ok,
-                             "observed_reason":observed,"status":response.status_code}
+                try:
+                    response=await client.post(route,json=body)
+                    observed=response.json().get("reason")
+                    elapsed=perf_counter_ns()-start
+                    ok=observed==expected and response.status_code==(403 if path=="denied" else 200)
+                    return path,{"elapsed_ns":elapsed,"expected_outcome_observed":ok,
+                                 "observed_reason":observed,"status":response.status_code}
+                finally:
+                    in_flight-=1
         for path,row in await asyncio.gather(*(sample(case) for case in cases)):
             rows[path].append(row)
     stats={}
@@ -138,9 +150,11 @@ async def benchmark(revision, *, samples_per_path=1000, concurrency=8):
                      "unexpected_outcomes":sum(not r["expected_outcome_observed"] for r in items),
                      "observed_reasons":dict(Counter(r["observed_reason"] for r in items))}
     result={"revision":revision,"boundary":"in_process_asgi_synthetic_http",
-            "concurrency_limit":concurrency,"samples":rows,"stats":stats,
+            "concurrency_limit":concurrency,"peak_in_flight":peak_in_flight,
+            "executor":"dedicated_thread_pool" if executor is not None else "starlette_thread_pool",
+            "samples":rows,"stats":stats,
             "functional_gate":all(v["unexpected_outcomes"]==0 for v in stats.values()),
-            "synthetic_p99_under_5ms":all(v["p99_ns"]<5_000_000 for v in stats.values()),
+            "synthetic_p99_under_5ms":peak_in_flight==concurrency and all(v["p99_ns"]<5_000_000 for v in stats.values()),
             "production_approved":False,
             "coverage":"Actual in-process ASGI request serialization, patch decision, agent authorization and signed approval checks; no network, durable ledger, deployed gateway, tool execution, image identity or representative production workload."}
     return {**result,"artifact_sha256":digest(result)}
@@ -152,7 +166,11 @@ def main():
         raise SystemExit("Revision mismatch")
     if _git("status","--porcelain","--untracked-files=no"):
         raise SystemExit("Tracked changes present")
-    result=asyncio.run(benchmark(revision))
+    baseline=asyncio.run(benchmark(revision))
+    with ThreadPoolExecutor(max_workers=8,thread_name_prefix="veriops-fixture") as pool:
+        candidate=asyncio.run(benchmark(revision,executor=pool))
+    result={**candidate,"baseline":baseline,"comparison_scope":"Same request workload and concurrency limit; separate synthetic runs, not statistical production proof.",
+            "functional_gate":baseline["functional_gate"] and candidate["functional_gate"]}
     # Bind the exact source tree, not an invented image identity.
     result.pop("artifact_sha256")
     result["source_tree"]=_git("rev-parse","HEAD^{tree}")
