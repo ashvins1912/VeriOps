@@ -29,3 +29,10 @@ def test_disabled_and_insecure_collector(monkeypatch):
     assert trace.capture() is None
     monkeypatch.setenv("VERIOPS_OTLP_HTTP_ENDPOINT","http://remote.example.invalid/v1/traces")
     with pytest.raises(ValueError):configured_trace("test")
+
+
+def test_qa_span_is_fixed_and_does_not_accept_user_operation_names():
+    trace=TraceService()
+    with trace.span("qa.execute") as span:assert span is None
+    with pytest.raises(ValueError):
+        with trace.span("qa.execute.tenant-private"):pass

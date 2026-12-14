@@ -12,7 +12,7 @@ const role={tenant_id:'synthetic-ux',role:'qa',permissions:['read','scan','candi
 
 async function fixture(page,base,{sso=false}={}){
  const origin=new URL(base).origin,index=await (await page.request.get(base)).text();
- const state={revoked:false,unavailable:false,exchange:0,challenge:null};
+ const state={revoked:false,unavailable:false,exchange:0,challenge:null,approval:false,approvalError:false};
  const reply=(route,body,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(body)});
  await page.route(url=>url.origin===origin&&url.pathname==='/enterprise',route=>route.fulfill({status:200,contentType:'text/html',body:index}));
  await page.route(origin+'/v1/**',async route=>{
@@ -24,7 +24,7 @@ async function fixture(page,base,{sso=false}={}){
   if(path==='/v1/projects')return reply(route,[project]);
   if(path==='/v1/runs')return reply(route,runs);
   if(path==='/v1/events')return reply(route,[]);
-  if(path.endsWith('/approval'))return reply(route,{enabled:false,approved:false});
+  if(path.endsWith('/approval'))return state.approvalError?reply(route,{detail:'Approval service unavailable.'},503):reply(route,{enabled:true,approved:state.approval});
   if(path.startsWith('/v1/runs/')){const run=runs.find(r=>path.endsWith('/'+r.id));return run?reply(route,{...run,result}):reply(route,{detail:'Not found.'},404)}
   return reply(route,{detail:'Unexpected synthetic endpoint.'},404);
  });
@@ -34,7 +34,10 @@ async function fixture(page,base,{sso=false}={}){
    expect(u.searchParams.get('code_challenge_method')).toBe('S256');
    expect(u.searchParams.get('response_type')).toBe('code');
    state.challenge=u.searchParams.get('code_challenge');
-   return route.fulfill({status:302,headers:{location:origin+'/enterprise?'+new URLSearchParams({code:'synthetic-code',state:u.searchParams.get('state')})}});
+   // Playwright only intercepts the first request in a redirect chain.
+   // Navigate from a synthetic IdP document so the callback is intercepted as a new request.
+   const callback=origin+'/enterprise?'+new URLSearchParams({code:'synthetic-code',state:u.searchParams.get('state')});
+   return route.fulfill({status:200,contentType:'text/html',body:'<!doctype html><script>location.replace('+JSON.stringify(callback)+')</script>'});
   }
   const params=new URLSearchParams(route.request().postData());
   expect(params.get('grant_type')).toBe('authorization_code');
@@ -135,4 +138,37 @@ test('synthetic browser PKCE round trip and mismatched state rejection',async({p
  await expect(page.getByRole('alert')).toContainText('Single sign-on failed');
  expect(state.exchange).toBe(1);expect(new URL(page.url()).search).toBe('');
  expect(await page.evaluate(()=>sessionStorage.getItem('veriops-pkce-request'))).toBeNull();
+});
+
+
+test('candidate confirmation is cleared when approval becomes unavailable',async({page,repositoryServer})=>{
+ const {origin,state}=await fixture(page,repositoryServer.base);
+ state.approval=true;
+ await login(page,origin);
+ await nav(page,'Projects');
+ await page.getByLabel('Repository',{exact:true}).selectOption(project.id);
+ const confirm=page.getByLabel('Run only in the approved isolated verification environment');
+ const queue=page.getByRole('button',{name:'Queue candidate verification'});
+ await expect(confirm).toBeEnabled();
+ await confirm.check();
+ await expect(queue).toBeEnabled();
+ state.approvalError=true;
+ await expect(queue).toBeDisabled({timeout:10000});
+ await expect(confirm).not.toBeChecked();
+ state.approvalError=false;
+ await expect(confirm).toBeEnabled({timeout:10000});
+ await expect(queue).toBeDisabled();
+});
+
+test('QA supply-chain operation exposes optional base revision',async({page,repositoryServer})=>{
+ const {origin}=await fixture(page,repositoryServer.base);
+ await login(page,origin);
+ await nav(page,'QA Lab');
+ await page.getByLabel('QA operation').selectOption('supply-chain');
+ await expect(page.getByLabel('Base commit',{exact:true})).toBeVisible();
+ await expect(page.getByLabel('Base commit',{exact:true})).not.toHaveAttribute('required','');
+ await page.getByLabel('Base commit',{exact:true}).fill('b'.repeat(40));
+ await page.getByLabel('QA operation').selectOption('impact-analysis');
+ await expect(page.getByLabel('Base commit',{exact:true})).toHaveValue('');
+ await expect(page.getByLabel('Base commit',{exact:true})).toHaveAttribute('required','');
 });

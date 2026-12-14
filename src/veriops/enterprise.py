@@ -26,6 +26,7 @@ from typing import Annotated
 
 from .projects import inventory, revision, git
 from .security import redact_data
+from .enterprise_ingress import IngressLimits
 from .telemetry import RequestMetrics
 from .tracing import configured_trace,mark_http
 
@@ -49,6 +50,7 @@ ALTER TABLE api_keys DROP CONSTRAINT IF EXISTS api_keys_role_check;
 ALTER TABLE api_keys ADD CONSTRAINT api_keys_role_check CHECK(role IN ('viewer','operator','admin','qa'));
 ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS key_id TEXT NOT NULL DEFAULT gen_random_uuid()::text;
 CREATE UNIQUE INDEX IF NOT EXISTS api_keys_public_id_idx ON api_keys(key_id);
+ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
 CREATE TABLE IF NOT EXISTS projects (
  id TEXT PRIMARY KEY,
  tenant_id TEXT NOT NULL REFERENCES tenants(id),
@@ -61,6 +63,7 @@ CREATE TABLE IF NOT EXISTS projects (
  UNIQUE(root),
  UNIQUE(installation_id,repo_name)
 );
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ;
 CREATE TABLE IF NOT EXISTS runs (
  id TEXT PRIMARY KEY,
  tenant_id TEXT NOT NULL,
@@ -85,6 +88,10 @@ ALTER TABLE runs ADD COLUMN IF NOT EXISTS cancel_requested BOOLEAN NOT NULL DEFA
 ALTER TABLE runs ADD COLUMN IF NOT EXISTS traceparent TEXT;
 ALTER TABLE runs ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'scan' CHECK(kind IN ('scan','candidate'));
 ALTER TABLE runs ADD COLUMN IF NOT EXISTS approval_epoch TEXT;
+ALTER TABLE runs DROP CONSTRAINT IF EXISTS runs_kind_check;
+ALTER TABLE runs ADD CONSTRAINT runs_kind_check CHECK(kind IN ('scan','candidate','qa'));
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS operation TEXT;
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS qa_input JSONB;
 CREATE TABLE IF NOT EXISTS candidate_approvals (
  tenant_id TEXT NOT NULL, project_id TEXT NOT NULL, revision TEXT NOT NULL, image TEXT NOT NULL,
  approved_at TIMESTAMPTZ NOT NULL DEFAULT now(), epoch TEXT NOT NULL,
@@ -104,6 +111,26 @@ CREATE TABLE IF NOT EXISTS audit_events (
  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS events_tenant_idx ON audit_events(tenant_id,id DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS runs_tenant_identity_idx ON runs(tenant_id,id);
+CREATE TABLE IF NOT EXISTS workspaces (
+ tenant_id TEXT NOT NULL REFERENCES tenants(id),id TEXT NOT NULL,name TEXT NOT NULL,
+ created_at TIMESTAMPTZ NOT NULL DEFAULT now(),version INTEGER NOT NULL DEFAULT 1,
+ PRIMARY KEY(tenant_id,id)
+);
+CREATE TABLE IF NOT EXISTS workspace_projects (
+ tenant_id TEXT NOT NULL,workspace_id TEXT NOT NULL,project_id TEXT NOT NULL,
+ PRIMARY KEY(tenant_id,workspace_id,project_id),
+ FOREIGN KEY(tenant_id,workspace_id) REFERENCES workspaces(tenant_id,id) ON DELETE CASCADE,
+ FOREIGN KEY(tenant_id,project_id) REFERENCES projects(tenant_id,id)
+);
+CREATE TABLE IF NOT EXISTS finding_reviews (
+ tenant_id TEXT NOT NULL,run_id TEXT NOT NULL,finding_index INTEGER NOT NULL CHECK(finding_index>=0),
+ evidence_digest TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('open','in_review','remediation_planned','verification_required','false_positive','accepted_risk')),
+ note TEXT NOT NULL,reviewer TEXT NOT NULL,version INTEGER NOT NULL CHECK(version>=1),
+ updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+ PRIMARY KEY(tenant_id,run_id,finding_index),
+ FOREIGN KEY(tenant_id,run_id) REFERENCES runs(tenant_id,id)
+);
 """
 
 class NotFound(ValueError):
@@ -125,21 +152,74 @@ def candidate_image():
     return image if os.environ.get("VERIOPS_ENABLE_DISTRIBUTED_CANDIDATES")=="1" and re.fullmatch(r"sha256:[0-9a-f]{64}",image) else None
 
 def public_run(row):
-    return {k:v for k,v in row.items() if k not in {"tenant_id","request_key","fingerprint","lease","lease_until","traceparent","approval_epoch"}}
+    return {k:v for k,v in row.items() if k not in {"tenant_id","request_key","fingerprint","lease","lease_until","traceparent","approval_epoch","qa_input"}}
 
 class Store:
-    def __init__(self, dsn, repository_root=None, tenant_dsn=None, oidc=None, tracing=None):
+    def __init__(self, dsn, repository_root=None, tenant_dsn=None, oidc=None, tracing=None, auth_dsn=None):
         if not dsn:
             raise ValueError("VERIOPS_DATABASE_URL is required.")
         self.dsn=dsn
         self.tenant_dsn=tenant_dsn
+        self.auth_dsn=auth_dsn
         from .oidc_auth import configured_verifier
         self.oidc=oidc if oidc is not None else configured_verifier()
         self.tracing=tracing if tracing is not None else configured_trace('veriops-enterprise')
         self.repository_root=Path(repository_root).resolve() if repository_root else None
+        self.production=os.environ.get('VERIOPS_PRODUCTION_MODE')=='1'
 
     def connect(self):
         return psycopg.connect(self.dsn,row_factory=dict_row,connect_timeout=5)
+
+    @contextmanager
+    def auth_connection(self):
+        if not self.auth_dsn:
+            if self.production:raise RuntimeError("Production requires a dedicated authentication DSN.")
+            with self.connect() as conn:
+                yield conn
+            return
+        with psycopg.connect(self.auth_dsn,row_factory=dict_row,connect_timeout=5) as conn:
+            conn.read_only=True
+            yield conn
+
+    def initialize_auth_role(self,role):
+        """Migration-time grant for an existing dedicated read-only login."""
+        if not isinstance(role,str) or not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}",role):raise ValueError("Invalid authentication database role.")
+        with self.connect() as conn:
+            info=conn.execute("SELECT rolsuper,rolbypassrls,rolcreaterole,rolcreatedb,rolreplication FROM pg_roles WHERE rolname=%s",(role,)).fetchone()
+            if not info or any(info.values()):raise ValueError("Dedicated non-privileged authentication role required.")
+            for table in ("tenants","api_keys","projects","runs","audit_events","candidate_approvals","finding_reviews","workspaces","workspace_projects"):
+                if conn.execute("SELECT pg_has_role(%s,relowner,'MEMBER') AS owner FROM pg_class WHERE oid=%s::regclass",(role,table)).fetchone()["owner"]:
+                    raise ValueError("Authentication role must not own application tables.")
+            conn.execute(sql.SQL("GRANT SELECT ON tenants,api_keys TO {}").format(sql.Identifier(role)))
+
+    @staticmethod
+    def validate_dedicated_login(conn,label):
+        # A dedicated service login must not be able to switch into another
+        # role, inherit elevated privileges, or administer its database.
+        row=conn.execute("""SELECT r.rolsuper,r.rolbypassrls,r.rolcreaterole,r.rolcreatedb,r.rolreplication,
+            current_user<>session_user AS switched,
+            EXISTS(SELECT 1 FROM pg_auth_members m WHERE m.member=r.oid) AS member,
+            EXISTS(SELECT 1 FROM pg_database d WHERE d.datname=current_database() AND d.datdba=r.oid) AS owner
+            FROM pg_roles r WHERE r.rolname=current_user""").fetchone()
+        if not row or any(row.values()):
+            raise RuntimeError(label+" requires a dedicated non-privileged database login without role memberships.")
+
+    def validate_auth_role(self):
+        if not self.auth_dsn:raise RuntimeError("Production requires a dedicated authentication DSN.")
+        with self.auth_connection() as conn:
+            self.validate_dedicated_login(conn,"Authentication role")
+            for table in ("tenants","api_keys","projects","runs","audit_events","candidate_approvals","finding_reviews","workspaces","workspace_projects"):
+                row=conn.execute("""SELECT pg_has_role(relowner,'MEMBER') AS owner,
+                    has_table_privilege(current_user,oid,'SELECT') AS readable,
+                    has_any_column_privilege(current_user,oid,'SELECT') AS column_readable,
+                    has_any_column_privilege(current_user,oid,'INSERT,UPDATE,REFERENCES') OR
+                    has_table_privilege(current_user,oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') AS writable
+                    FROM pg_class WHERE oid=%s::regclass""",(table,)).fetchone()
+                allowed=table in {"tenants","api_keys"}
+                if row["owner"] or row["writable"] or (allowed and not row["readable"]) or (not allowed and (row["readable"] or row["column_readable"])):
+                    raise RuntimeError("Authentication role grants exceed or do not meet lookup scope.")
+            conn.execute("SELECT tenant_id,role,key_id,expires_at FROM api_keys LIMIT 0")
+            conn.execute("SELECT id FROM tenants LIMIT 0")
 
     @contextmanager
     def tenant_connection(self,tenant):
@@ -149,7 +229,7 @@ class Store:
             return
         with psycopg.connect(self.tenant_dsn,row_factory=dict_row,connect_timeout=5) as conn:
             conn.execute("SELECT set_config('veriops.tenant_id',%s,true)",(tenant,))
-            for table in ("projects","runs","audit_events","candidate_approvals"):
+            for table in ("projects","runs","audit_events","candidate_approvals","finding_reviews","workspaces","workspace_projects"):
                 if not conn.execute("SELECT row_security_active(%s::regclass) AS active",(table,)).fetchone()["active"]:
                     raise RuntimeError("Tenant role must be subject to row-level security.")
             yield conn
@@ -160,7 +240,7 @@ class Store:
         with self.connect() as conn:
             info=conn.execute("SELECT rolsuper,rolbypassrls,rolcreaterole FROM pg_roles WHERE rolname=%s",(role,)).fetchone()
             if not info or any(info.values()):raise ValueError("Dedicated non-privileged role required.")
-            for table in ("projects","runs","audit_events","candidate_approvals"):
+            for table in ("projects","runs","audit_events","candidate_approvals","finding_reviews","workspaces","workspace_projects"):
                 owner=conn.execute("SELECT pg_has_role(%s,relowner,'MEMBER') AS owner FROM pg_class WHERE oid=%s::regclass",(role,table)).fetchone()
                 if owner["owner"]:raise ValueError("Tenant role must not own protected tables.")
                 ident=sql.Identifier(table)
@@ -169,10 +249,30 @@ class Store:
                     conn.execute(sql.SQL("DROP POLICY IF EXISTS {} ON {}").format(sql.Identifier(policy),ident))
                     mode=sql.SQL("RESTRICTIVE") if policy.endswith("guard") else sql.SQL("PERMISSIVE")
                     conn.execute(sql.SQL("CREATE POLICY {} ON {} AS {} TO {} USING (tenant_id = current_setting('veriops.tenant_id',true)) WITH CHECK (tenant_id = current_setting('veriops.tenant_id',true))").format(sql.Identifier(policy),ident,mode,sql.Identifier(role)))
-            conn.execute(sql.SQL("GRANT SELECT ON projects,runs,audit_events,candidate_approvals TO {}").format(sql.Identifier(role)))
-            conn.execute(sql.SQL("GRANT INSERT ON runs,audit_events TO {}").format(sql.Identifier(role)))
+            conn.execute(sql.SQL("GRANT SELECT ON projects,runs,audit_events,candidate_approvals,finding_reviews,workspaces,workspace_projects TO {}").format(sql.Identifier(role)))
+            conn.execute(sql.SQL("GRANT INSERT ON runs,audit_events,finding_reviews,workspaces,workspace_projects TO {}").format(sql.Identifier(role)))
             conn.execute(sql.SQL("GRANT UPDATE(status,error,finished_at,cancel_requested) ON runs TO {}").format(sql.Identifier(role)))
+            conn.execute(sql.SQL("GRANT UPDATE(name,revision,archived_at) ON projects TO {}").format(sql.Identifier(role)))
+            conn.execute(sql.SQL("GRANT UPDATE(state,note,reviewer,version,updated_at) ON finding_reviews TO {}").format(sql.Identifier(role)))
+            conn.execute(sql.SQL("GRANT UPDATE(name,version) ON workspaces TO {}").format(sql.Identifier(role)))
+            conn.execute(sql.SQL("GRANT DELETE ON workspace_projects,workspaces TO {}").format(sql.Identifier(role)))
             conn.execute(sql.SQL("GRANT USAGE ON SEQUENCE audit_events_id_seq TO {}").format(sql.Identifier(role)))
+
+    def validate_production(self):
+        if not self.production:return
+        if not self.tenant_dsn or not self.repository_root:raise RuntimeError('Production requires a restricted tenant DSN and approved repository root.')
+        if not self.repository_root.is_dir():raise RuntimeError("Approved repository root is not provisioned.")
+        with self.tenant_connection('__startup_probe__') as conn:
+            self.validate_dedicated_login(conn,"Tenant role")
+            for table in ("tenants","api_keys"):
+                access=conn.execute("""SELECT has_table_privilege(current_user,oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') OR
+                    has_any_column_privilege(current_user,oid,'SELECT,INSERT,UPDATE,REFERENCES') AS allowed
+                    FROM pg_class WHERE oid=%s::regclass""",(table,)).fetchone()
+                if not access or access["allowed"]:
+                    raise RuntimeError("Tenant role must not access authentication tables.")
+            if conn.execute("SELECT count(*) AS n FROM projects").fetchone()['n']!=0:
+                raise RuntimeError('Tenant scope startup probe failed.')
+        self.validate_auth_role()
 
     def initialize(self):
         with self.connect() as conn:
@@ -182,13 +282,14 @@ class Store:
     def event(conn,tenant,actor,action,subject):
         conn.execute("INSERT INTO audit_events(tenant_id,actor,action,subject) VALUES (%s,%s,%s,%s)",(tenant,actor,action,subject))
 
-    def provision(self,tenant,role,token):
+    def provision(self,tenant,role,token,actor='administrator',ttl_days=90):
         if not isinstance(tenant,str) or not KEY.fullmatch(tenant) or role not in ROLES or not isinstance(token,str) or len(token)<32 or len(token)>256 or not token.isascii():
             raise ValueError("Invalid tenant, role or token.")
+        if type(ttl_days) is not int or not 1<=ttl_days<=365:raise ValueError('Credential lifetime must be 1–365 days.')
         with self.connect() as conn:
             conn.execute("INSERT INTO tenants(id) VALUES (%s) ON CONFLICT DO NOTHING",(tenant,))
-            conn.execute("INSERT INTO api_keys(digest,tenant_id,role) VALUES (%s,%s,%s)",(digest(token),tenant,role))
-            self.event(conn,tenant,"administrator","key.created",role)
+            row=conn.execute("INSERT INTO api_keys(digest,tenant_id,role,expires_at) VALUES (%s,%s,%s,now()+(%s * interval '1 day')) RETURNING key_id",(digest(token),tenant,role,ttl_days)).fetchone()
+            self.event(conn,tenant,actor,"key.created",row["key_id"])
 
     def revoke(self,tenant,token):
         with self.connect() as conn:
@@ -203,24 +304,42 @@ class Store:
         token=authorization[7:]
         if not 32<=len(token)<=8192 or not token.isascii():return None
         if len(token)<=256:
-            with self.connect() as conn:
-                existing=conn.execute("SELECT tenant_id,role FROM api_keys WHERE digest=%s",(digest(token),)).fetchone()
-            if existing:return existing
+            with self.auth_connection() as conn:
+                existing=conn.execute("SELECT tenant_id,role,key_id FROM api_keys WHERE digest=%s AND (expires_at>now() OR (expires_at IS NULL AND NOT %s))",(digest(token),self.production)).fetchone()
+            if existing:return {**existing,"actor":"key:"+existing["key_id"]}
         if self.oidc is not None and token.count(".")==2:
             mapped=self.oidc.verify(token)
             if mapped is not None:
-                with self.connect() as conn:
+                with self.auth_connection() as conn:
                     if conn.execute("SELECT 1 FROM tenants WHERE id=%s",(mapped["tenant_id"],)).fetchone():
                         return mapped
         return None
 
-    def checked_root(self,root):
-        root=Path(root).resolve(strict=True)
+    def checked_root(self,root,tenant=None):
+        # In production the registry is not a substitute for tenant-specific
+        # filesystem placement. Recheck on every use, including worker claims.
+        supplied=Path(root)
+        root=supplied.resolve(strict=True)
         if self.repository_root and not root.is_relative_to(self.repository_root):
             raise ValueError("Repository must be inside the configured worker repository root.")
+        if self.production:
+            if not self.repository_root or not isinstance(tenant,str) or not KEY.fullmatch(tenant) or tenant in {".",".."}:
+                raise ValueError("Approved tenant repository root required.")
+            base=self.repository_root/tenant
+            if not base.is_dir() or base.resolve()!=base or not root.is_relative_to(base) or root==base or supplied.absolute()!=root:
+                raise ValueError("Repository must be a standalone checkout under the tenant directory.")
+            if not (root/".git").is_dir() or (root/".git").resolve()!=root/".git":
+                raise ValueError("Linked Git metadata is not allowed in production.")
+            for relative in ("objects","objects/info","objects/pack","refs","HEAD","config","packed-refs","shallow"):
+                metadata=root/".git"/relative
+                if metadata.is_symlink():
+                    raise ValueError("Linked Git metadata is not allowed in production.")
+            for relative in ("commondir","objects/info/alternates","objects/info/http-alternates"):
+                if (root/".git"/relative).exists() or (root/".git"/relative).is_symlink():
+                    raise ValueError("External Git object stores are not allowed in production.")
         return root
 
-    def import_project(self,tenant,name,relative):
+    def import_project(self,tenant,name,relative,actor="administrator"):
         # Only operator-provisioned tenant directories, never arbitrary host paths or network URLs.
         if not self.repository_root:raise Conflict("Set VERIOPS_REPOSITORY_ROOT before importing.")
         if not KEY.fullmatch(tenant) or tenant in {".",".."}:raise ValueError("Invalid tenant.")
@@ -236,14 +355,14 @@ class Store:
         # Refuse linked worktrees and external .git pointers for browser imports.
         if not (path/".git").is_dir() or (path/".git").is_symlink():raise ValueError("A standalone Git checkout is required.")
         try:
-            ident=self.register(tenant,name,path)
+            ident=self.register(tenant,name,path,actor=actor)
         except psycopg.errors.UniqueViolation:
             raise Conflict("Checkout is already registered.") from None
         except (OSError,subprocess.SubprocessError,RuntimeError):
             raise ValueError("Checkout is not a readable Git repository.") from None
         return next(p for p in self.projects(tenant) if p["id"]==ident)
 
-    def import_remote(self,tenant,name,url,branch,token=None):
+    def import_remote(self,tenant,name,url,branch,token=None,actor="administrator"):
         """Read-only shallow branch import via the existing pinned-origin connector."""
         import tempfile
         import shutil
@@ -273,44 +392,45 @@ class Store:
                     _,ref,_=checkout_ref(remote,staging,"branch",selected,"shallow",token,None)
                     target=base/("import-"+uuid4().hex)
                     staging.rename(target)
-                    try:ident=self.register(tenant,name,target)
+                    try:ident=self.register(tenant,name,target,actor=actor)
                     except BaseException:
                         shutil.rmtree(target)
                         raise
                 except GitFailure:raise ValueError("Remote import failed; check branch, access and connectivity.") from None
         return next(p for p in self.projects(tenant) if p["id"]==ident)
 
-    def qa_lab(self,tenant,project,ref,operation,base=None,spec=None):
+    def qa_lab(self,tenant,project,ref,operation,base=None,spec=None,actor="qa-lab"):
         from .enterprise_lab import run
         ref=require_sha(ref)
         with self.tenant_connection(tenant) as conn:
-            row=conn.execute("SELECT root FROM projects WHERE tenant_id=%s AND id=%s",(tenant,project)).fetchone()
+            row=conn.execute("SELECT root,archived_at FROM projects WHERE tenant_id=%s AND id=%s",(tenant,project)).fetchone()
         if not row:raise NotFound("Project not found.")
-        root=self.checked_root(row["root"])
+        if row["archived_at"] is not None:raise Conflict("Restore the project before running analysis.")
+        root=self.checked_root(row["root"],tenant)
         # Cross-process admission cap; no network or arbitrary target execution.
         with self.connect() as conn:
             if not conn.execute("SELECT pg_try_advisory_xact_lock(1283261004,1) AS acquired").fetchone()["acquired"]:
                 raise Conflict("Another QA analysis is active; retry later.")
             result=redact_data(run(root,ref,operation,base,spec))
             if len(json.dumps(result,default=str).encode())>4*1024*1024:raise ValueError("QA evidence exceeds export budget.")
-            self.event(conn,tenant,"qa-lab","analysis."+operation,project)
+            self.event(conn,tenant,actor,"analysis."+operation,project)
             return {"project_id":project,"revision":ref,"operation":operation,"result":result}
 
     def list_keys(self,tenant):
         with self.connect() as conn:
-            return conn.execute("SELECT key_id,role,created_at FROM api_keys WHERE tenant_id=%s ORDER BY created_at,key_id",(tenant,)).fetchall()
+            return conn.execute("SELECT key_id,role,created_at,expires_at FROM api_keys WHERE tenant_id=%s ORDER BY created_at,key_id",(tenant,)).fetchall()
 
-    def issue_key(self,tenant,role):
+    def issue_key(self,tenant,role,actor="administrator",ttl_days=90):
         if role not in {"qa","operator","viewer"}:raise ValueError("Only CLI administrators can provision admin keys.")
         token=secrets.token_urlsafe(40)
-        self.provision(tenant,role,token)
-        return {"token":token,"role":role}
+        self.provision(tenant,role,token,actor=actor,ttl_days=ttl_days)
+        return {"token":token,"role":role,"ttl_days":ttl_days}
 
-    def revoke_key_id(self,tenant,key_id):
+    def revoke_key_id(self,tenant,key_id,actor="administrator"):
         with self.connect() as conn:
             row=conn.execute("DELETE FROM api_keys WHERE tenant_id=%s AND key_id=%s AND role<>'admin' RETURNING role",(tenant,key_id)).fetchone()
             if not row:raise NotFound("Revocable credential not found.")
-            self.event(conn,tenant,"admin","key.revoked",row["role"])
+            self.event(conn,tenant,actor,"key.revoked",key_id)
         return {"revoked":True}
 
     def approval_status(self,tenant,project,ref):
@@ -321,12 +441,12 @@ class Store:
         image=candidate_image()
         return {"enabled":bool(image),"approved":bool(image and row and row["image"]==image)}
 
-    def register(self,tenant,name,root,repo_name=None,installation_id=None):
+    def register(self,tenant,name,root,repo_name=None,installation_id=None,actor="administrator"):
         if not isinstance(name,str) or not 1<=len(name.strip())<=120:
             raise ValueError("Project name required.")
         if bool(repo_name)!=bool(installation_id) or (repo_name and not REPO.fullmatch(repo_name)) or (installation_id and (type(installation_id) is not int or installation_id<1)):
             raise ValueError("A GitHub repository and positive installation ID must be configured together.")
-        root=self.checked_root(root)
+        root=self.checked_root(root,tenant)
         if Path(git(root,"rev-parse","--show-toplevel").decode().strip()).resolve()!=root:
             raise ValueError("Register the actual Git repository root.")
         ref=require_sha(revision(root))
@@ -335,12 +455,73 @@ class Store:
             if not conn.execute("SELECT 1 FROM tenants WHERE id=%s",(tenant,)).fetchone():
                 raise NotFound("Tenant not found.")
             conn.execute("INSERT INTO projects(id,tenant_id,name,root,revision,repo_name,installation_id) VALUES (%s,%s,%s,%s,%s,%s,%s)",(project,tenant,name,str(root),ref,repo_name.lower() if repo_name else None,installation_id))
-            self.event(conn,tenant,"administrator","project.registered",project)
+            self.event(conn,tenant,actor,"project.registered",project)
         return project
 
     def projects(self,tenant):
         with self.tenant_connection(tenant) as conn:
-            return conn.execute("SELECT id,name,revision,repo_name FROM projects WHERE tenant_id=%s ORDER BY name,id",(tenant,)).fetchall()
+            return conn.execute("SELECT id,name,revision,repo_name,archived_at FROM projects WHERE tenant_id=%s ORDER BY name,id",(tenant,)).fetchall()
+
+    def workspaces(self,tenant):
+        with self.tenant_connection(tenant) as conn:
+            return conn.execute("""SELECT w.id,w.name,w.version,w.created_at,
+                COALESCE(array_agg(m.project_id ORDER BY m.project_id) FILTER (WHERE m.project_id IS NOT NULL),'{}') AS project_ids
+                FROM workspaces w LEFT JOIN workspace_projects m ON m.tenant_id=w.tenant_id AND m.workspace_id=w.id
+                WHERE w.tenant_id=%s GROUP BY w.tenant_id,w.id ORDER BY w.name,w.id""",(tenant,)).fetchall()
+
+    def save_workspace(self,tenant,actor,name,project_ids,ident=None,version=0):
+        if not isinstance(name,str) or not 1<=len(name.strip())<=120:raise ValueError("Workspace name required.")
+        if not isinstance(project_ids,list) or not 1<=len(project_ids)<=50 or any(not isinstance(p,str) or not re.fullmatch(r"[a-f0-9]{32}",p) for p in project_ids) or len(set(project_ids))!=len(project_ids):
+            raise ValueError("Select 1–50 unique projects.")
+        if type(version) is not int or not 0<=version<2147483647:raise ValueError("Invalid workspace version.")
+        with self.tenant_connection(tenant) as conn:
+            conn.execute("SELECT pg_advisory_xact_lock(1283261002,hashtext(%s))",(tenant,))
+            if conn.execute("SELECT count(*) AS n FROM projects WHERE tenant_id=%s AND id=ANY(%s)",(tenant,project_ids)).fetchone()["n"]!=len(project_ids):
+                raise NotFound("Workspace project not found.")
+            if ident is None:
+                if version!=0:raise Conflict("New workspace requires version zero.")
+                if conn.execute("SELECT count(*) AS n FROM workspaces WHERE tenant_id=%s",(tenant,)).fetchone()["n"]>=100:
+                    raise Conflict("Tenant workspace capacity reached.")
+                ident=uuid4().hex
+                row=conn.execute("INSERT INTO workspaces(tenant_id,id,name) VALUES (%s,%s,%s) RETURNING id,name,version,created_at",(tenant,ident,name.strip())).fetchone()
+                action="workspace.created"
+            else:
+                existing=conn.execute("SELECT version FROM workspaces WHERE tenant_id=%s AND id=%s FOR UPDATE",(tenant,ident)).fetchone()
+                if not existing:raise NotFound("Workspace not found.")
+                if existing["version"]!=version:raise Conflict("Workspace changed; reload before updating.")
+                row=conn.execute("UPDATE workspaces SET name=%s,version=version+1 WHERE tenant_id=%s AND id=%s RETURNING id,name,version,created_at",(name.strip(),tenant,ident)).fetchone()
+                conn.execute("DELETE FROM workspace_projects WHERE tenant_id=%s AND workspace_id=%s",(tenant,ident))
+                action="workspace.updated"
+            for project in sorted(project_ids):
+                conn.execute("INSERT INTO workspace_projects(tenant_id,workspace_id,project_id) VALUES (%s,%s,%s)",(tenant,ident,project))
+            self.event(conn,tenant,actor,action,ident)
+            return {**row,"project_ids":sorted(project_ids)}
+
+    def delete_workspace(self,tenant,actor,ident,version):
+        with self.tenant_connection(tenant) as conn:
+            row=conn.execute("SELECT version FROM workspaces WHERE tenant_id=%s AND id=%s FOR UPDATE",(tenant,ident)).fetchone()
+            if not row:raise NotFound("Workspace not found.")
+            if row["version"]!=version:raise Conflict("Workspace changed; reload before removing.")
+            conn.execute("DELETE FROM workspaces WHERE tenant_id=%s AND id=%s",(tenant,ident))
+            self.event(conn,tenant,actor,"workspace.removed",ident)
+            return {"removed":True}
+
+    def update_project(self,tenant,project,actor,name=None,archived=None,refresh=False):
+        if name is not None and (not isinstance(name,str) or not 1<=len(name.strip())<=120):raise ValueError("Project name required.")
+        if name is None and archived is None and not refresh:raise ValueError("Select a project change.")
+        with self.tenant_connection(tenant) as conn:
+            conn.execute("SELECT pg_advisory_xact_lock(1283261002,hashtext(%s))",(tenant,))
+            row=conn.execute("SELECT id,name,revision,repo_name,root,archived_at FROM projects WHERE tenant_id=%s AND id=%s FOR UPDATE",(tenant,project)).fetchone()
+            if not row:raise NotFound("Project not found.")
+            if archived is True and conn.execute("SELECT 1 FROM runs WHERE tenant_id=%s AND project_id=%s AND status IN ('queued','running') LIMIT 1",(tenant,project)).fetchone():
+                raise Conflict("Cancel or complete active runs before archiving.")
+            if refresh and (archived is True or (row["archived_at"] is not None and archived is not False)):
+                raise Conflict("Restore the project before refreshing its revision.")
+            ref=require_sha(revision(self.checked_root(row["root"],tenant))) if refresh else row["revision"]
+            updated=conn.execute("""UPDATE projects SET name=%s,revision=%s,archived_at=CASE WHEN %s THEN COALESCE(archived_at,now()) WHEN %s THEN NULL ELSE archived_at END
+                WHERE tenant_id=%s AND id=%s RETURNING id,name,revision,repo_name,archived_at""",(name.strip() if name is not None else row["name"],ref,archived is True,archived is False,tenant,project)).fetchone()
+            self.event(conn,tenant,actor,"project.archived" if archived is True else "project.restored" if archived is False else "project.refreshed" if refresh else "project.renamed",project)
+            return updated
 
     def candidate_approval(self,tenant,project,ref,approve=True):
         """Local administrator only; never an API or model-granted authorization."""
@@ -351,7 +532,7 @@ class Store:
             if approve:
                 image=candidate_image()
                 if image is None:raise ValueError("Enable reviewed candidate workers and configure a local image ID.")
-                root=self.checked_root(row["root"])
+                root=self.checked_root(row["root"],tenant)
                 if git(root,"cat-file","-t",ref).strip()!=b"commit":raise ValueError("Missing approved commit.")
                 conn.execute("""INSERT INTO candidate_approvals(tenant_id,project_id,revision,image,epoch)
                     VALUES (%s,%s,%s,%s,%s) ON CONFLICT(tenant_id,project_id,revision)
@@ -366,21 +547,27 @@ class Store:
         row=conn.execute("SELECT image FROM candidate_approvals WHERE tenant_id=%s AND project_id=%s AND revision=%s AND epoch=%s"+(" FOR SHARE" if lock else ""),(job["tenant_id"],job["project_id"],job["revision"],job.get("approval_epoch"))).fetchone()
         return row["image"] if row else None
 
-    def enqueue(self,tenant,project,ref,key,actor,trigger="manual",pr_number=None,kind="scan"):
+    def enqueue(self,tenant,project,ref,key,actor,trigger="manual",pr_number=None,kind="scan",operation=None,qa_input=None):
         if not KEY.fullmatch(key):
             raise ValueError("Invalid idempotency key.")
         ref=require_sha(ref)
-        if kind not in {"scan","candidate"}:raise ValueError("Unsupported run kind.")
-        fingerprint=digest(json.dumps([project,ref,trigger,pr_number]+([kind] if kind!="scan" else []),separators=(",",":")))
+        if kind not in {"scan","candidate","qa"}:raise ValueError("Unsupported run kind.")
+        if kind=="qa":
+            from .enterprise_lab import validate_inputs
+            if not isinstance(qa_input,dict) or set(qa_input)!={"base","spec"}:raise ValueError("Invalid QA job input.")
+            validate_inputs(operation,qa_input["base"],qa_input["spec"])
+        elif operation is not None or qa_input is not None:raise ValueError("Unexpected job inputs.")
+        fingerprint=digest(json.dumps([project,ref,trigger,pr_number]+([kind] if kind!="scan" else [])+([operation,qa_input] if kind=="qa" else []),separators=(",",":"),sort_keys=True))
         with self.tenant_connection(tenant) as conn:
             # Tenant advisory lock avoids granting tenant roles access to the tenants table.
             conn.execute("SELECT pg_advisory_xact_lock(1283261002,hashtext(%s))",(tenant,))
-            if not conn.execute("SELECT 1 FROM projects WHERE tenant_id=%s AND id=%s",(tenant,project)).fetchone():
-                raise NotFound("Project not found.")
+            registered=conn.execute("SELECT archived_at FROM projects WHERE tenant_id=%s AND id=%s",(tenant,project)).fetchone()
+            if not registered:raise NotFound("Project not found.")
             existing=conn.execute("SELECT * FROM runs WHERE tenant_id=%s AND request_key=%s",(tenant,key)).fetchone()
             if existing:
                 if existing["fingerprint"]!=fingerprint:raise Conflict("Idempotency key is bound to a different request.")
                 return public_run(existing)
+            if registered["archived_at"] is not None:raise Conflict("Restore the project before queuing new runs.")
             epoch=None
             if kind=="candidate":
                 image=candidate_image()
@@ -392,10 +579,10 @@ class Store:
             if conn.execute("SELECT count(*) AS n FROM runs WHERE tenant_id=%s AND status IN ('queued','running')",(tenant,)).fetchone()["n"]>=cap:
                 raise Conflict("Tenant scan queue capacity reached.")
             inserted=conn.execute(
-                """INSERT INTO runs(id,tenant_id,project_id,revision,trigger,pr_number,request_key,fingerprint,status,traceparent,kind,approval_epoch)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'queued',%s,%s,%s)
+                """INSERT INTO runs(id,tenant_id,project_id,revision,trigger,pr_number,request_key,fingerprint,status,traceparent,kind,approval_epoch,operation,qa_input)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'queued',%s,%s,%s,%s,%s)
                    ON CONFLICT(tenant_id,request_key) DO NOTHING RETURNING *""",
-                (uuid4().hex,tenant,project,ref,trigger,pr_number,key,fingerprint,self.tracing.capture(),kind,epoch)).fetchone()
+                (uuid4().hex,tenant,project,ref,trigger,pr_number,key,fingerprint,self.tracing.capture(),kind,epoch,operation,Jsonb(redact_data(qa_input)) if qa_input is not None else None)).fetchone()
             if inserted:
                 self.event(conn,tenant,actor,"run.queued",inserted["id"])
                 return public_run(inserted)
@@ -415,7 +602,32 @@ class Store:
 
     def runs(self,tenant):
         with self.tenant_connection(tenant) as conn:
-            return [public_run(r) for r in conn.execute("SELECT id,tenant_id,project_id,revision,trigger,pr_number,status,error,attempts,created_at,finished_at,cancel_requested,kind FROM runs WHERE tenant_id=%s ORDER BY created_at DESC,id LIMIT 200",(tenant,)).fetchall()]
+            return [public_run(r) for r in conn.execute("SELECT id,tenant_id,project_id,revision,trigger,pr_number,status,error,attempts,created_at,finished_at,cancel_requested,kind,operation FROM runs WHERE tenant_id=%s ORDER BY created_at DESC,id LIMIT 200",(tenant,)).fetchall()]
+
+    def runs_page(self,tenant,limit=50,before=None,query="",status=""):
+        if type(limit) is not int or not 1<=limit<=100:raise ValueError("Page size must be 1–100.")
+        if len(query)>128 or status not in {"","queued","running","scanned","blocked"}:raise ValueError("Invalid run filter.")
+        with self.tenant_connection(tenant) as conn:
+            args=[tenant,query,query,status,status]
+            clause=""
+            if before:
+                cursor=conn.execute("SELECT created_at,id FROM runs WHERE tenant_id=%s AND id=%s",(tenant,before)).fetchone()
+                if not cursor:raise NotFound("Run cursor not found.")
+                clause=" AND (r.created_at,r.id)<(%s,%s)"
+                args.extend((cursor["created_at"],cursor["id"]))
+            args.append(limit+1)
+            rows=conn.execute("""SELECT r.id,r.tenant_id,r.project_id,r.revision,r.trigger,r.pr_number,r.status,r.error,r.attempts,r.created_at,r.finished_at,r.cancel_requested,r.kind,r.operation
+                FROM runs r JOIN projects p ON p.id=r.project_id AND p.tenant_id=r.tenant_id
+                WHERE r.tenant_id=%s AND (%s='' OR strpos(lower(concat_ws(' ',r.id,r.revision,r.kind,r.operation,p.name)),lower(%s))>0)
+                AND (%s='' OR r.status=%s)"""+clause+" ORDER BY r.created_at DESC,r.id DESC LIMIT %s",args).fetchall()
+        return {"items":[public_run(r) for r in rows[:limit]],"next_cursor":rows[limit-1]["id"] if len(rows)>limit else None}
+
+    def events_page(self,tenant,limit=50,before=None):
+        if type(limit) is not int or not 1<=limit<=100:raise ValueError("Page size must be 1–100.")
+        if before is not None and (type(before) is not int or not 1<=before<=2**63-1):raise ValueError("Invalid event cursor.")
+        with self.tenant_connection(tenant) as conn:
+            rows=conn.execute("SELECT id,actor,action,subject,created_at FROM audit_events WHERE tenant_id=%s AND (%s::bigint IS NULL OR id<%s) ORDER BY id DESC LIMIT %s",(tenant,before,before,limit+1)).fetchall()
+        return {"items":rows[:limit],"next_cursor":rows[limit-1]["id"] if len(rows)>limit else None}
 
     def run(self,tenant,run_id):
         with self.tenant_connection(tenant) as conn:
@@ -423,6 +635,33 @@ class Store:
             if row is None:
                 raise NotFound("Run not found.")
             return public_run(row)
+
+    def finding_review(self,tenant,run_id,index,actor=None,state=None,note="",expected_version=None):
+        if type(index) is not int or not 0<=index<100000:raise ValueError("Invalid finding index.")
+        allowed={"open","in_review","remediation_planned","verification_required","false_positive","accepted_risk"}
+        if state is not None and (state not in allowed or not isinstance(note,str) or len(note)>1000 or type(expected_version) is not int or not 0<=expected_version<2**31-1):
+            raise ValueError("Invalid finding review.")
+        with self.tenant_connection(tenant) as conn:
+            # A review refers to an exact completed run and finding, not to
+            # arbitrary client-supplied source or a release-policy exception.
+            locked=" FOR UPDATE" if state is not None else ""
+            row=conn.execute("""SELECT result->'findings'->%s::int AS finding FROM runs
+                WHERE tenant_id=%s AND id=%s AND kind='scan' AND status='scanned'"""+locked,(index,tenant,run_id)).fetchone()
+            if not row or not isinstance(row["finding"],dict):raise NotFound("Completed scan finding not found.")
+            identity=digest(json.dumps(row["finding"],sort_keys=True,separators=(",",":")))
+            current=conn.execute("""SELECT evidence_digest,state,note,reviewer,version,updated_at FROM finding_reviews
+                WHERE tenant_id=%s AND run_id=%s AND finding_index=%s""",(tenant,run_id,index)).fetchone()
+            if current and current["evidence_digest"]!=identity:raise Conflict("Finding evidence changed.")
+            if state is None:
+                return current or {"evidence_digest":identity,"state":"open","note":"","reviewer":None,"version":0,"updated_at":None}
+            version=current["version"] if current else 0
+            if expected_version!=version:raise Conflict("Review changed; reload before updating.")
+            updated=conn.execute("""INSERT INTO finding_reviews(tenant_id,run_id,finding_index,evidence_digest,state,note,reviewer,version)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+                ON CONFLICT(tenant_id,run_id,finding_index) DO UPDATE SET state=excluded.state,note=excluded.note,reviewer=excluded.reviewer,version=excluded.version,updated_at=now()
+                RETURNING evidence_digest,state,note,reviewer,version,updated_at""",(tenant,run_id,index,identity,state,redact_data(note),actor,version+1)).fetchone()
+            self.event(conn,tenant,actor,"finding.review."+state,run_id+":"+str(index))
+            return updated
 
     def queue_metrics(self,tenant):
         # Only this authenticated tenant; no project, run or tenant labels.
@@ -463,16 +702,16 @@ class Store:
             # cannot simultaneously exceed the tenant's active lease budget.
             tenant=conn.execute("""SELECT t.id FROM tenants t
                 WHERE EXISTS (SELECT 1 FROM runs r WHERE r.tenant_id=t.id
-                    AND (r.kind='scan' OR %s) AND (r.status='queued' OR (r.status='running' AND (r.lease_until IS NULL OR r.lease_until<=now()) AND r.attempts<3 AND NOT r.cancel_requested)))
+                    AND (r.kind IN ('scan','qa') OR %s) AND (r.status='queued' OR (r.status='running' AND (r.lease_until IS NULL OR r.lease_until<=now()) AND r.attempts<3 AND NOT r.cancel_requested)))
                 AND (SELECT count(*) FROM runs r WHERE r.tenant_id=t.id AND r.status='running' AND r.lease_until>now())<%s
                 ORDER BY (SELECT min(r.created_at) FROM runs r WHERE r.tenant_id=t.id
-                    AND (r.kind='scan' OR %s) AND (r.status='queued' OR (r.status='running' AND (r.lease_until IS NULL OR r.lease_until<=now()) AND r.attempts<3 AND NOT r.cancel_requested))),t.id
+                    AND (r.kind IN ('scan','qa') OR %s) AND (r.status='queued' OR (r.status='running' AND (r.lease_until IS NULL OR r.lease_until<=now()) AND r.attempts<3 AND NOT r.cancel_requested))),t.id
                 LIMIT 1 FOR UPDATE OF t SKIP LOCKED""",(allow_candidate,cap,allow_candidate)).fetchone()
             if not tenant:return None
             active=conn.execute("SELECT count(*) AS n FROM runs WHERE tenant_id=%s AND status='running' AND lease_until>now()",(tenant["id"],)).fetchone()["n"]
             if active>=cap:return None
             job=conn.execute("""WITH picked AS (
-                    SELECT id FROM runs WHERE tenant_id=%s AND (kind='scan' OR %s) AND (status='queued' OR (status='running' AND (lease_until IS NULL OR lease_until<=now()) AND attempts<3 AND NOT cancel_requested))
+                    SELECT id FROM runs WHERE tenant_id=%s AND (kind IN ('scan','qa') OR %s) AND (status='queued' OR (status='running' AND (lease_until IS NULL OR lease_until<=now()) AND attempts<3 AND NOT cancel_requested))
                     ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
                 ) UPDATE runs r SET status='running',attempts=r.attempts+1,lease=%s,lease_until=now()+(%s * interval '1 second')
                   FROM picked WHERE r.id=picked.id RETURNING r.*""",(tenant["id"],allow_candidate,token,lease_seconds)).fetchone()
@@ -534,7 +773,7 @@ def work_once(store):
     lease_seconds=1800
     job=store.claim(lease_seconds)
     if not job:return False
-    with store.tracing.span('candidate.execute' if job.get('kind')=='candidate' else 'scan.execute',job.get('traceparent')):
+    with store.tracing.span({'candidate':'candidate.execute','qa':'qa.execute'}.get(job.get('kind'),'scan.execute'),job.get('traceparent')):
         return _execute_claimed(store,job,lease_seconds)
 
 def _execute_claimed(store,job,lease_seconds):
@@ -549,7 +788,7 @@ def _execute_claimed(store,job,lease_seconds):
     thread=threading.Thread(target=heartbeat,daemon=True)
     thread.start()
     try:
-        root=store.checked_root(job["root"])
+        root=store.checked_root(job["root"],job["tenant_id"])
         ref=require_sha(job["revision"])
         if git(root,"cat-file","-t",ref).decode().strip()!="commit":raise ValueError("Missing commit.")
         if job.get("kind")=="candidate":
@@ -562,6 +801,12 @@ def _execute_claimed(store,job,lease_seconds):
             result["winner_verified"]=proof.get("status")=="verified_scoped"
             if not lost.is_set():
                 store.finish(job,result=result,error=None if result["winner_verified"] else "No scoped candidate verified.")
+        elif job.get("kind")=="qa":
+            from .enterprise_lab import run
+            inputs=job["qa_input"]
+            result=redact_data(run(root,ref,job["operation"],inputs["base"],inputs["spec"]))
+            if len(json.dumps(result,default=str).encode())>4*1024*1024:raise ValueError("QA evidence exceeds export budget.")
+            if not lost.is_set():store.finish(job,result=result)
         else:
             result=inventory(root,ref)
             if not lost.is_set():store.finish(job,result=result)
@@ -575,6 +820,24 @@ class ImportRequest(BaseModel):
     model_config=ConfigDict(extra="forbid")
     name: str=Field(min_length=1,max_length=120)
     checkout: str=Field(min_length=1,max_length=512)
+
+class FindingReview(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    state:str=Field(min_length=1,max_length=32)
+    note:str=Field(default="",max_length=1000)
+    expected_version:int=Field(ge=0,lt=2147483647,strict=True)
+
+class WorkspaceRequest(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    name:str=Field(min_length=1,max_length=120)
+    project_ids:list[str]=Field(min_length=1,max_length=50)
+    version:int=Field(default=0,ge=0,lt=2147483647,strict=True)
+
+class ProjectUpdate(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    name:str|None=Field(default=None,min_length=1,max_length=120)
+    archived:bool|None=Field(default=None,strict=True)
+    refresh:bool=Field(default=False,strict=True)
 
 class RemoteImportRequest(BaseModel):
     model_config=ConfigDict(extra="forbid")
@@ -594,6 +857,7 @@ class LabRequest(BaseModel):
 class KeyRequest(BaseModel):
     model_config=ConfigDict(extra="forbid")
     role: str=Field(min_length=1,max_length=16)
+    ttl_days: int=Field(default=90,ge=1,le=365,strict=True)
 
 class ScanRequest(BaseModel):
     model_config=ConfigDict(extra="forbid")
@@ -603,6 +867,7 @@ class ScanRequest(BaseModel):
 def create_app(store,webhook_secret=None,dist=None):
     @asynccontextmanager
     async def lifespan(app):
+        store.validate_production()
         try:
             yield
         finally:
@@ -658,8 +923,16 @@ def create_app(store,webhook_secret=None,dist=None):
             response.headers["Referrer-Policy"]="no-referrer"
             return response
 
+    def monitoring(authorization: Annotated[str|None,Header()]=None):
+        if not store.production:return principal(authorization)
+        token=os.environ.get("VERIOPS_MONITORING_TOKEN","")
+        if not (32<=len(token)<=256 and token.isascii()):
+            raise HTTPException(503,"Monitoring identity is not configured.")
+        if not isinstance(authorization,str) or not authorization.isascii() or not hmac.compare_digest(authorization,"Bearer "+token):
+            raise HTTPException(403,"Monitoring service identity required.")
+
     @app.get("/v1/telemetry")
-    def metrics(p=Depends(principal)):
+    def metrics(p=Depends(monitoring)):
         from fastapi.responses import Response
         return Response(telemetry.prometheus(),media_type="text/plain; version=0.0.4")
 
@@ -673,23 +946,54 @@ def create_app(store,webhook_secret=None,dist=None):
     def identity(p=Depends(principal)):
         return {"tenant_id":p["tenant_id"],"role":p["role"],"permissions":CAPABILITIES.get(p["role"],[]),"import_enabled":bool(store.repository_root),"remote_import_enabled":bool(store.repository_root and os.environ.get("VERIOPS_ENTERPRISE_REMOTE_IMPORT")=="1")}
 
+    @app.get("/v1/workspaces")
+    def workspaces(p=Depends(principal)):
+        return store.workspaces(p["tenant_id"])
+
+    @app.post("/v1/workspaces",status_code=201)
+    def create_workspace(body:WorkspaceRequest,p=Depends(admin)):
+        try:return store.save_workspace(p["tenant_id"],p["actor"],body.name,body.project_ids,version=body.version)
+        except ValueError as exc:raise error(exc) from None
+
+    @app.put("/v1/workspaces/{ident}")
+    def update_workspace(ident:str,body:WorkspaceRequest,p=Depends(admin)):
+        try:return store.save_workspace(p["tenant_id"],p["actor"],body.name,body.project_ids,ident,body.version)
+        except ValueError as exc:raise error(exc) from None
+
+    @app.delete("/v1/workspaces/{ident}")
+    def delete_workspace(ident:str,version:int,p=Depends(admin)):
+        try:return store.delete_workspace(p["tenant_id"],p["actor"],ident,version)
+        except ValueError as exc:raise error(exc) from None
+
     @app.get("/v1/projects")
     def projects(p=Depends(principal)):
         return store.projects(p["tenant_id"])
 
     @app.post("/v1/projects/import",status_code=201)
     def import_checkout(body:ImportRequest,p=Depends(admin)):
-        try:return store.import_project(p["tenant_id"],body.name,body.checkout)
+        try:return store.import_project(p["tenant_id"],body.name,body.checkout,p["actor"])
         except ValueError as exc:raise error(exc) from None
+
+    @app.patch("/v1/projects/{project_id}")
+    def update_project(project_id:str,body:ProjectUpdate,p=Depends(admin)):
+        try:return store.update_project(p["tenant_id"],project_id,p["actor"],body.name,body.archived,body.refresh)
+        except ValueError as exc:raise error(exc) from None
+        except (OSError,subprocess.SubprocessError,RuntimeError):raise HTTPException(409,"Approved checkout is unavailable.") from None
 
     @app.post("/v1/projects/import-remote",status_code=201)
     def import_remote(body:RemoteImportRequest,p=Depends(admin)):
-        try:return store.import_remote(p["tenant_id"],body.name,body.url,body.branch,body.access_token)
+        try:return store.import_remote(p["tenant_id"],body.name,body.url,body.branch,body.access_token,p["actor"])
+        except ValueError as exc:raise error(exc) from None
+
+    @app.post("/v1/qa-runs",status_code=202)
+    def queue_qa(body:LabRequest,idempotency_key:Annotated[str,Header(min_length=1,max_length=110)],p=Depends(operator)):
+        try:return store.enqueue(p["tenant_id"],body.project_id,body.revision,"qa:"+idempotency_key,p["actor"],kind="qa",operation=body.operation,qa_input={"base":body.base,"spec":body.spec})
         except ValueError as exc:raise error(exc) from None
 
     @app.post("/v1/qa-lab")
     def qa_lab(body:LabRequest,p=Depends(operator)):
-        try:return store.qa_lab(p["tenant_id"],body.project_id,body.revision,body.operation,body.base,body.spec)
+        if store.production:raise HTTPException(409,"Use the durable QA run endpoint in production.")
+        try:return store.qa_lab(p["tenant_id"],body.project_id,body.revision,body.operation,body.base,body.spec,p["actor"])
         except ValueError as exc:raise error(exc) from None
 
     @app.get("/v1/sso/config")
@@ -708,17 +1012,22 @@ def create_app(store,webhook_secret=None,dist=None):
 
     @app.post("/v1/admin/keys",status_code=201)
     def create_key(body:KeyRequest,p=Depends(admin)):
-        try:return store.issue_key(p["tenant_id"],body.role)
+        try:return store.issue_key(p["tenant_id"],body.role,p["actor"],body.ttl_days)
         except ValueError as exc:raise error(exc) from None
 
     @app.delete("/v1/admin/keys/{key_id}")
     def revoke_key(key_id:str,p=Depends(admin)):
-        try:return store.revoke_key_id(p["tenant_id"],key_id)
+        try:return store.revoke_key_id(p["tenant_id"],key_id,p["actor"])
         except ValueError as exc:raise error(exc) from None
 
     @app.get("/v1/runs")
     def runs(p=Depends(principal)):
         return store.runs(p["tenant_id"])
+
+    @app.get("/v1/runs/page")
+    def run_page(limit:int=50,before:str|None=None,query:str="",status:str="",p=Depends(principal)):
+        try:return store.runs_page(p["tenant_id"],limit,before,query,status)
+        except ValueError as exc:raise error(exc) from None
 
     @app.get("/v1/runs/{run_id}")
     def run(run_id:str,p=Depends(principal)):
@@ -727,26 +1036,43 @@ def create_app(store,webhook_secret=None,dist=None):
         except ValueError as exc:
             raise error(exc) from None
 
+    @app.get("/v1/runs/{run_id}/findings/{index}/review")
+    def read_review(run_id:str,index:int,p=Depends(principal)):
+        try:return store.finding_review(p["tenant_id"],run_id,index)
+        except ValueError as exc:raise error(exc) from None
+
+    @app.put("/v1/runs/{run_id}/findings/{index}/review")
+    def write_review(run_id:str,index:int,body:FindingReview,p=Depends(operator)):
+        if body.state in {"accepted_risk","false_positive"} and p["role"]!="admin":
+            raise HTTPException(403,"Administrator review required for this disposition.")
+        try:return store.finding_review(p["tenant_id"],run_id,index,p["actor"],body.state,body.note,body.expected_version)
+        except ValueError as exc:raise error(exc) from None
+
     @app.post("/v1/runs",status_code=202)
     def enqueue(body:ScanRequest,idempotency_key:Annotated[str,Header(min_length=1,max_length=120)],p=Depends(operator)):
         try:
-            return store.enqueue(p["tenant_id"],body.project_id,body.revision,'manual:'+idempotency_key,p["role"])
+            return store.enqueue(p["tenant_id"],body.project_id,body.revision,'manual:'+idempotency_key,p["actor"])
         except ValueError as exc:
             raise error(exc) from None
 
     @app.post("/v1/candidate-runs",status_code=202)
     def enqueue_candidate(body:ScanRequest,idempotency_key:Annotated[str,Header(min_length=1,max_length=110)],p=Depends(operator)):
-        try:return store.enqueue(p["tenant_id"],body.project_id,body.revision,"candidate:"+idempotency_key,p["role"],kind="candidate")
+        try:return store.enqueue(p["tenant_id"],body.project_id,body.revision,"candidate:"+idempotency_key,p["actor"],kind="candidate")
         except ValueError as exc:raise error(exc) from None
 
     @app.post("/v1/runs/{run_id}/cancel")
     def cancel(run_id:str,p=Depends(operator)):
-        try:return store.cancel(p["tenant_id"],run_id,p["role"])
+        try:return store.cancel(p["tenant_id"],run_id,p["actor"])
         except ValueError as exc:raise error(exc) from None
 
     @app.get("/v1/events")
     def events(p=Depends(principal)):
         return store.events(p["tenant_id"])
+
+    @app.get("/v1/events/page")
+    def event_page(limit:int=50,before:int|None=None,p=Depends(principal)):
+        try:return store.events_page(p["tenant_id"],limit,before)
+        except ValueError as exc:raise error(exc) from None
 
     @app.post("/v1/webhooks/github",status_code=202)
     async def webhook(request:Request):
@@ -787,10 +1113,11 @@ def create_app(store,webhook_secret=None,dist=None):
             return FileResponse(dist/"index.html")
         if (dist/"assets").is_dir():
             app.mount("/assets",StaticFiles(directory=dist/"assets"),name="assets")
+    app.add_middleware(IngressLimits)
     return app
 
 def configured_store():
-    return Store(os.environ.get("VERIOPS_DATABASE_URL"),os.environ.get("VERIOPS_REPOSITORY_ROOT"),os.environ.get("VERIOPS_TENANT_DATABASE_URL"))
+    return Store(os.environ.get("VERIOPS_DATABASE_URL"),os.environ.get("VERIOPS_REPOSITORY_ROOT"),os.environ.get("VERIOPS_TENANT_DATABASE_URL"),auth_dsn=os.environ.get("VERIOPS_AUTH_DATABASE_URL"))
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
@@ -798,9 +1125,12 @@ def main():
     sub.add_parser("init")
     rls=sub.add_parser("init-rls")
     rls.add_argument("--role",required=True)
+    auth_role=sub.add_parser("init-auth-role")
+    auth_role.add_argument("--role",required=True)
     tenant=sub.add_parser("key-create")
     tenant.add_argument("tenant")
     tenant.add_argument("--role",choices=sorted(ROLES),required=True)
+    tenant.add_argument("--ttl-days",type=int,default=90)
     reg=sub.add_parser("project-add")
     reg.add_argument("tenant")
     reg.add_argument("name")
@@ -822,9 +1152,11 @@ def main():
         store.initialize()
     elif args.command=="init-rls":
         store.initialize_rls(args.role)
+    elif args.command=="init-auth-role":
+        store.initialize_auth_role(args.role)
     elif args.command=="key-create":
         token=secrets.token_urlsafe(40)
-        store.provision(args.tenant,args.role,token)
+        store.provision(args.tenant,args.role,token,ttl_days=args.ttl_days)
         print(token)
     elif args.command=="project-add":
         print(store.register(args.tenant,args.name,args.root,args.github_repo,args.installation_id))
@@ -834,9 +1166,11 @@ def main():
         import uvicorn
         uvicorn.run(create_app(store,os.environ.get("VERIOPS_GITHUB_WEBHOOK_SECRET"),args.dist),host=args.host,port=args.port,access_log=False)
     elif args.once:
+        store.validate_production()
         try:work_once(store)
         finally:store.tracing.shutdown()
     else:
+        store.validate_production()
         try:
             while True:
                 if not work_once(store):

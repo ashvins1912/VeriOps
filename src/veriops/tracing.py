@@ -5,7 +5,7 @@ import re
 from urllib.parse import urlsplit
 
 TRACE_PARENT=re.compile(r"00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}")
-NAMES={"http.request","scan.execute","candidate.execute"}
+NAMES={"http.request","scan.execute","candidate.execute","qa.execute"}
 
 class TraceService:
     def __init__(self,provider=None):

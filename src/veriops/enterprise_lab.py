@@ -4,18 +4,21 @@ from .projects import git,inventory
 from .analysis_context import analysis_scope
 
 OPERATIONS=("compliance","defects","semantic-index","impact-analysis","contract-diff","supply-chain","aibom","migrations","topology","benchmark","integration-gaps","declared-contracts","performance-profile","runtime-shield","jira-verify","incident-guard")
-def run(root,ref,operation,base=None,spec=None):
+def validate_inputs(operation,base=None,spec=None):
     if operation not in OPERATIONS:raise ValueError("Unsupported enterprise QA operation.")
-    for value in (ref,base) if base is not None else (ref,):
-        if not isinstance(value,str) or not re.fullmatch(r"[a-f0-9]{40}",value):raise ValueError("Full immutable commit required.")
-        try:
-            if git(root,"cat-file","-t",value).strip()!=b"commit":raise ValueError("Commit unavailable.")
-        except Exception:raise ValueError("Commit unavailable.") from None
+    if base is not None and (not isinstance(base,str) or not re.fullmatch(r"[a-f0-9]{40}",base)):raise ValueError("Full immutable base commit required.")
     if operation in {"impact-analysis","contract-diff"} and not base:raise ValueError("Base commit required.")
     if base is not None and operation not in {"impact-analysis","contract-diff","supply-chain"}:raise ValueError("Base commit is not supported for this operation.")
     if operation in {"jira-verify","incident-guard"}:
         if not isinstance(spec,str) or not 1<=len(spec)<=100000:raise ValueError("Bounded offline requirements or incident text required.")
     elif spec is not None:raise ValueError("Unexpected analysis text.")
+def run(root,ref,operation,base=None,spec=None):
+    validate_inputs(operation,base,spec)
+    for value in (ref,base) if base is not None else (ref,):
+        if not isinstance(value,str) or not re.fullmatch(r"[a-f0-9]{40}",value):raise ValueError("Full immutable commit required.")
+        try:
+            if git(root,"cat-file","-t",value).strip()!=b"commit":raise ValueError("Commit unavailable.")
+        except Exception:raise ValueError("Commit unavailable.") from None
     if operation=="performance-profile":
         from .performance_profile import profile
         data=profile(root,3,ref=ref)

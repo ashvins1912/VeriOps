@@ -31,7 +31,12 @@ COPY --from=frontend /build/dist frontend/dist
 
 # Retains the enterprise QA deployment contract; select --target enterprise.
 FROM runtime AS enterprise
-RUN python -m pip install --no-cache-dir --no-build-isolation '.[enterprise]'
+# Enterprise is an immutable application runtime, not a package-install environment.
+# The local/test target retains its installer tools for supported adapters.
+RUN python -m pip install --no-cache-dir --no-build-isolation '.[enterprise]' \
+ && python -m pip check \
+ && python -m pip uninstall -y setuptools pip \
+ && python -c "import importlib.util; import veriops.enterprise, fastapi, psycopg, jwt; assert importlib.util.find_spec('pip') is None and importlib.util.find_spec('setuptools') is None"
 USER 10001:10001
 EXPOSE 8080
 ENTRYPOINT ["python","-m","veriops.enterprise"]

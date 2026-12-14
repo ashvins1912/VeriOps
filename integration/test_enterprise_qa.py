@@ -173,7 +173,7 @@ def test_database_rls_without_application_filter(tmp_path):
             assert conn.execute("SELECT count(*) AS n FROM audit_events").fetchone()["n"]==0
     finally:
         with store.connect() as conn:
-            for table in ("projects","runs","audit_events"):
+            for table in ("projects","runs","audit_events","candidate_approvals","finding_reviews","workspaces","workspace_projects"):
                 for policy in ("veriops_tenant_scope","veriops_tenant_guard"):
                     conn.execute(sql.SQL("DROP POLICY IF EXISTS {} ON {}").format(sql.Identifier(policy),sql.Identifier(table)))
                 conn.execute(sql.SQL("ALTER TABLE {} DISABLE ROW LEVEL SECURITY").format(sql.Identifier(table)))
@@ -712,12 +712,21 @@ def test_enterprise_role_import_and_access_lifecycle(tmp_path,monkeypatch):
         new_token=issued.json()["token"]
         assert client.get("/v1/me",headers=headers(new_token)).json()["role"]=="qa"
         after=client.get("/v1/admin/keys",headers=admin).json()
-        assert all(set(k)=={"key_id","role","created_at"} for k in after)
+        assert all(set(k)=={"key_id","role","created_at","expires_at"} for k in after)
         new_id=next(k["key_id"] for k in after if k["key_id"] not in {v["key_id"] for v in before})
         assert client.delete("/v1/admin/keys/"+new_id,headers=headers(outside)).status_code==404
         assert client.delete("/v1/admin/keys/"+new_id,headers=qa).status_code==403
         assert client.delete("/v1/admin/keys/"+new_id,headers=admin).status_code==200
         assert client.get("/v1/me",headers=headers(new_token)).status_code==401
+        expired=client.post("/v1/admin/keys",json={"role":"viewer","ttl_days":1},headers=admin).json()["token"]
+        from veriops.enterprise import digest
+        with store.connect() as conn:
+            conn.execute("UPDATE api_keys SET expires_at=now()-interval '1 second' WHERE digest=%s",(digest(expired),))
+        assert client.get("/v1/me",headers=headers(expired)).status_code==401
+        actor=store.authenticate("Bearer "+tokens["admin"])["actor"]
+        assert actor.startswith("key:")
+        assert any(ev["actor"]==actor and ev["action"]=="key.created" for ev in store.events(tenant))
+        assert any(ev["actor"]==actor and ev["action"]=="project.registered" for ev in store.events(tenant))
         admin_id=next(k["key_id"] for k in before if k["role"]=="admin")
         assert client.delete("/v1/admin/keys/"+admin_id,headers=admin).status_code==404
         from veriops.enterprise_lab import OPERATIONS
@@ -730,6 +739,21 @@ def test_enterprise_role_import_and_access_lifecycle(tmp_path,monkeypatch):
             assert result.status_code==200,(operation,result.status_code,result.text[:1000])
             assert result.json()["operation"]==operation and result.json()["revision"]==ref
             assert "result" in result.json()
+        queued_input={**payload,"operation":"defects"}
+        qh=headers(tokens["qa"])
+        queued=client.post("/v1/qa-runs",json=queued_input,headers=qh)
+        assert queued.status_code==202,queued.text
+        qid=queued.json()["id"]
+        assert queued.json()["kind"]=="qa" and "qa_input" not in queued.json()
+        assert client.post("/v1/qa-runs",json=queued_input,headers=qh).json()["id"]==qid
+        assert client.post("/v1/qa-runs",json={**queued_input,"operation":"compliance"},headers=qh).status_code==409
+        assert client.get("/v1/runs/"+qid,headers=headers(outside)).status_code==404
+        assert work_once(store)
+        qr=client.get("/v1/runs/"+qid,headers=headers(tokens["viewer"])).json()
+        assert qr["status"]=="scanned" and qr["operation"]=="defects" and "result" in qr and "qa_input" not in qr
+        assert client.post("/v1/qa-runs",json=queued_input,headers=headers(tokens["viewer"])).status_code==403
+        cancel=client.post("/v1/qa-runs",json=queued_input,headers=headers(tokens["qa"])).json()["id"]
+        assert client.post("/v1/runs/"+cancel+"/cancel",headers=qa).json()["status"]=="blocked"
         lab={**payload,"operation":"defects"}
         assert client.post("/v1/qa-lab",json=lab,headers=headers(tokens["viewer"])).status_code==403
         assert client.post("/v1/qa-lab",json=lab,headers=headers(outside)).status_code==404
@@ -764,4 +788,176 @@ def test_enterprise_role_import_and_access_lifecycle(tmp_path,monkeypatch):
         assert "synthetic-read-token" not in result.text
         assert client.get("/v1/projects",headers=headers(outside)).json()==[]
         assert any(p["id"]==result.json()["id"] for p in client.get("/v1/projects",headers=qa).json())
+        # Project lifecycle is metadata-only; history stays visible.
+        assert client.patch("/v1/projects/"+project,json={"name":"Renamed"},headers=qa).status_code==403
+        assert client.patch("/v1/projects/"+project,json={"archived":True},headers=headers(outside)).status_code==404
+        updated=client.patch("/v1/projects/"+project,json={"name":"Renamed","refresh":True},headers=admin)
+        assert updated.status_code==200 and updated.json()["revision"]==ref
+        active=client.post("/v1/runs",json=payload,headers=headers(tokens["qa"])).json()["id"]
+        assert client.patch("/v1/projects/"+project,json={"archived":True},headers=admin).status_code==409
+        assert client.post("/v1/runs/"+active+"/cancel",headers=qa).status_code==200
+        archived=client.patch("/v1/projects/"+project,json={"archived":True},headers=admin)
+        assert archived.status_code==200 and archived.json()["archived_at"]
+        assert client.post("/v1/runs",json=payload,headers=headers(tokens["qa"])).status_code==409
+        assert client.get("/v1/runs/"+ident,headers=qa).json()["status"]=="scanned"
+        assert client.patch("/v1/projects/"+project,json={"archived":False},headers=admin).json()["archived_at"] is None
+        page1=client.get("/v1/runs/page",params={"limit":2},headers=qa).json()
+        assert len(page1["items"])==2 and page1["next_cursor"]
+        page2=client.get("/v1/runs/page",params={"limit":2,"before":page1["next_cursor"]},headers=qa).json()
+        assert not {r["id"] for r in page1["items"]}&{r["id"] for r in page2["items"]}
+        assert client.get("/v1/runs/page",params={"before":page1["next_cursor"]},headers=headers(outside)).status_code==404
+        assert all(r["project_id"]==project for r in client.get("/v1/runs/page",params={"query":"Renamed"},headers=qa).json()["items"])
+        ev=client.get("/v1/events/page",params={"limit":2},headers=qa).json()
+        assert ev["next_cursor"] and len(ev["items"])==2
+        ev2=client.get("/v1/events/page",params={"limit":2,"before":ev["next_cursor"]},headers=qa).json()
+        assert max(r["id"] for r in ev2["items"])<min(r["id"] for r in ev["items"])
+        # Bind a disposition to a real completed run. A synthetic fixture
+        # finding is inserted through the normal fenced completion API.
+        review_job=store.enqueue(tenant,project,ref,"review-"+uuid4().hex,"qa")
+        claimed=store.claim()
+        assert claimed["id"]==review_job["id"]
+        assert store.finish(claimed,result={"revision":ref,"findings":[{"rule":"QA","file":"app.py","line":1,"summary":"Synthetic review lead"}]})
+        path="/v1/runs/"+review_job["id"]+"/findings/0/review"
+        view=headers(tokens["viewer"])
+        first=client.get(path,headers=view).json()
+        assert first["state"]=="open" and first["version"]==0
+        assert client.get(path,headers=headers(outside)).status_code==404
+        review={"state":"remediation_planned","note":"Follow-up in QA","expected_version":0}
+        assert client.put(path,json=review,headers=view).status_code==403
+        saved=client.put(path,json=review,headers=qa)
+        assert saved.status_code==200 and saved.json()["version"]==1
+        assert client.put(path,json=review,headers=qa).status_code==409
+        risk={"state":"accepted_risk","note":"Synthetic review only","expected_version":1}
+        assert client.put(path,json=risk,headers=qa).status_code==403
+        assert client.put(path,json=risk,headers=admin).status_code==200
+        final=client.get(path,headers=view).json()
+        assert final["version"]==2 and final["state"]=="accepted_risk" and final["evidence_digest"]==first["evidence_digest"]
+        members={"name":"Application group","project_ids":[project,result.json()["id"]]}
+        assert client.post("/v1/workspaces",json=members,headers=qa).status_code==403
+        created=client.post("/v1/workspaces",json=members,headers=admin)
+        assert created.status_code==201,created.text
+        group=created.json();gid=group["id"]
+        assert set(group["project_ids"])==set(members["project_ids"])
+        assert client.get("/v1/workspaces",headers=view).json()[0]["id"]==gid
+        assert client.get("/v1/workspaces",headers=headers(outside)).json()==[]
+        assert client.put("/v1/workspaces/"+gid,json={**members,"version":1},headers=headers(outside)).status_code==404
+        assert client.post("/v1/workspaces",json=members,headers=headers(outside)).status_code==404
+        updated=client.put("/v1/workspaces/"+gid,json={"name":"Edited group","project_ids":[project],"version":1},headers=admin)
+        assert updated.status_code==200 and updated.json()["version"]==2
+        assert client.put("/v1/workspaces/"+gid,json={**members,"version":1},headers=admin).status_code==409
+        assert client.delete("/v1/workspaces/"+gid,params={"version":2},headers=qa).status_code==403
+        assert client.delete("/v1/workspaces/"+gid,params={"version":2},headers=admin).status_code==200
+        assert client.get("/v1/runs/"+ident,headers=qa).json()["status"]=="scanned"
 
+        assert client.get(path.replace("/0/","/1/"),headers=view).status_code==404
+
+
+
+
+
+def test_production_mode_requires_tenant_dsn_and_actual_rls(tmp_path,monkeypatch):
+    from veriops.enterprise import Store
+    from psycopg import sql
+    from psycopg.conninfo import make_conninfo
+    monkeypatch.setenv("VERIOPS_PRODUCTION_MODE","1")
+    store=Store(DSN,repository_root=tmp_path);store.initialize()
+    with pytest.raises(RuntimeError,match="restricted tenant DSN"):
+        store.validate_production()
+    tenant,other=str(uuid4()),str(uuid4())
+    token=secrets.token_urlsafe(40)
+    store.provision(tenant,"admin",token)
+    store.provision(other,"admin",secrets.token_urlsafe(40))
+    role="production_probe_"+uuid4().hex[:10];password=secrets.token_urlsafe(32)
+    auth_role="auth_probe_"+uuid4().hex[:10];auth_password=secrets.token_urlsafe(32)
+    with store.connect() as conn:
+        conn.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(sql.Identifier(role),sql.Literal(password)))
+        conn.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(sql.Identifier(auth_role),sql.Literal(auth_password)))
+    try:
+        store.initialize_rls(role)
+        store.initialize_auth_role(auth_role)
+        restricted=Store(DSN,repository_root=tmp_path,tenant_dsn=make_conninfo(DSN,user=role,password=password))
+        with pytest.raises(RuntimeError,match="authentication DSN"):
+            restricted.validate_production()
+        restricted.auth_dsn=make_conninfo(DSN,user=auth_role,password=auth_password)
+        restricted.validate_production()
+        assert restricted.authenticate("Bearer "+token)["tenant_id"]==tenant
+        import psycopg
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            with restricted.auth_connection() as conn:
+                conn.execute("SELECT id FROM projects")
+        with pytest.raises(psycopg.errors.ReadOnlySqlTransaction):
+            with restricted.auth_connection() as conn:
+                conn.execute("UPDATE api_keys SET role='admin'")
+        with store.connect() as conn:
+            conn.execute(sql.SQL("GRANT SELECT ON projects TO {}").format(sql.Identifier(auth_role)))
+        with pytest.raises(RuntimeError,match="lookup scope"):
+            restricted.validate_production()
+        with store.connect() as conn:
+            conn.execute(sql.SQL("REVOKE SELECT ON projects FROM {}").format(sql.Identifier(auth_role)))
+        restricted.validate_production()
+        # An apparently restricted login must not have a SET ROLE escape.
+        with store.connect() as conn:
+            conn.execute(sql.SQL("GRANT {} TO {}").format(sql.Identifier(role),sql.Identifier(auth_role)))
+        try:
+            with pytest.raises(RuntimeError,match="without role memberships"):
+                restricted.validate_production()
+        finally:
+            with store.connect() as conn:
+                conn.execute(sql.SQL("REVOKE {} FROM {}").format(sql.Identifier(role),sql.Identifier(auth_role)))
+        with store.connect() as conn:
+            conn.execute(sql.SQL("GRANT SELECT (digest) ON api_keys TO {}").format(sql.Identifier(role)))
+        try:
+            with pytest.raises(RuntimeError,match="must not access authentication tables"):
+                restricted.validate_production()
+        finally:
+            with store.connect() as conn:
+                conn.execute(sql.SQL("REVOKE SELECT (digest) ON api_keys FROM {}").format(sql.Identifier(role)))
+        restricted.validate_production()
+        with store.connect() as conn:
+            conn.execute("INSERT INTO audit_events(tenant_id,actor,action,subject) VALUES (%s,'qa','test','a'),(%s,'qa','test','b')",(tenant,other))
+        with restricted.tenant_connection(tenant) as conn:
+            assert {r["tenant_id"] for r in conn.execute("SELECT tenant_id FROM audit_events").fetchall()}=={tenant}
+        with pytest.raises(RuntimeError,match="row-level security"):
+            Store(DSN,repository_root=tmp_path,tenant_dsn=DSN).validate_production()
+    finally:
+        with store.connect() as conn:
+            for table in ("projects","runs","audit_events","candidate_approvals","finding_reviews","workspaces","workspace_projects"):
+                for policy in ("veriops_tenant_scope","veriops_tenant_guard"):
+                    conn.execute(sql.SQL("DROP POLICY IF EXISTS {} ON {}").format(sql.Identifier(policy),sql.Identifier(table)))
+                conn.execute(sql.SQL("ALTER TABLE {} DISABLE ROW LEVEL SECURITY").format(sql.Identifier(table)))
+            conn.execute(sql.SQL("DROP OWNED BY {}").format(sql.Identifier(role)))
+            conn.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(role)))
+            conn.execute(sql.SQL("DROP OWNED BY {}").format(sql.Identifier(auth_role)))
+            conn.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(auth_role)))
+
+
+def test_production_checkout_cannot_cross_tenant_directory(tmp_path,monkeypatch):
+    from veriops.enterprise import Store
+    tenant,other=str(uuid4()),str(uuid4())
+    for t in (tenant,other):
+        root=tmp_path/t/"repo";root.mkdir(parents=True)
+        subprocess.run(["git","init","-q",str(root)],check=True)
+    monkeypatch.setenv("VERIOPS_PRODUCTION_MODE","1")
+    store=Store(DSN,repository_root=tmp_path)
+    assert store.checked_root(tmp_path/tenant/"repo",tenant)==tmp_path/tenant/"repo"
+    with pytest.raises(ValueError):store.checked_root(tmp_path/other/"repo",tenant)
+    (tmp_path/tenant/"linked").symlink_to(tmp_path/other/"repo",target_is_directory=True)
+    with pytest.raises(ValueError):store.checked_root(tmp_path/tenant/"linked",tenant)
+    alt=tmp_path/tenant/"repo/.git/objects/info/alternates"
+    alt.write_text(str(tmp_path/other/"repo/.git/objects")+"\n")
+    with pytest.raises(ValueError):store.checked_root(tmp_path/tenant/"repo",tenant)
+
+
+def test_production_checkout_rejects_linked_git_object_directory(tmp_path,monkeypatch):
+    from veriops.enterprise import Store
+    tenant,other=str(uuid4()),str(uuid4())
+    for t in (tenant,other):
+        root=tmp_path/t/"repo";root.mkdir(parents=True)
+        subprocess.run(["git","init","-q",str(root)],check=True)
+    monkeypatch.setenv("VERIOPS_PRODUCTION_MODE","1")
+    store=Store(DSN,repository_root=tmp_path)
+    objects=tmp_path/tenant/"repo/.git/objects"
+    objects.rename(objects.with_name("original-objects"))
+    objects.symlink_to(tmp_path/other/"repo/.git/objects",target_is_directory=True)
+    with pytest.raises(ValueError,match="Linked Git metadata"):
+        store.checked_root(tmp_path/tenant/"repo",tenant)

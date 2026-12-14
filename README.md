@@ -26,10 +26,10 @@ VeriOps is a verification-first engineering platform for real committed reposito
 | Identity | Optional operator/viewer tokens, trusted single-user access if absent | Tenant admin, QA, operator, viewer; optional pinned JWT and SSO |
 | Repository import | Local checkout; HTTPS branch/tag/SHA; shallow/full; sync and managed removal | Admin-only approved server checkout; opt-in HTTPS shallow explicit-branch remote import |
 | Scanning | Read-only source audit, local history and milestones | Durable exact-revision scan jobs, fenced workers, cancellation |
-| QA Lab | Universal local workspace, profiles and bounded authorized active QA | Sixteen committed-source operations; synchronous exportable QA evidence |
+| QA Lab | Universal local workspace, profiles and bounded authorized active QA | Sixteen committed-source operations; durable QA jobs and exportable evidence |
 | Candidate verification | Reviewed RED/PATCH/GREEN recipe, native or offline Docker adapters, narrow scoped repair | Opt-in scoped repair on independently approved commit/image |
 | AI and Jira | Optional configured providers, explicit source-disclosure consent, offline or configured Jira | Offline requirements review; no live tenant AI/Jira credentials |
-| Workspaces | Multi-repository grouping and declared contracts | Single-project QA analysis; enterprise grouping not implemented |
+| Workspaces | Multi-repository grouping and declared contracts | Tenant application groups; each QA job remains single-project |
 | Reports | JSON, Markdown, XLSX, SARIF, verified patch and run evidence | JSON inventory, run evidence, QA report, audit trail |
 | Deployment | Trusted workstation only | Isolated QA; production requires reviewed infrastructure and external acceptance |
 
@@ -55,7 +55,7 @@ flowchart LR
   S --> R
 ```
 
-Local and enterprise modes have different databases, routes and account systems. They share bounded committed-blob analysis, AST and semantic analysis, policy evaluation and evidence conventions. The enterprise API authenticates and resolves projects within the tenant. Workers claim durable jobs with leases, retries and limits. Static analysis never grants code-execution permission. Cancellation fences a result; it does not guarantee immediate termination of a running worker. QA Lab responses are not yet a durable asynchronous QA history.
+Local and enterprise modes have different databases, routes and account systems. They share bounded committed-blob analysis, AST and semantic analysis, policy evaluation and evidence conventions. The enterprise API authenticates and resolves projects within the tenant. Workers claim durable jobs with leases, retries and limits. Static analysis never grants code-execution permission. Cancellation fences a result; it does not guarantee immediate termination of a running worker. QA Lab submissions use durable leased jobs with run history and evidence export. Legacy synchronous QA remains available only outside production mode.
 
 ### Feature catalog and application use cases
 
@@ -114,7 +114,7 @@ Local mode: operator can run allowed operations, viewer can read only. If no loc
 
 Admin is tenant-scoped, not an infrastructure administrator. QA and operator have the same current API permissions; QA concentrates on regression and evidence, operator on repository and run operations. A trusted host administrator bootstraps admin keys, provisions checkout directories, and grants/revokes candidate approval via CLI. OIDC identities map to preexisting tenants and roles on the server, never from self-asserted browser claims.
 
-**Administrator workflow:** provision tenant directory and admin token; sign in at /enterprise; open Projects; import a standalone checkout or configured remote branch; issue QA/operator/viewer tokens in Access management; share credentials securely; revoke non-admin keys when access ends. Tokens are shown once. Admin-key management remains a host operation.
+**Administrator workflow:** provision tenant directory and admin token; sign in at /enterprise; open Projects; import a standalone checkout or configured remote branch; issue QA/operator/viewer tokens in Access management; share credentials securely; revoke non-admin keys when access ends. Tokens are shown once, expire after 90 days by default (configurable 1–365), and are auditable by credential ID. Admin-key management remains a host operation.
 
 **QA workflow:** sign in with QA token; choose project and exact revision; queue scan; inspect Audit runs and Evidence; open QA Lab; select an analysis, provide base SHA or text when required; export evidence; request candidate verification only if approved. QA cannot import repositories or manage access.
 
@@ -122,7 +122,7 @@ Admin is tenant-scoped, not an infrastructure administrator. QA and operator hav
 
 ### Enterprise QA Lab: all sixteen operations
 
-Open QA Lab, select repository and full 40-character commit SHA, select operation, supply additional inputs below, run and export JSON. All require admin/QA/operator. The built-in benchmark uses authored fixtures, not customer data.
+Open QA Lab, select repository and full 40-character commit SHA, select operation, supply additional inputs below, queue the job, and inspect or export the completed result in Audit runs > Evidence. All require admin/QA/operator. The built-in benchmark uses authored fixtures, not customer data.
 
 | Operation API value | Required additional input | Result |
 |---|---|---|
@@ -155,6 +155,8 @@ All protected requests use Authorization: Bearer TOKEN. API docs are available a
 | GET /v1/sso/config | Public SSO configuration; no private keys |
 | GET /v1/me | Authenticated role and feature flags |
 | GET /v1/projects | Tenant project listing |
+| GET /v1/workspaces | Tenant application groups |
+| POST /v1/workspaces, PUT/DELETE /v1/workspaces/{id} | Admin-only versioned group management; preserves repositories and evidence |
 | POST /v1/projects/import | Admin; name, checkout relative to tenant root |
 | POST /v1/projects/import-remote | Admin; name, url, branch, optional access_token |
 | GET /v1/projects/{id}/approval?revision=SHA | Authenticated exact-revision approval status |
@@ -162,7 +164,12 @@ All protected requests use Authorization: Bearer TOKEN. API docs are available a
 | GET /v1/runs and /v1/runs/{id} | Tenant run listing/detail |
 | POST /v1/runs/{id}/cancel | Admin/QA/operator |
 | POST /v1/candidate-runs | Admin/QA/operator; same body and key; independent approval |
-| POST /v1/qa-lab | Admin/QA/operator; project_id, revision, operation, optional base/spec |
+| POST /v1/qa-runs | Admin/QA/operator; project_id, revision, operation, optional base/spec, Idempotency-Key; durable job |
+| POST /v1/qa-lab | Legacy synchronous analysis; disabled in production mode |
+| PATCH /v1/projects/{id} | Admin; rename, archive/restore, refresh approved checkout revision |
+| GET /v1/runs/page, /v1/events/page | Tenant-scoped cursor pagination; run search/status filters |
+| GET /v1/runs/{id}/findings/{index}/review | Read exact scan finding review |
+| PUT /v1/runs/{id}/findings/{index}/review | Admin/QA/operator; disposition, note, expected_version; admin-only risk/false-positive dispositions |
 | GET /v1/admin/keys | Admin; public credential IDs, roles, timestamps |
 | POST /v1/admin/keys | Admin; role qa/operator/viewer; token returned once |
 | DELETE /v1/admin/keys/{id} | Admin; same-tenant non-admin credentials |
@@ -226,6 +233,9 @@ Set VERIOPS_ENTERPRISE_SSO_CONFIG to this JSON string in the API environment. En
 | VERIOPS_ALLOWED_GIT_HOSTS / VERIOPS_PRIVATE_GIT_CIDRS | Local exact additional Git hosts/private CIDRs |
 | VERIOPS_DATABASE_URL | Enterprise privileged service DSN; secret |
 | VERIOPS_TENANT_DATABASE_URL | Restricted tenant-facing DB DSN for RLS |
+| VERIOPS_AUTH_DATABASE_URL | Required dedicated read-only authentication lookup DSN in production; initialize existing role with `init-auth-role --role` |
+| VERIOPS_MONITORING_TOKEN | Distinct production service credential for process-wide HTTP metrics |
+| VERIOPS_PRODUCTION_MODE | Set 1 to require RLS and an approved repository root; legacy undated keys and synchronous QA are rejected |
 | VERIOPS_REPOSITORY_ROOT | Approved repository directory |
 | VERIOPS_ENTERPRISE_REMOTE_IMPORT | 1 explicitly enables remote branch import; default disabled |
 | VERIOPS_OIDC_CONFIG_FILE / VERIOPS_ENTERPRISE_SSO_CONFIG | Optional issuer-pinned JWT and PKCE login |
@@ -296,7 +306,7 @@ Refer to [production acceptance v4](docs/PRODUCTION_ACCEPTANCE.md) for the requi
 
 Run `veriops doctor --json`, `veriops --help`, `python -m veriops.enterprise --help`, `python -m veriops.projects --help` and consult the [QA runbook](docs/QA_RUNBOOK.md), [offline adapters](docs/OFFLINE_ADAPTERS.md), [recovery](docs/STATE_RECOVERY.md), [tracing](docs/TRACING.md), [index operations](docs/INDEX_OPERATIONS.md) and [holdout acceptance](docs/HOLDOUT_ACCEPTANCE.md).
 
-Outstanding scope: enterprise multi-project grouping, durable QA Lab job history, enterprise active target QA, live tenant AI/Jira configuration, enterprise sync/removal, and live external identity/provider validation. These are not claimed as complete. Production readiness depends on actual security clearance, governance and independently verified operational evidence.
+Outstanding scope: cross-project semantic analysis, asynchronous remote import with credential broker, enterprise active target QA, live tenant AI/Jira configuration, remote sync/removal, user/team directory, independent accessibility and accuracy validation, and live external identity/provider validation. These are not claimed as complete. Production readiness depends on actual security clearance, governance and independently verified operational evidence.
 
 ---
 

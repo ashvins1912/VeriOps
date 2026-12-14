@@ -34,7 +34,7 @@ def summarize(root,revision):
     root=Path(root)
     if not isinstance(revision,str) or not REVISION.fullmatch(revision) or read(root/"source-sha.txt",256).decode().strip()!=revision:
         raise ValueError("Evidence revision mismatch.")
-    profiles={};unique=set();total=Counter()
+    profiles={};unique=set();total=Counter();remediation=Counter()
     for profile,required in PROFILES.items():
         image=read(root/(profile+"-image-id.txt"),256).decode().strip()
         report=json_object(root/(profile+"-vulnerabilities.json"))
@@ -44,6 +44,14 @@ def summarize(root,revision):
         sbom=json_object(root/(profile+"-sbom.json"))
         if sbom.get("bomFormat")!="CycloneDX" or not isinstance(sbom.get("components"),list) or not sbom["components"]:
             raise ValueError("Missing SBOM inventory: "+profile)
+        metadata=sbom.get("metadata")
+        component=metadata.get("component") if isinstance(metadata,dict) else None
+        properties=component.get("properties") if isinstance(component,dict) else None
+        if not isinstance(properties,list) or any(not isinstance(p,dict) for p in properties):
+            raise ValueError("Missing SBOM image identity: "+profile)
+        ids=[p.get("value") for p in properties if p.get("name")=="aquasecurity:trivy:ImageID"]
+        if component.get("name")!="veriops:security-"+profile or component.get("type")!="container" or ids!=[image]:
+            raise ValueError("SBOM image identity mismatch: "+profile)
         results=report.get("Results")
         if not isinstance(results,list) or not results:raise ValueError("Missing scanner results.")
         seen=set();counts=Counter();ids=set()
@@ -65,12 +73,25 @@ def summarize(root,revision):
                 if fixed is None:fixed=""
                 if not isinstance(fixed,str):raise ValueError("Invalid fixed version.")
                 counts[severity]+=1;counts["fixed_version_listed" if fixed.strip() else "no_fixed_version_listed"]+=1
+                installed=row.get("InstalledVersion","")
+                if not isinstance(installed,str):raise ValueError("Invalid installed version.")
+                ecosystem="os-pkgs" if cls=="os-pkgs" else kind
+                location=row.get("PkgPath","")
+                target=group.get("Target","")
+                layer=row.get("Layer") or {}
+                if not isinstance(location,str) or not isinstance(target,str) or not isinstance(layer,dict):
+                    raise ValueError("Invalid finding provenance.")
+                diff_id=layer.get("DiffID","")
+                if not isinstance(diff_id,str) or (diff_id and not DIGEST.fullmatch(diff_id)):
+                    raise ValueError("Invalid finding layer digest.")
+                remediation[(profile,ecosystem,ident,row["PkgName"],installed,fixed.strip(),severity,location,target,diff_id)]+=1
                 ids.add(ident);unique.add(ident)
         if not required<=seen:raise ValueError("Incomplete scan ecosystem coverage: "+profile)
         count=counts["HIGH"]+counts["CRITICAL"]
         profiles[profile]={"image_id":image,"high":counts["HIGH"],"critical":counts["CRITICAL"],"finding_rows":count,"fixed_version_listed":counts["fixed_version_listed"],"no_fixed_version_listed":counts["no_fixed_version_listed"],"distinct_advisory_ids":len(ids),"ecosystems":sorted(seen)}
         total.update(counts)
-    return {"revision":revision,"passed":total["HIGH"]+total["CRITICAL"]==0,"profiles":profiles,"totals":{"high":total["HIGH"],"critical":total["CRITICAL"],"finding_rows":total["HIGH"]+total["CRITICAL"],"fixed_version_listed":total["fixed_version_listed"],"no_fixed_version_listed":total["no_fixed_version_listed"],"distinct_advisory_ids":len(unique)},"scope":"Observed high/critical Trivy findings across three exact images; row counts can overlap, a net decrease is not proof of CVE closure, no fixed version listed is not a waiver, and zero reported findings does not prove absence of vulnerabilities."}
+    actions=[{"profile":p,"ecosystem":e,"advisory_id":i,"package":n,"installed_version":v,"fixed_version":f or None,"severity":s,"package_path":loc or None,"scan_target":target or None,"layer_diff_id":diff or None,"finding_rows":count,"disposition":"review_available_fix" if f else "upstream_fix_or_supported_replacement_required"} for (p,e,i,n,v,f,s,loc,target,diff),count in sorted(remediation.items())]
+    return {"remediation":actions,"revision":revision,"passed":total["HIGH"]+total["CRITICAL"]==0,"profiles":profiles,"totals":{"high":total["HIGH"],"critical":total["CRITICAL"],"finding_rows":total["HIGH"]+total["CRITICAL"],"fixed_version_listed":total["fixed_version_listed"],"no_fixed_version_listed":total["no_fixed_version_listed"],"distinct_advisory_ids":len(unique)},"scope":"Observed high/critical Trivy findings across three exact images; row counts can overlap, a net decrease is not proof of CVE closure, no fixed version listed is not a waiver, and zero reported findings does not prove absence of vulnerabilities."}
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
