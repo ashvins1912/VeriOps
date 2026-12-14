@@ -429,13 +429,18 @@ def test_distributed_candidate_admission_and_revocation(tmp_path,monkeypatch):
         third=enqueue(client,operator,"candidate-"+uuid4().hex).json()["id"]
         def fake(root_arg,consent,ref=None):
             assert root_arg==root and consent is True and ref==job["revision"]
-            return {"status":"verified_scoped","revision":ref,"patch_sha256":"a"*64,"patch":"private synthetic patch","coverage":"fixture"}
+            from veriops.closed_loop import replay_scoped
+            before="def f(items=[]):\n    items.append(1)\n    return items\n"
+            after="_veriops_missing = object()\n\ndef f(items=_veriops_missing):\n    if items is _veriops_missing:\n        items = []\n    items.append(1)\n    return items\n"
+            replay=replay_scoped("src/fixture.py",before,after,ref,"a"*64)
+            return {"status":"verified_scoped","revision":ref,"patch_sha256":"a"*64,"patch":"private synthetic patch","coverage":"fixture","original_probe_replay":replay}
         monkeypatch.setattr(autonomous_healer,"auto_heal",fake)
         assert work_once(store)
         result=store.run(tenant,third)
         assert "approval_epoch" not in result
         assert result["status"]=="scanned" and result["result"]["winner_verified"]
         assert "patch" not in result["result"]
+        assert result["result"]["original_probe_replay"]["passed"] is True
     store.candidate_approval(tenant,project,ref,approve=False)
 
 
