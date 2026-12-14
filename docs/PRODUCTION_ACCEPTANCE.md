@@ -35,7 +35,7 @@ This change extends the existing revision-scoped AnalysisContext, incremental po
 | P0 supply chain | Read-only candidate workflow except manual package preparation; approved fixture digest | Resolve reviewed Python/npm/transitive locks, pin actions/base images, verify SBOM, scans and signed provenance |
 | P0 isolation | Existing non-root/offline verification retained; no new live execution | Independent sandbox and tenant isolation assessment, egress denial and resource limit tests |
 | P1 context | Validate committed blob batch cardinality, identity, size, content digest and root before caching | Existing scale-profile equivalence gate and new integrity tests; realistic workload profiling |
-| P1 ranking | Deterministic duplicate selection; top-five hit rate, MRR, NDCG@5 with abstentions included | Independently labeled frozen tournaments, representative holdout and reviewed thresholds; no unverified candidate promoted |
+| P1 ranking | Deterministic patch ranking with first-submitted duplicate representative retained; top-five hit rate, MRR, NDCG@5 with abstentions included | Independently labeled frozen tournaments, representative holdout and reviewed thresholds; no unverified candidate promoted |
 | P1 performance | Existing bounded synthetic scale-profile and incremental work counters | Representative repository latency, RSS, throughput and concurrency measurements against approved baseline |
 | P2 enterprise | Existing queue leases, PostgreSQL, tenant authorization and telemetry are retained | Production-like load, worker failover, restore and rollback, alert delivery and owner-approved SLOs/RPO/RTO |
 
