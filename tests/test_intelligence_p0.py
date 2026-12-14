@@ -118,3 +118,14 @@ def test_rank_rejects_malformed_and_conflicting_evidence():
     assert all("conflicting_patch_evidence" in r["reasons"] for r in result["rejected"])
     with pytest.raises(ValueError):rank_candidates([row,row])
     with pytest.raises(ValueError):rank_candidates([{**row,"revision":[]}])
+
+
+def test_duplicate_patch_evidence_distinguishes_booleans_and_integers():
+    good=record("good","a",1)
+    bad=record("bad","a",1,green=1)
+    for rows in ([good,bad],[bad,good]):
+        result=rank_candidates(rows)
+        assert result["winner"] is None
+        assert all("conflicting_patch_evidence" in row["reasons"] for row in result["rejected"])
+    bad=record("bad","a",True)
+    assert rank_candidates([good,bad])["winner"] is None

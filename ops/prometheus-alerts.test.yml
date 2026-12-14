@@ -1,0 +1,56 @@
+rule_files:
+  - prometheus-alerts.yml
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'veriops_scan_queue_oldest_seconds{job="veriops",instance="qa"}'
+        values: '0 400+0x10'
+      - series: 'veriops_scan_queue_jobs{job="veriops",instance="qa",state="expired"}'
+        values: '0 1+0x10'
+      - series: 'up{job="veriops",instance="qa"}'
+        values: '1 0+0x10'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: VeriOpsQueueDelayed
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: VeriOpsQueueDelayed
+        exp_alerts:
+          - exp_labels: {job: veriops, instance: qa, severity: warning}
+            exp_annotations: {summary: "VeriOps scan queue has been delayed"}
+      - eval_time: 6m
+        alertname: VeriOpsExpiredWorkerLease
+        exp_alerts:
+          - exp_labels: {job: veriops, instance: qa, state: expired, severity: warning}
+            exp_annotations: {summary: "VeriOps worker lease has expired"}
+      - eval_time: 6m
+        alertname: VeriOpsMetricsUnavailable
+        exp_alerts:
+          - exp_labels: {job: veriops, instance: qa, severity: warning}
+            exp_annotations: {summary: "VeriOps metrics target is unavailable"}
+  - interval: 1m
+    input_series:
+      - series: 'veriops_http_requests_total{job="veriops",instance="failing",status_class="2xx"}'
+        values: '0+108x15'
+      - series: 'veriops_http_requests_total{job="veriops",instance="failing",status_class="5xx"}'
+        values: '0+12x15'
+      - series: 'veriops_http_requests_total{job="veriops",instance="healthy",status_class="2xx"}'
+        values: '0+119x15'
+      - series: 'veriops_http_requests_total{job="veriops",instance="healthy",status_class="5xx"}'
+        values: '0+1x15'
+      - series: 'veriops_http_requests_total{job="veriops",instance="idle",status_class="2xx"}'
+        values: '0+0x15'
+      - series: 'veriops_http_requests_total{job="veriops",instance="idle",status_class="5xx"}'
+        values: '0+0x15'
+      - series: 'veriops_http_requests_total{job="veriops",instance="low-traffic",status_class="5xx"}'
+        values: '0+1x15'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: VeriOpsHttpErrorRateHigh
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: VeriOpsHttpErrorRateHigh
+        exp_alerts:
+          - exp_labels: {job: veriops, instance: failing, severity: warning}
+            exp_annotations: {summary: "VeriOps HTTP error rate exceeds five percent"}

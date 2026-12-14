@@ -32,7 +32,9 @@ def test_native_red_green(tmp_path,adapter):
         good=bad.replace('"bad"','"ok"')
         write(root,"src/test/java/OrderTest.java",'import org.junit.Test; import static org.junit.Assert.*; public class OrderTest { @Test public void order(){ assertEquals("ok", new Order().status()); } @Test public void control(){ assertTrue(true); } }\n')
         if adapter=="maven":
-            write(root,"pom.xml",'<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><groupId>example</groupId><artifactId>order</artifactId><version>1.0</version><properties><maven.compiler.source>17</maven.compiler.source><maven.compiler.target>17</maven.compiler.target></properties><dependencies><dependency><groupId>junit</groupId><artifactId>junit</artifactId><version>4.13.2</version><scope>test</scope></dependency></dependencies><build><plugins><plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.5.2</version></plugin></plugins></build></project>')
+            # The offline image and native integration use the same reviewed POM.
+            pom=Path(__file__).resolve().parents[1]/"docker"/"sandbox-jvm-fixture"/"pom.xml"
+            write(root,"pom.xml",pom.read_text(encoding="utf-8"))
         else:
             write(root,"settings.gradle","rootProject.name = 'order'\n")
             write(root,"build.gradle","plugins { id 'java' }\nrepositories { mavenCentral() }\ndependencies { testImplementation 'junit:junit:4.13.2' }\n")

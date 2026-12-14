@@ -432,3 +432,215 @@ def test_distributed_candidate_admission_and_revocation(tmp_path,monkeypatch):
         assert result["status"]=="scanned" and result["result"]["winner_verified"]
         assert "patch" not in result["result"]
     store.candidate_approval(tenant,project,ref,approve=False)
+
+
+def test_abandoned_worker_process_reclaims_lease_and_fences_stale_result(tmp_path,monkeypatch):
+    """Dedicated QA DB only; simulate worker disappearance without touching live services."""
+    import sys
+    import time
+    from veriops.enterprise import Store
+    from veriops.projects import inventory
+    store=Store(DSN);store.initialize()
+    tenant=str(uuid4());store.provision(tenant,"operator",secrets.token_urlsafe(40))
+    root=tmp_path/"abandoned";root.mkdir()
+    subprocess.run(["git","init","-q",str(root)],check=True)
+    (root/"app.py").write_text("x=1\n")
+    subprocess.run(["git","-C",str(root),"add","."],check=True)
+    subprocess.run(["git","-C",str(root),"-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","fixture"],check=True)
+    ref=subprocess.check_output(["git","-C",str(root),"rev-parse","HEAD"],text=True).strip()
+    project=store.register(tenant,"Abandoned worker fixture",root)
+    monkeypatch.setenv("VERIOPS_CLUSTER_ACTIVE_SCANS","1")
+    monkeypatch.setenv("VERIOPS_ENABLE_DISTRIBUTED_CANDIDATES","0")
+    for _ in range(3):
+        ident=store.enqueue(tenant,project,ref,"abandoned-"+uuid4().hex,"operator")["id"]
+        # A distinct worker process claims and exits without renewing or finishing.
+        # Only the synthetic lease identity is returned; never print the QA DSN.
+        code="import json,os; from veriops.enterprise import Store; j=Store(os.environ['VERIOPS_QA_DSN']).claim(lease_seconds=1); print(json.dumps({k:j[k] for k in ('id','tenant_id','lease')}))"
+        child=subprocess.run([sys.executable,"-c",code],env=os.environ.copy(),capture_output=True,text=True,check=True,timeout=20)
+        stale=json.loads(child.stdout.strip().splitlines()[-1])
+        assert stale["id"]==ident
+        deadline=time.monotonic()+10
+        recovered=None
+        while recovered is None and time.monotonic()<deadline:
+            recovered=store.claim()
+            if recovered is None:time.sleep(.1)
+        assert recovered is not None and recovered["id"]==ident and recovered["lease"]!=stale["lease"]
+        assert recovered["attempts"]==2
+        assert not store.renew(stale)
+        assert not store.finish(stale,result={"revision":ref})
+        assert store.finish(recovered,result=inventory(root,ref))
+        assert not store.finish(recovered,result={"revision":ref})
+        assert store.run(tenant,ident)["status"]=="scanned"
+    assert store.claim() is None
+
+
+def test_missing_lease_timestamp_recovers_or_blocks(tmp_path,monkeypatch):
+    """A damaged running row must not be stranded or evade the retry budget."""
+    from veriops.enterprise import Store
+    store=Store(DSN);store.initialize()
+    tenant=str(uuid4());store.provision(tenant,"operator",secrets.token_urlsafe(40))
+    root=tmp_path/"missing-lease";root.mkdir()
+    subprocess.run(["git","init","-q",str(root)],check=True)
+    (root/"app.py").write_text("x=1\n")
+    subprocess.run(["git","-C",str(root),"add","."],check=True)
+    subprocess.run(["git","-C",str(root),"-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","fixture"],check=True)
+    ref=subprocess.check_output(["git","-C",str(root),"rev-parse","HEAD"],text=True).strip()
+    project=store.register(tenant,"Missing lease fixture",root)
+    monkeypatch.setenv("VERIOPS_ENABLE_DISTRIBUTED_CANDIDATES","0")
+    for attempts,cancelled in ((1,False),(3,False),(1,True)):
+        ident=store.enqueue(tenant,project,ref,"missing-"+uuid4().hex,"operator")["id"]
+        first=store.claim()
+        assert first["id"]==ident
+        with store.connect() as conn:
+            conn.execute("UPDATE runs SET lease_until=NULL,attempts=%s,cancel_requested=%s WHERE id=%s",(attempts,cancelled,ident))
+        assert not store.renew(first)
+        assert not store.finish(first,result={"revision":ref})
+        recovered=store.claim()
+        if attempts==1 and not cancelled:
+            assert recovered is not None and recovered["id"]==ident and recovered["attempts"]==2
+            assert recovered["lease"]!=first["lease"]
+            assert store.finish(recovered,result={"revision":ref})
+            assert store.run(tenant,ident)["status"]=="scanned"
+        else:
+            assert recovered is None
+            result=store.run(tenant,ident)
+            assert result["status"]=="blocked" and result["result"] is None
+
+
+def test_multi_tenant_queue_contention_evidence(tmp_path,monkeypatch):
+    """Real isolated QA database; synthetic queue operations, not a production capacity SLA."""
+    from collections import Counter
+    from time import perf_counter
+    from veriops.enterprise import Store
+    store=Store(DSN);store.initialize()
+    monkeypatch.setenv("VERIOPS_CLUSTER_ACTIVE_SCANS","4")
+    monkeypatch.setenv("VERIOPS_TENANT_ACTIVE_SCANS","2")
+    monkeypatch.setenv("VERIOPS_TENANT_PENDING_SCANS","8")
+    monkeypatch.setenv("VERIOPS_ENABLE_DISTRIBUTED_CANDIDATES","0")
+    tenants=[]
+    inputs=[]
+    for i in range(4):
+        tenant=str(uuid4());tenants.append(tenant)
+        store.provision(tenant,"operator",secrets.token_urlsafe(40))
+        root=tmp_path/f"contention-{i}";root.mkdir()
+        subprocess.run(["git","init","-q",str(root)],check=True)
+        (root/"app.py").write_text("x=1\n")
+        subprocess.run(["git","-C",str(root),"add","."],check=True)
+        subprocess.run(["git","-C",str(root),"-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","fixture"],check=True)
+        ref=subprocess.check_output(["git","-C",str(root),"rev-parse","HEAD"],text=True).strip()
+        project=store.register(tenant,"Queue contention fixture",root)
+        inputs.extend((tenant,project,ref,"contention-"+uuid4().hex) for _ in range(6))
+    started=perf_counter()
+    def enqueue(item):
+        tenant,project,ref,key=item
+        return store.enqueue(tenant,project,ref,key,"operator")["id"]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        initial=list(pool.map(enqueue,inputs))
+        repeated=list(pool.map(enqueue,reversed(inputs)))
+        assert initial==list(reversed(repeated)) and len(set(initial))==24
+        assert all(store.queue_metrics(tenant)["queued"]==6 for tenant in tenants)
+        completed=set()
+        max_running=0
+        max_tenant=0
+        batches=0
+        while len(completed)<len(initial):
+            batches+=1
+            assert batches<=len(initial)
+            # When remaining jobs are concentrated in a tenant, its cap may
+            # legitimately prevent filling all four cluster slots.
+            expected=min(4,sum(min(2,store.queue_metrics(t)["queued"]) for t in tenants))
+            assert expected>0
+            claimed=[job for job in pool.map(lambda _:store.claim(),range(8)) if job]
+            assert len(claimed)==expected
+            ids={job["id"] for job in claimed}
+            assert len(ids)==expected and ids<=set(initial) and not ids&completed
+            by_tenant=Counter(job["tenant_id"] for job in claimed)
+            assert max(by_tenant.values())<=2
+            max_running=max(max_running,len(claimed));max_tenant=max(max_tenant,max(by_tenant.values()))
+            assert sum(store.queue_metrics(t)["running"] for t in tenants)==expected
+            assert store.claim() is None
+            def finish(job):
+                return (job["id"],store.finish(job,result={"synthetic_queue_fixture":True}))
+            outcomes=list(pool.map(finish,claimed+claimed))
+            successes=Counter(ident for ident,accepted in outcomes if accepted)
+            assert successes==Counter(dict.fromkeys(ids,1))
+            completed.update(ids)
+        assert completed==set(initial) and max_running==4
+        assert store.claim() is None
+        assert all(all(store.queue_metrics(t)[k]==0 for k in ("queued","running","expired")) for t in tenants)
+        for ident,item in zip(initial,inputs):
+            result=store.run(item[0],ident)
+            assert result["status"]=="scanned" and result["result"]=={"synthetic_queue_fixture":True}
+    report={"passed":True,"tenants":4,"enqueue_requests":48,"unique_jobs":24,"worker_threads":8,"claim_batches":batches,"completion_attempts":48,"accepted_completions":24,"duplicate_completions":0,"lost_jobs":0,"max_cluster_active":max_running,"max_tenant_active":max_tenant,"wall_seconds":round(perf_counter()-started,6),"scope":"Synthetic concurrent queue admission and fencing against dedicated QA PostgreSQL; no actual repository scan load, production latency SLO, HA or external assurance claim."}
+    path=os.environ.get("VERIOPS_QA_QUEUE_REPORT")
+    if path:
+        output=Path(path);output.parent.mkdir(parents=True,exist_ok=True)
+        output.write_text(json.dumps(report,indent=2,sort_keys=True)+"\n")
+
+
+def test_actual_concurrent_scan_workload(tmp_path,monkeypatch):
+    """Bounded committed-source scans through the API and actual workers in QA."""
+    import math
+    from time import perf_counter
+    from fastapi.testclient import TestClient
+    from veriops.enterprise import Store,create_app,work_once
+    store=Store(DSN);store.initialize()
+    monkeypatch.setenv("VERIOPS_CLUSTER_ACTIVE_SCANS","4")
+    monkeypatch.setenv("VERIOPS_TENANT_ACTIVE_SCANS","2")
+    monkeypatch.setenv("VERIOPS_TENANT_PENDING_SCANS","8")
+    monkeypatch.setenv("VERIOPS_ENABLE_DISTRIBUTED_CANDIDATES","0")
+    inputs=[]
+    for i in range(2):
+        tenant=str(uuid4());token=secrets.token_urlsafe(40)
+        store.provision(tenant,"operator",token)
+        root=tmp_path/f"scan-workload-{i}";root.mkdir()
+        subprocess.run(["git","init","-q",str(root)],check=True)
+        source=root/"src";source.mkdir()
+        for j in range(40):
+            (source/f"module_{j}.py").write_text(f"def value_{j}(n):\n    return n + {j}\n",encoding="utf-8")
+        subprocess.run(["git","-C",str(root),"add","."],check=True)
+        subprocess.run(["git","-C",str(root),"-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","fixture"],check=True)
+        ref=subprocess.check_output(["git","-C",str(root),"rev-parse","HEAD"],text=True).strip()
+        project=store.register(tenant,"Synthetic scan workload",root)
+        inputs.extend((tenant,token,project,ref,"workload-"+uuid4().hex) for _ in range(4))
+    started=perf_counter()
+    with TestClient(create_app(store)) as client, ThreadPoolExecutor(max_workers=4) as pool:
+        def submit(item):
+            tenant,token,project,ref,key=item
+            start=perf_counter()
+            response=client.post("/v1/runs",headers={"Authorization":"Bearer "+token,"Idempotency-Key":key},json={"project_id":project,"revision":ref})
+            latency=(perf_counter()-start)*1000
+            assert response.status_code==202
+            return response.json()["id"],latency
+        submissions=list(pool.map(submit,inputs))
+        ids=[ident for ident,_ in submissions]
+        assert len(set(ids))==8
+        scan_start=perf_counter()
+        # Each tenant has four jobs; two waves can fill its two active slots.
+        # Retrying an empty claim is bounded and does not synthesize a result.
+        for _ in range(8):
+            progressed=list(pool.map(lambda _:work_once(store),range(4)))
+            if all(store.run(item[0],ident)["status"]=="scanned" for item,ident in zip(inputs,ids)):
+                break
+            assert any(progressed)
+        else:raise AssertionError("Synthetic scans did not drain within the bounded workload.")
+        scan_seconds=perf_counter()-scan_start
+        def read(item):
+            record,ident=item
+            tenant,token,project,ref,key=record
+            start=perf_counter()
+            response=client.get("/v1/runs/"+ident,headers={"Authorization":"Bearer "+token})
+            latency=(perf_counter()-start)*1000
+            assert response.status_code==200
+            result=response.json()
+            assert result["status"]=="scanned" and result["result"]["revision"]==ref
+            assert result["result"]["scanned_files"]==40 and not result["result"]["skipped_files"]
+            return latency
+        reads=list(pool.map(read,zip(inputs,ids)))
+        assert store.claim() is None
+    samples=sorted([ms for _,ms in submissions]+reads)
+    report={"passed":True,"requests":len(samples),"errors":0,"p95_ms":round(samples[math.ceil(.95*len(samples))-1],3),"issuance_complete":True,"scans_completed":len(ids),"files_per_scan":40,"total_scanned_file_instances":40*len(ids),"workers":4,"scan_wall_seconds":round(scan_seconds,6),"wall_seconds":round(perf_counter()-started,6),"scope":"In-process ASGI HTTP requests and real committed-source inventory on dedicated QA PostgreSQL; no network latency, production traffic or SLO claim."}
+    path=os.environ.get("VERIOPS_QA_SCAN_REPORT")
+    if path:
+        output=Path(path);output.parent.mkdir(parents=True,exist_ok=True)
+        output.write_text(json.dumps(report,indent=2,sort_keys=True)+"\n")

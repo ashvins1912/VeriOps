@@ -343,7 +343,7 @@ class Store:
             # Serialize short admission transactions across worker processes. No lock during execution.
             conn.execute("SELECT pg_advisory_xact_lock(1283261001,1)")
             expired=conn.execute("""UPDATE runs SET status='blocked',error=CASE WHEN cancel_requested THEN 'Cancelled; worker lease expired.' ELSE 'Retry budget exhausted.' END,finished_at=now(),lease=NULL,lease_until=NULL,result=NULL
-                WHERE status='running' AND lease_until<=now() AND (cancel_requested OR attempts>=3) RETURNING tenant_id,id""").fetchall()
+                WHERE status='running' AND (lease_until IS NULL OR lease_until<=now()) AND (cancel_requested OR attempts>=3) RETURNING tenant_id,id""").fetchall()
             for r in expired:
                 self.event(conn,r["tenant_id"],"worker","run.blocked",r["id"])
             cluster_active=conn.execute("SELECT count(*) AS n FROM runs WHERE status='running' AND lease_until>now()").fetchone()["n"]
@@ -356,16 +356,16 @@ class Store:
             # cannot simultaneously exceed the tenant's active lease budget.
             tenant=conn.execute("""SELECT t.id FROM tenants t
                 WHERE EXISTS (SELECT 1 FROM runs r WHERE r.tenant_id=t.id
-                    AND (r.kind='scan' OR %s) AND (r.status='queued' OR (r.status='running' AND r.lease_until<=now() AND r.attempts<3 AND NOT r.cancel_requested)))
+                    AND (r.kind='scan' OR %s) AND (r.status='queued' OR (r.status='running' AND (r.lease_until IS NULL OR r.lease_until<=now()) AND r.attempts<3 AND NOT r.cancel_requested)))
                 AND (SELECT count(*) FROM runs r WHERE r.tenant_id=t.id AND r.status='running' AND r.lease_until>now())<%s
                 ORDER BY (SELECT min(r.created_at) FROM runs r WHERE r.tenant_id=t.id
-                    AND (r.kind='scan' OR %s) AND (r.status='queued' OR (r.status='running' AND r.lease_until<=now() AND r.attempts<3 AND NOT r.cancel_requested))),t.id
+                    AND (r.kind='scan' OR %s) AND (r.status='queued' OR (r.status='running' AND (r.lease_until IS NULL OR r.lease_until<=now()) AND r.attempts<3 AND NOT r.cancel_requested))),t.id
                 LIMIT 1 FOR UPDATE OF t SKIP LOCKED""",(allow_candidate,cap,allow_candidate)).fetchone()
             if not tenant:return None
             active=conn.execute("SELECT count(*) AS n FROM runs WHERE tenant_id=%s AND status='running' AND lease_until>now()",(tenant["id"],)).fetchone()["n"]
             if active>=cap:return None
             job=conn.execute("""WITH picked AS (
-                    SELECT id FROM runs WHERE tenant_id=%s AND (kind='scan' OR %s) AND (status='queued' OR (status='running' AND lease_until<=now() AND attempts<3 AND NOT cancel_requested))
+                    SELECT id FROM runs WHERE tenant_id=%s AND (kind='scan' OR %s) AND (status='queued' OR (status='running' AND (lease_until IS NULL OR lease_until<=now()) AND attempts<3 AND NOT cancel_requested))
                     ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
                 ) UPDATE runs r SET status='running',attempts=r.attempts+1,lease=%s,lease_until=now()+(%s * interval '1 second')
                   FROM picked WHERE r.id=picked.id RETURNING r.*""",(tenant["id"],allow_candidate,token,lease_seconds)).fetchone()

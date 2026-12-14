@@ -3,6 +3,16 @@ import re
 
 GATES=("exact_red","green","characterization","policy","integrity","coverage")
 
+def _typed_evidence(value):
+    """Preserve JSON scalar types when comparing duplicate-patch evidence."""
+    if type(value) is dict:
+        return ("dict", tuple((k,_typed_evidence(v)) for k,v in sorted(value.items()) if isinstance(k,str))) if all(isinstance(k,str) for k in value) else ("invalid",id(value))
+    if type(value) in (list,tuple):
+        return (type(value).__name__,tuple(_typed_evidence(v) for v in value))
+    if type(value) in (bool,int,float,str,type(None)):
+        return (type(value).__name__,value)
+    return ("invalid",id(value))
+
 def rank_candidates(records):
     """Rank only alternatives for the same defect and revision. Unknown gates abstain."""
     if not isinstance(records,(list,tuple)) or len(records)>100:
@@ -24,7 +34,7 @@ def rank_candidates(records):
     for row in records:
         digest=row.get("patch_sha256")
         if not isinstance(digest,str) or not re.fullmatch(r"[a-f0-9]{64}",digest):continue
-        signature=(row.get("gates"),row.get("lines_changed"),row.get("duplicate_leads"),row.get("mutation"))
+        signature=tuple(_typed_evidence(row.get(k)) for k in ("gates","lines_changed","duplicate_leads","mutation"))
         if digest in signatures and signatures[digest]!=signature:conflicting.add(digest)
         signatures[digest]=signature
     # Preserve the first submitted representative for identical patch evidence.

@@ -38,3 +38,28 @@ def test_configuration_rejects_private_key_and_is_opt_in(tmp_path,monkeypatch,se
     assert configured_verifier().issuer==cfg["issuer"]
     with pytest.raises(ValueError):
         OidcVerifier({**cfg,"keys":[{**cfg["keys"][0],"d":"private"}]})
+
+
+def test_duplicate_identity_fields_are_rejected(tmp_path,monkeypatch,setup):
+    import base64
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import padding
+    key,cfg=setup
+    verifier=OidcVerifier(cfg)
+    now=int(time.time())
+    claims={"iss":cfg["issuer"],"aud":cfg["audience"],"sub":"alice","iat":now,"exp":now+300,"client_id":"qa","jti":"qa"}
+    enc=lambda raw:base64.urlsafe_b64encode(raw).rstrip(b"=")
+    header=b'{"alg":"RS256","kid":"qa","typ":"at+jwt"}'
+    payload=json.dumps(claims).encode()
+    def signed(h,p):
+        data=enc(h)+b"."+enc(p)
+        return (data+b"."+enc(key.sign(data,padding.PKCS1v15(),hashes.SHA256()))).decode()
+    assert verifier.verify(signed(header,payload)) is not None
+    assert verifier.verify(signed(header,payload[:-1]+b',"sub":"alice"}')) is None
+    assert verifier.verify(signed(header[:-1]+b',"kid":"qa"}',payload)) is None
+    path=tmp_path/"oidc.json"
+    path.write_text(json.dumps(cfg)[:-1]+',"issuer":"https://issuer.example.invalid/"}')
+    path.chmod(0o600)
+    monkeypatch.setenv("VERIOPS_OIDC_CONFIG_FILE",str(path))
+    with pytest.raises(ValueError,match="Duplicate"):
+        configured_verifier()

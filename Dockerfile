@@ -1,24 +1,37 @@
 # One Dockerfile, two explicit runtime profiles. Default: local dashboard.
 FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS frontend
+COPY constraints/npm-cli.json scripts/fetch_npm_distribution.mjs /tmp/npm-refresh/
+RUN node /tmp/npm-refresh/fetch_npm_distribution.mjs /tmp/npm-refresh/npm-cli.json /tmp/npm-refresh/npm.tgz \
+ && mkdir -p /opt/reviewed-npm/lib/node_modules/npm /opt/reviewed-npm/bin \
+ && tar -xzf /tmp/npm-refresh/npm.tgz --strip-components=1 -C /opt/reviewed-npm/lib/node_modules/npm \
+ && ln -s ../lib/node_modules/npm/bin/npm-cli.js /opt/reviewed-npm/bin/npm \
+ && ln -s ../lib/node_modules/npm/bin/npx-cli.js /opt/reviewed-npm/bin/npx \
+ && test "$(node /opt/reviewed-npm/lib/node_modules/npm/bin/npm-cli.js --version)" = "11.21.3" \
+ && rm -rf /tmp/npm-refresh
+ENV PATH="/opt/reviewed-npm/bin:${PATH}"
 WORKDIR /build
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
 RUN npm run build
 
-FROM python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3 AS runtime
+FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS runtime
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
-RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y && apt-get install -y --no-install-recommends git ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd -g 10001 veriops && useradd -m -u 10001 -g 10001 veriops
 WORKDIR /app
+COPY constraints/runtime-pip-hashed.txt /tmp/runtime-pip-hashed.txt
+RUN python -m pip --isolated install --no-cache-dir --index-url https://pypi.org/simple --only-binary=:all: --require-hashes --no-deps -r /tmp/runtime-pip-hashed.txt \
+ && python -c "from importlib.metadata import version; assert version('pip') == '26.3.1' and version('setuptools') == '81.0.0'" \
+ && rm /tmp/runtime-pip-hashed.txt
 COPY pyproject.toml ./
 COPY src/ src/
 COPY --from=frontend /build/dist frontend/dist
 
 # Retains the enterprise QA deployment contract; select --target enterprise.
 FROM runtime AS enterprise
-RUN python -m pip install --no-cache-dir '.[enterprise]'
+RUN python -m pip install --no-cache-dir --no-build-isolation '.[enterprise]'
 USER 10001:10001
 EXPOSE 8080
 ENTRYPOINT ["python","-m","veriops.enterprise"]
@@ -26,10 +39,10 @@ CMD ["serve","--host","0.0.0.0","--port","8080"]
 
 FROM runtime AS local
 COPY --from=frontend /usr/local/bin/node /usr/local/bin/node
-COPY --from=frontend /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+COPY --from=frontend /opt/reviewed-npm/lib/node_modules/npm /usr/local/lib/node_modules/npm
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
- && python -m pip install --no-cache-dir '.[test,mcp]' \
+ && python -m pip install --no-cache-dir --no-build-isolation '.[test,mcp]' \
  && install -d -m 0700 -o 10001 -g 10001 /app/.veriops
 # Browser QA is included by default; skip only for a smaller static/CLI image.
 ARG INSTALL_BROWSER=1

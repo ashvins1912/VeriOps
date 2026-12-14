@@ -1,9 +1,9 @@
 # QA fixture dependencies only. Production use requires a separately reviewed image.
-FROM gradle:8.14.3-jdk17@sha256:ce50078d456e497bc86b76d386503e84aa45416d85069ad66bc072bf07566b25 AS gradle
-FROM maven:3.9.9-eclipse-temurin-17@sha256:f58d59b6273e785ac0a4477f6e9b5ba1d7731c75b906c0f7b34076f1851318cc
+FROM gradle:9.9.4-jdk17-noble@sha256:1a9b15ad1edcf19a616db93798c05633a7b2d9617e582b66ead08152c80f4701 AS gradle
+FROM maven:3.10.2-eclipse-temurin-17-noble@sha256:16ff175ba1822eff01ae044ba601b7af5847ff8f18274105b6b474e9cbbc9874
 COPY --from=gradle /opt/gradle /opt/gradle
 ENV PATH="/opt/gradle/bin:${PATH}"
-RUN apt-get update && apt-get install -y --no-install-recommends python3 && ln -sf /usr/bin/python3 /usr/local/bin/python && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y && apt-get install -y --no-install-recommends python3 && ln -sf /usr/bin/python3 /usr/local/bin/python && rm -rf /var/lib/apt/lists/*
 COPY docker/sandbox-jvm-fixture /fixture
 WORKDIR /fixture
 RUN mkdir -p /opt/veriops/m2 /opt/veriops/gradle-cache \

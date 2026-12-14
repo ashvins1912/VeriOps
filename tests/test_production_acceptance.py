@@ -111,3 +111,80 @@ def test_strict_review_policy_rejects_missing_and_failed_operational_evidence(tm
     assert check()["gates"]["capacity"]=="invalid_evidence"
     replace("disaster_recovery",{"restore_integrity_verified":True,"rto_seconds":61,"rpo_seconds":5})
     assert check()["gates"]["disaster_recovery"]=="invalid_evidence"
+
+
+def test_v3_rejects_generic_signed_security_assertions(tmp_path):
+    bundle,reviews,write,_,keys,path,_=fixture(tmp_path)
+    policy=json.loads(path.read_bytes())
+    policy.update(version=3,operational_limits={"min_requests":100,"max_p95_ms":200,"max_error_rate":.01,"min_failover_trials":2,"max_rto_seconds":60,"max_rpo_seconds":10,"min_alert_trials":2})
+    path.write_bytes(canonical(policy))
+    digest=hashlib.sha256(path.read_bytes()).hexdigest()
+    def check():
+        return verify(bundle,path,digest,REV,IMAGE,"synthetic",NOW)
+    for gate in ("sandbox_security","data_protection","identity_integration","semantic_analysis"):
+        assert check()["gates"][gate]=="invalid_evidence"
+    report=dict.fromkeys(("non_root","network_denied","read_only_source","credentials_isolated","resource_limits_verified","process_cleanup_verified","tenant_isolation_verified","dependency_advisories_reviewed","container_vulnerabilities_reviewed","image_provenance_verified"),True)
+    report.update(unresolved_critical_or_high_findings=0,review_evidence_sha256="c"*64)
+    def replace(report):
+        raw=canonical(report)
+        (bundle/"sandbox_security.json").write_bytes(raw)
+        review=next(r for r in reviews if r["statement"]["gate"]=="sandbox_security")
+        review["statement"]["artifact_sha256"]=hashlib.sha256(raw).hexdigest()
+        review["signature"]=base64.b64encode(keys["security"].sign(canonical(review["statement"]))).decode()
+        write()
+    replace(report)
+    assert check()["gates"]["sandbox_security"]=="accepted"
+    report["image_provenance_verified"]=False
+    replace(report)
+    assert check()["gates"]["sandbox_security"]=="invalid_evidence"
+
+
+def test_v4_requires_frozen_recomputed_holdouts_and_security_checks(tmp_path):
+    from veriops.production_acceptance import SECURITY_JOBS
+    from veriops.holdout_acceptance import evaluate_holdout
+    from veriops.candidate_acceptance import evaluate_candidates
+    from veriops.candidate_ranker import GATES as ranking_gates
+    bundle,reviews,write,_,keys,path,_=fixture(tmp_path)
+    def digest(raw):return hashlib.sha256(raw).hexdigest()
+    def bind(gate,rows,policy,evaluator):
+        data=bundle/(gate+".dataset.json");spec=bundle/(gate+".policy.json")
+        raw=canonical(rows);data.write_bytes(raw)
+        policy["dataset_sha256"]=digest(raw);spec.write_bytes(canonical(policy))
+        return {"dataset_sha256":digest(raw),"policy_sha256":digest(spec.read_bytes())},evaluator(data,spec)
+    detector,det_report=bind("detector_holdout",[
+        {"language":"py","source":"def f(items=[]):\n    return items\n","rule_id":"DEF-005","expected":True},
+        {"language":"py","source":"def f(items=None):\n    return items\n","rule_id":"DEF-005","expected":False}],
+        {"languages":["py"],"min_positives":1,"min_negatives":1,"min_precision_lower":.01,"min_recall_lower":.01,"min_coverage":1},evaluate_holdout)
+    def row(scope,patch,passed):
+        return {"revision":REV,"defect_id":scope,"candidate_id":patch,"patch_sha256":patch*64,"gates":dict.fromkeys(ranking_gates,passed),"lines_changed":3,"duplicate_leads":0}
+    candidate,cand_report=bind("candidate_holdout",[
+        {"candidates":[row("positive","c",True)],"acceptable_patch_sha256":["c"*64]},
+        {"candidates":[row("negative","d",False)],"acceptable_patch_sha256":[]}],
+        {"version":2,"min_positive_tournaments":1,"min_negative_tournaments":1,"min_top1_lower":.01,"min_safe_rejection_lower":.01,"min_top5_lower":.01,"min_mrr":1,"min_ndcg_at_5":1,"max_positive_abstention_rate":0,"max_incorrect_winner_rate":0},evaluate_candidates)
+    assert det_report["passed"] and cand_report["passed"]
+    policy=json.loads(path.read_bytes())
+    policy.update(version=4,operational_limits={"min_requests":100,"max_p95_ms":200,"max_error_rate":.01,"min_failover_trials":2,"max_rto_seconds":60,"max_rpo_seconds":10,"min_alert_trials":2},frozen_holdouts={"detector_holdout":detector,"candidate_holdout":candidate})
+    path.write_bytes(canonical(policy))
+    def check():return verify(bundle,path,digest(path.read_bytes()),REV,IMAGE,"synthetic",NOW)["gates"]
+    def replace(gate,report):
+        raw=canonical(report);(bundle/(gate+".json")).write_bytes(raw)
+        review=next(r for r in reviews if r["statement"]["gate"]==gate)
+        review["statement"]["artifact_sha256"]=digest(raw)
+        review["signature"]=base64.b64encode(keys[GATES[gate]].sign(canonical(review["statement"]))).decode();write()
+    assert check()["exact_ci"]=="invalid_evidence"
+    ci=json.loads((bundle/"exact_ci.json").read_bytes())
+    for event in ("push","pull_request","main"):ci[event]["jobs"].update(dict.fromkeys(SECURITY_JOBS,"success"))
+    replace("exact_ci",ci)
+    assert check()["exact_ci"]=="accepted"
+    gov=json.loads((bundle/"branch_protection.json").read_bytes())
+    gov.update(independent_review_required=True,stale_approvals_dismissed=True,latest_push_approval_required=True)
+    replace("branch_protection",gov)
+    assert check()["branch_protection"]=="invalid_evidence"
+    gov["required_checks"]+=sorted(SECURITY_JOBS);replace("branch_protection",gov)
+    assert check()["branch_protection"]=="accepted"
+    replace("detector_holdout",det_report);replace("candidate_holdout",cand_report)
+    assert check()["detector_holdout"]=="accepted" and check()["candidate_holdout"]=="accepted"
+    replace("candidate_holdout",{**cand_report,"mrr":.99})
+    assert check()["candidate_holdout"]=="invalid_evidence"
+    (bundle/"detector_holdout.dataset.json").write_bytes(b"[]")
+    assert check()["detector_holdout"]=="invalid_evidence"
