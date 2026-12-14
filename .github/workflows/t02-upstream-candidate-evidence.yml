@@ -1,0 +1,121 @@
+name: T-02 upstream candidate evidence
+on:
+  push:
+    branches: [orchestrator/t02-upstream-candidate-evidence]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inspect-distributions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Inspect registry distributions without installing or extracting them
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p candidate-evidence
+          python3 - <<'PY' > candidate-evidence/candidates.json
+          import base64, hashlib, io, json, re, tarfile, urllib.request, urllib.parse, zipfile
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  raise ValueError("Unexpected registry redirect")
+
+          opener = urllib.request.build_opener(NoRedirect())
+          def fetch(url, host, limit):
+              parsed = urllib.parse.urlsplit(url)
+              if parsed.scheme != "https" or parsed.netloc != host or parsed.username or parsed.password:
+                  raise ValueError("Unexpected registry origin")
+              with opener.open(url, timeout=30) as response:
+                  payload = response.read(limit + 1)
+              if len(payload) > limit:
+                  raise ValueError("Registry response exceeds budget")
+              return payload
+
+          def version(value):
+              if not isinstance(value, str) or not re.fullmatch(r"[0-9]+\.[0-9]+(?:\.[0-9]+)?", value):
+                  raise ValueError("Expected stable numeric version")
+              return tuple(int(x) for x in value.split("."))
+
+          def npm_candidate():
+              metadata = json.loads(fetch("https://registry.npmjs.org/npm/latest", "registry.npmjs.org", 2**20))
+              v = metadata["version"]
+              version(v)
+              if metadata["name"] != "npm":
+                  raise ValueError("Unexpected npm package")
+              dist = metadata["dist"]
+              url = "https://registry.npmjs.org/npm/-/npm-" + v + ".tgz"
+              if dist["tarball"] != url:
+                  raise ValueError("Unexpected npm distribution URL")
+              raw = fetch(url, "registry.npmjs.org", 32 * 2**20)
+              digest = "sha512-" + base64.b64encode(hashlib.sha512(raw).digest()).decode("ascii")
+              if digest != dist["integrity"]:
+                  raise ValueError("npm registry integrity mismatch")
+              found = {}
+              total = count = 0
+              names = {"package/package.json", "package/node_modules/tar/package.json"}
+              with tarfile.open(fileobj=io.BytesIO(raw), mode="r|gz") as archive:
+                  for member in archive:
+                      total += member.size
+                      count += 1
+                      if total > 128 * 2**20 or count > 30000:
+                          raise ValueError("npm archive exceeds inspection budget")
+                      if member.name in names:
+                          if not member.isfile() or member.size > 2**20 or member.name in found:
+                              raise ValueError("Invalid npm package metadata member")
+                          found[member.name] = json.load(archive.extractfile(member))
+              root, tar = (found[name] for name in ("package/package.json", "package/node_modules/tar/package.json"))
+              if root["name"] != "npm" or root["version"] != v or tar["name"] != "tar":
+                  raise ValueError("Unexpected npm archive metadata")
+              return {"version": v, "tar_version": tar["version"],
+                      "tar_meets_reported_floor": version(tar["version"]) >= (8, 0, 2),
+                      "registry_integrity": digest, "archive_sha256": hashlib.sha256(raw).hexdigest()}
+
+          def pip_candidate():
+              metadata = json.loads(fetch("https://pypi.org/pypi/pip/json", "pypi.org", 8 * 2**20))
+              v = metadata["info"]["version"]
+              version(v)
+              if metadata["info"]["name"].lower() != "pip":
+                  raise ValueError("Unexpected PyPI package")
+              wheels = [x for x in metadata["urls"] if x["filename"] == f"pip-{v}-py3-none-any.whl" and not x["yanked"]]
+              if len(wheels) != 1:
+                  raise ValueError("Expected one non-yanked universal wheel")
+              wheel = wheels[0]
+              raw = fetch(wheel["url"], "files.pythonhosted.org", 16 * 2**20)
+              digest = hashlib.sha256(raw).hexdigest()
+              if digest != wheel["digests"]["sha256"]:
+                  raise ValueError("pip registry integrity mismatch")
+              with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+                  def read(name):
+                      matches = [x for x in archive.infolist() if x.filename == name]
+                      if len(matches) != 1 or matches[0].file_size > 2**20:
+                          raise ValueError("Missing or oversized wheel evidence")
+                      return archive.read(matches[0])
+                  vendor = read("pip/_vendor/vendor.txt").decode("utf-8")
+                  bom = json.loads(read("pip/_vendor/bom.cdx.json"))
+                  entries = re.findall(r"(?im)^setuptools==([0-9]+(?:\.[0-9]+){1,2})\s*$", vendor)
+                  components = [x["version"] for x in bom["components"] if x.get("name") == "setuptools"]
+                  versions = sorted(set(entries + components))
+                  actual_package_index = "pip/_vendor/setuptools/package_index.py" in archive.namelist()
+              return {"version": v, "archive_sha256": digest, "vendor_txt_setuptools": entries,
+                      "bom_setuptools": components, "package_index_present": actual_package_index,
+                      "metadata_meets_reported_floor": bool(versions) and
+                          bool(entries) and bool(components) and all(version(x) >= (78, 1, 1) for x in versions)}
+
+          result = {"scope": "Discovery only: registry digests are not reviewed pins; no execution, installation, scanner clearance or compatibility established."}
+          for name, probe in (("npm", npm_candidate), ("pip", pip_candidate)):
+              try:
+                  result[name] = probe()
+              except Exception as exc:
+                  result[name] = {"error_type": type(exc).__name__}
+          print(json.dumps(result, sort_keys=True, indent=2))
+          if any("error_type" in result[name] for name in ("npm", "pip")):
+              raise SystemExit(1)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: t02-upstream-candidate-evidence
+          path: candidate-evidence/candidates.json
+          if-no-files-found: error
