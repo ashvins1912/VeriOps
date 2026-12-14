@@ -31,6 +31,12 @@ def test_immutable_integration_preflight(tmp_path):
     assert result["artifact_sha256"] == digest({k: v for k, v in result.items() if k != "artifact_sha256"})
     all_present = inspect_integration(tmp_path, integrated, dict.fromkeys(REQUIRED_TRACKS, base))
     assert all_present["all_track_ancestors_present"]
+    assert all_present["tracks"]["T-31"]["status"] == "ANCESTOR_PRESENT"
+    pins = dict.fromkeys(REQUIRED_TRACKS, base)
+    del pins["T-31"]
+    missing_latency = inspect_integration(tmp_path, integrated, pins)
+    assert missing_latency["tracks"]["T-31"]["status"] == "MISSING_PIN"
+    assert not missing_latency["all_track_ancestors_present"]
     assert not any(all_present[k] for k in ("ci_verified", "e2e_verified", "security_verified", "production_approved"))
     assert git("rev-parse", "HEAD") == before
     with pytest.raises(ValueError):
