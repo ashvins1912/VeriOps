@@ -110,3 +110,52 @@ def test_tls_policy_denies_before_socket(tmp_path,monkeypatch):
     data["address"]="192.0.2.1";policy.write_text(json.dumps(data))
     with pytest.raises(ValueError,match="loopback"):
         inspect_local_tls(policy,hashlib.sha256(policy.read_bytes()).hexdigest())
+
+
+def test_manifest_recomputes_report_contents_and_trusted_signature():
+    from veriops.release_attestation import verify_bundle
+    rev="a"*40
+    reports={"perimeter":{"revision":rev,"findings":[]}}
+    export=build(rev,"2026-12-14T12:00:00Z",reports)
+    manifest=export["manifest"]
+    verified=verify_bundle(manifest,export["sha256"],reports)
+    assert verified["integrity_verified"] is True and verified["signature_verified"] is False
+    assert verified["production_approved"] is False
+    key=Ed25519PrivateKey.generate()
+    pub=key.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)
+    sig=key.sign(canonical(manifest))
+    assert verify_bundle(manifest,export["sha256"],reports,signature=sig,public_key=pub)["signature_verified"]
+    with pytest.raises(ValueError,match="integrity"):
+        verify_bundle(manifest,export["sha256"],{"perimeter":{"revision":rev,"findings":[{"rule_id":"changed"}]}})
+    with pytest.raises(ValueError,match="integrity"):
+        verify_bundle({**manifest,"production_approved":True},export["sha256"],reports)
+    with pytest.raises(ValueError,match="signature"):
+        verify_bundle(manifest,export["sha256"],reports,signature=bytes(64),public_key=pub)
+    with pytest.raises(ValueError,match="Unredacted"):
+        verify_bundle(manifest,export["sha256"],{"perimeter":{"revision":rev,"password":"synthetic-placeholder"}})
+
+def test_static_performance_budget_rejects_incomplete_and_regressed_samples():
+    from veriops.performance_profile import compare_profiles
+    from veriops.assurance_models import digest
+    def profile(revision,times,files=10,skipped=0):
+        return {"revision":revision,"platform":"Linux-x86_64","samples":[{"wall_ms":v,"files":files,"skipped":skipped} for v in times]}
+    before=profile("a"*40,[300,100,102,104,106])
+    after=profile("b"*40,[300,110,112,114,116])
+    result=compare_profiles(before,after,max_regression_pct=10,absolute_slack_ms=0)
+    assert result["status"]=="WITHIN_OBSERVED_BUDGET"
+    assert result["production_approved"] is False
+    assert result["artifact_sha256"]==digest({k:v for k,v in result.items() if k!="artifact_sha256"})
+    assert compare_profiles(before,profile("b"*40,[300,100,100,100,200]),max_regression_pct=10,absolute_slack_ms=0)["status"]=="OBSERVED_BUDGET_EXCEEDED"
+    for bad in (profile("b"*40,[1,2]),profile("b"*40,[1,2,3,4,5],skipped=1),profile("b"*40,[1,2,3,4,5],files=11),profile("b"*40,[1,2,3,4,float("nan")])):
+        with pytest.raises(ValueError):compare_profiles(before,bad)
+    with pytest.raises(ValueError):compare_profiles(before,after,max_regression_pct=-1)
+
+def test_contract_loader_rejects_duplicate_and_removed_request_fields():
+    from veriops.contract_compatibility import parse,compare
+    with pytest.raises(ValueError,match="Duplicate"):
+        parse('openapi: "3.0.0"\npaths: {}\npaths: {}\n')
+    def spec(properties):
+        return {"openapi":"3.0.0","paths":{"/orders":{"post":{"requestBody":{"content":{"application/json":{"schema":{"type":"object","properties":properties}}}},"responses":{"200":{"description":"ok"}}}}}}
+    old=spec({"name":{"type":"string"},"note":{"type":"string"}})
+    new=spec({"name":{"type":"string"}})
+    assert any(row["rule_id"]=="CONTRACT_PROPERTY" and "/request/" in row["location"] for row in compare(old,new)["findings"])
