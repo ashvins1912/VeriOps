@@ -42,7 +42,8 @@ def audit(root,ref):
     with analysis_scope(root,ref):
         _,items,skip=tracked(root,ref,lambda p:p==MANIFEST)
         if len(items)!=1 or skip:return incomplete("explicit_policy_missing")
-        try:policy=parse_policy(items[0][1])
+        policy_source=items[0][1]
+        try:policy=parse_policy(policy_source)
         except (ValueError,TypeError,RecursionError):return incomplete("invalid_policy")
         config=policy["orchestrator"];paths={config["file"]}|{s["file"] for s in policy["stores"]}
         _,items,skip=tracked(root,ref,lambda p:p in paths);sources=dict(items)
@@ -61,7 +62,7 @@ def audit(root,ref):
                 sensitive=[n for name,n in columns.items() if classification(name) in {"PII","PCI","AUTH_SECRET"}]
                 if not sensitive:continue
                 call=store["purge_call"];seen=call in calls
-                evidence={"kind":"LineageTrace","probe_id":"compliance_verifier:1:ERASURE_DECLARED_COVERAGE","coordinates":[source_ref("SERVICE",config["file"],source,calls.get(call,fn.lineno)),*sensitive],"table":store["table"],"declared_purge_call":call,"direct_call_observed":seen,"policy_text_sha256":source_ref("POLICY",MANIFEST,tracked(root,ref,lambda p:p==MANIFEST)[1][0][1],1)["source_text_sha256"]}
+                evidence={"kind":"LineageTrace","probe_id":"compliance_verifier:1:ERASURE_DECLARED_COVERAGE","coordinates":[source_ref("SERVICE",config["file"],source,calls.get(call,fn.lineno)),*sensitive],"table":store["table"],"declared_purge_call":call,"direct_call_observed":seen,"policy_text_sha256":source_ref("POLICY",MANIFEST,policy_source,1)["source_text_sha256"]}
                 evidence=redact_data(evidence)
                 proof={**evidence,"artifact_sha256":digest(evidence)}
                 observations.append(proof)
