@@ -72,6 +72,40 @@ jobs:
                       "tar_meets_reported_floor": version(tar["version"]) >= (8, 0, 2),
                       "registry_integrity": digest, "archive_sha256": hashlib.sha256(raw).hexdigest()}
 
+          def tar_candidate():
+              # Inspect the exact scanner-reported fixed version, not a floating npm release.
+              v = "8.0.2"
+              meta = json.loads(fetch("https://registry.npmjs.org/tar/" + v, "registry.npmjs.org", 2**20))
+              if (meta["name"], meta["version"]) != ("tar", v):
+                  raise ValueError("Unexpected tar package")
+              url = "https://registry.npmjs.org/tar/-/tar-" + v + ".tgz"
+              if meta["dist"]["tarball"] != url:
+                  raise ValueError("Unexpected tar distribution URL")
+              raw = fetch(url, "registry.npmjs.org", 8 * 2**20)
+              integrity = "sha512-" + base64.b64encode(hashlib.sha512(raw).digest()).decode("ascii")
+              if integrity != meta["dist"]["integrity"]:
+                  raise ValueError("Tar registry integrity mismatch")
+              manifest = None
+              total = count = 0
+              with tarfile.open(fileobj=io.BytesIO(raw), mode="r|gz") as archive:
+                  for member in archive:
+                      total += member.size
+                      count += 1
+                      if total > 32 * 2**20 or count > 10000:
+                          raise ValueError("Tar archive inspection budget")
+                      if member.name == "package/package.json":
+                          if manifest is not None or not member.isfile() or member.size > 2**20:
+                              raise ValueError("Invalid manifest")
+                          manifest = json.load(archive.extractfile(member))
+              if not manifest or (manifest.get("name"), manifest.get("version")) != ("tar", v):
+                  raise ValueError("Tar manifest identity mismatch")
+              return {"version": v, "registry_integrity": integrity,
+                      "archive_sha256": hashlib.sha256(raw).hexdigest(),
+                      "dependencies": manifest.get("dependencies", {}),
+                      "engines": manifest.get("engines", {}),
+                      "exports": manifest.get("exports"),
+                      "scope": "Exact candidate bytes inspected; compatibility with bundled npm is unverified."}
+
           def pip_candidate():
               metadata = json.loads(fetch("https://pypi.org/pypi/pip/json", "pypi.org", 8 * 2**20))
               v = metadata["info"]["version"]
@@ -104,13 +138,13 @@ jobs:
                           bool(entries) and bool(components) and all(version(x) >= (78, 1, 1) for x in versions)}
 
           result = {"scope": "Discovery only: registry digests are not reviewed pins; no execution, installation, scanner clearance or compatibility established."}
-          for name, probe in (("npm", npm_candidate), ("pip", pip_candidate)):
+          for name, probe in (("npm", npm_candidate), ("pip", pip_candidate), ("tar", tar_candidate)):
               try:
                   result[name] = probe()
               except Exception as exc:
                   result[name] = {"error_type": type(exc).__name__}
           print(json.dumps(result, sort_keys=True, indent=2))
-          if any("error_type" in result[name] for name in ("npm", "pip")):
+          if any("error_type" in result[name] for name in ("npm", "pip", "tar")):
               raise SystemExit(1)
           PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
