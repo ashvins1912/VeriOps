@@ -6,6 +6,7 @@ Never executes repository source or publishes inferred remediation.
 import ast
 import hashlib
 import re
+import subprocess
 from pathlib import PurePosixPath
 from .analysis_context import analysis_scope
 from .assurance_models import VeriOpsAnalyzer,digest
@@ -102,6 +103,19 @@ class IncidentAnalyzer(VeriOpsAnalyzer):
                 if skip or len(items)!=1:raise ValueError("Manifest required.")
                 spec=_decode(items[0][1])
                 if not isinstance(spec,dict) or set(spec)!={"frame","reviewed_contract"}:raise ValueError("Invalid incident manifest.")
-                return synthesize(root,revision,spec["frame"],spec["reviewed_contract"])
-            except (ValueError,TypeError,KeyError,SyntaxError,RecursionError):
+                if not isinstance(spec["frame"],dict) or set(spec["frame"])!={"revision","file","line","exception"}:
+                    raise ValueError("Only sanitized frame metadata may be committed.")
+                frame=sanitize_frame(spec["frame"])
+                origin=frame["revision"]
+                from .projects import git
+                # The manifest can be committed after the incident. Preserve the
+                # original revision identity and require unchanged frame bytes.
+                git(root,"merge-base","--is-ancestor",origin,revision)
+                _,old,old_skip=tracked(root,origin,lambda p:p==frame["file"])
+                _,new,new_skip=tracked(root,revision,lambda p:p==frame["file"])
+                if old_skip or new_skip or len(old)!=1 or old!=new:
+                    raise ValueError("Incident frame differs from selected source.")
+                result=synthesize(root,origin,frame,spec["reviewed_contract"])
+                return {**result,"revision":revision,"incident_source_revision":origin}
+            except (ValueError,TypeError,KeyError,SyntaxError,RecursionError,subprocess.SubprocessError):
                 return {"revision":revision,"analyzer":self.name,"analyzer_version":VERSION,"kind":"SynthesizedIncidentTest","findings":[],"status":"REPRODUCTION_REQUIRED","production_approved":False,"red_verified":False,"green_verified":False,"coverage":"Missing or unsupported reviewed sanitized incident metadata. No raw trace persisted and no test synthesized."}
