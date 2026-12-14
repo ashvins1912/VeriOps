@@ -4,25 +4,31 @@ from .adversarial_qa import evaluate_bola
 import re
 
 def run(revision):
-    from fastapi import FastAPI,HTTPException,Header
-    from fastapi.testclient import TestClient
-    from pydantic import BaseModel,ConfigDict,Field
+    from starlette.applications import Starlette
+    from starlette.exceptions import HTTPException
+    from starlette.responses import JSONResponse
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
     if type(revision) is not str or not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}",revision):raise ValueError("Immutable revision required.")
-    app=FastAPI();state={"tenant":"qa-a","count":0}
+    state={"tenant":"qa-a","count":0}
     contexts={"owner":("qa-a","operator"),"foreign":("qa-b","operator"),"admin":("qa-a","admin")}
-    class Change(BaseModel):
-        model_config=ConfigDict(extra="forbid",strict=True)
-        count:int=Field(ge=1,le=10)
     def authorize(context,admin=False):
         tenant,role=contexts.get(context,("",""))
         if tenant!=state["tenant"]:raise HTTPException(404)
         if admin and role!="admin":raise HTTPException(403)
-    @app.get("/fixture/item")
-    def read(x_fixture_context:str=Header()):
-        authorize(x_fixture_context);return {"count":state["count"]}
-    @app.post("/fixture/item")
-    def mutate(change:Change,x_fixture_context:str=Header()):
-        authorize(x_fixture_context,True);state["count"]=change.count;return {"count":state["count"]}
+    async def read(request):
+        authorize(request.headers.get("x-fixture-context",""))
+        return JSONResponse({"count":state["count"]})
+    async def mutate(request):
+        authorize(request.headers.get("x-fixture-context",""),True)
+        try:change=await request.json()
+        except ValueError:raise HTTPException(422) from None
+        if type(change) is not dict or set(change)!={"count"} or type(change["count"]) is not int or not 1<=change["count"]<=10:raise HTTPException(422)
+        state["count"]=change["count"]
+        return JSONResponse({"count":state["count"]})
+    async def error(request,exc):
+        return JSONResponse({"status":exc.status_code},status_code=exc.status_code)
+    app=Starlette(routes=[Route("/fixture/item",read,methods=["GET"]),Route("/fixture/item",mutate,methods=["POST"])],exception_handlers={HTTPException:error})
     # All requests are fixed and relative; the TestClient ASGI transport
     # dispatches in process, not via DNS, HTTP proxy or external socket.
     allow={("GET","/fixture/item"),("POST","/fixture/item")}
