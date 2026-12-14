@@ -20,7 +20,7 @@ def setup():
     doc=PolicyDocument(key_id="policy",policy_id="tools",generation=1,issued_at=100,expires_at=1000,scope=scope,payload=policy)
     message=signing_bytes(doc)
     raw=SignedPolicy(document=doc,document_sha256=sha256(message).hexdigest(),signature_hex=policy_key.sign(message).hex()).model_dump_json().encode()
-    fw=AgentFirewall(raw,signer=signer,scope=scope,policy_id="tools",minimum_generation=1,now=150,approval_key=pub(approval_key),approval_issuer="reviewer")
+    fw=AgentFirewall(raw,signer=signer,scope=scope,policy_id="tools",minimum_generation=1,now=150,approval_key=pub(approval_key),approval_issuer="reviewer",rag_tools=("search",))
     p=Principal("t1","u1","qa")
     r=Request("r1","refund","t1","u1",1,500,"b"*64)
     def approval(request,**patch):
@@ -43,6 +43,7 @@ def test_rag_exact_filters(setup):
     fw,p,r,_=setup
     r=replace(r,tool="search",kind="rag",amount_minor=0,filters=(("tenant_id","t1"),("user_id","u1")))
     assert fw.decide(p,r,now=150)["allowed"]
+    assert fw.decide(p,replace(r,request_id="wrong-kind",kind="tool",filters=()),now=150)["reason"]=="TOOL_KIND_MISMATCH"
     for filters in ((),(("tenant_id","t1"),),(("tenant_id","t2"),("user_id","u1")),(("tenant_id","t1"),("tenant_id","t1"))):
         assert fw.decide(p,replace(r,request_id="next",filters=filters),now=150)["reason"]=="RAG_SCOPE_REQUIRED"
 
@@ -78,3 +79,29 @@ def test_latency_measurement(setup,capsys):
         print("VERIOPS_AGENTIC_LATENCY "+json.dumps({"samples":2000,"workers":4,"p99_ms":p99,"max_ms":times[-1]/1e6,"scope":"in-process preverified policy, no external adapters"}))
     # Measure and report; the integrated T-31 latency gate is separate.
     assert p99>=0
+
+
+def test_invalid_context_and_expiry(setup):
+    fw,p,r,_=setup
+    assert fw.decide(p,replace(r,kind=[]),now=150)["reason"]=="INVALID_CONTEXT"
+    assert fw.decide(p,replace(r,filters=(("key","x"*97),)),now=150)["reason"]=="INVALID_FILTER"
+    assert fw.decide(p,r,now=1000)["reason"]=="POLICY_EXPIRED"
+    assert fw.decide(p,r,now=149)["reason"]=="CLOCK_ROLLBACK"
+
+def test_signed_approval_latency(setup,capsys):
+    fw,p,r,sign=setup
+    cases=[]
+    for i in range(500):
+        request=replace(r,request_id="approved-"+str(i),records=3)
+        a,s=sign(request,approval_id="approval-"+str(i))
+        cases.append((request,a,s))
+    def sample(case):
+        request,a,s=case
+        start=perf_counter_ns()
+        result=fw.decide(p,request,now=150,approval=a,signature=s)
+        return perf_counter_ns()-start,result["allowed"]
+    with ThreadPoolExecutor(max_workers=4) as pool:rows=list(pool.map(sample,cases))
+    assert all(ok for _,ok in rows)
+    times=sorted(t for t,_ in rows)
+    with capsys.disabled():
+        print("VERIOPS_AGENTIC_APPROVAL_LATENCY "+json.dumps({"samples":500,"workers":4,"p99_ms":times[494]/1e6,"max_ms":times[-1]/1e6,"scope":"in-process decision including Ed25519 approval verification"}))
