@@ -1,7 +1,7 @@
 name: Synthetic runtime boundary benchmark
 on:
   push:
-    branches: [hardening/runtime-boundary-benchmark]
+    branches: [hardening/runtime-boundary-benchmark, hardening/runtime-boundary-latest-main]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 permissions:
