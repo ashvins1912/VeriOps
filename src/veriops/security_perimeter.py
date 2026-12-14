@@ -16,6 +16,8 @@ RULES=(
     ("CSP_UNSAFE_DIRECTIVE","MEDIUM",re.compile(r"(?i)\b(?:content-security-policy|content_security_policy)\b.*(?:unsafe-inline|unsafe-eval)"),"Explicit permissive CSP directive; review the effective policy and nonce/hash restrictions."),
     ("COOKIE_SECURE_DISABLED","HIGH",re.compile(r"(?i)\b(?:server\.servlet\.session\.cookie\.secure|cookie_secure|session_cookie_secure)\s*[:=]\s*false\b"),"Explicit session cookie Secure flag disabled."),
     ("COOKIE_HTTPONLY_DISABLED","MEDIUM",re.compile(r"(?i)\b(?:server\.servlet\.session\.cookie\.http-only|cookie_httponly|session_cookie_httponly)\s*[:=]\s*false\b"),"Explicit session cookie HttpOnly flag disabled."),
+    ("NGINX_COOKIE_FLAG_DISABLED","HIGH",re.compile(r"(?i)^\s*proxy_cookie_flags\s+[^;]+\b(?:nosecure|nohttponly)\b[^;]*;\s*$"),"Explicit disabled upstream cookie security flag; review intended cookie scope."),
+    ("DEBUG_ROUTE_DECLARED","MEDIUM",re.compile(r"(?i)^\s*location\s+=\s*/(?:actuator|swagger-ui|\.env|debug)(?:/[^\s{]*)?\s*\{\s*$"),"Explicit debug route declaration; effective access control is not proven."),
     ("COOKIE_SAMESITE_NONE","MEDIUM",re.compile(r"""(?i)\b(?:server\.servlet\.session\.cookie\.same-site|session_cookie_samesite)\s*[:=]\s*['"]?none\b"""),"Explicit SameSite=None requires review of the cross-site session policy."),
 )
 def selected(path):
@@ -112,14 +114,26 @@ def review_http_headers(raw):
     if not csp:add("CSP_MISSING","MEDIUM")
     elif any(re.search(r"(?i)(?:^|[\s;])'(?:unsafe-inline|unsafe-eval)'(?:$|[\s;])",v) for v in csp):add("CSP_UNSAFE_DIRECTIVE","MEDIUM")
     frame=single("x-frame-options")
-    if (frame is None or frame.upper() not in {"DENY","SAMEORIGIN"}) and not any(re.search(r"(?i)(?:^|;)\s*frame-ancestors\s+[^;]+",v) for v in csp):
+    frame_directives=[m.strip().lower() for v in csp for m in re.findall(r"(?i)(?:^|;)\s*frame-ancestors\s+([^;]+)",v)]
+    restricted=any(v in {"\'none\'","\'self\'"} for v in frame_directives)
+    if (frame is None or frame.upper() not in {"DENY","SAMEORIGIN"}) and not restricted:
         add("FRAME_POLICY_NOT_OBSERVED","MEDIUM")
     origin=single("access-control-allow-origin");credentials=single("access-control-allow-credentials")
-    if origin=="*":add("CORS_WILDCARD_CREDENTIALS" if credentials=="true" else "CORS_WILDCARD","MEDIUM")
+    if origin=="*":add("CORS_WILDCARD_CREDENTIALS" if credentials is not None and credentials.lower()=="true" else "CORS_WILDCARD","MEDIUM")
     cookies=fields.get("set-cookie",[])
     counts={"observed":len(cookies),"secure_missing":0,"httponly_missing":0,"samesite_strict_or_lax_missing":0}
     for value in cookies:
-        attributes=[v.strip().lower() for v in value.split(";")[1:] if v.strip()]
+        pieces=value.split(";")
+        cookie_name,sep,_=pieces[0].strip().partition("=")
+        if not sep or not re.fullmatch(r"[!#$%&\'*+.^_`|~0-9A-Za-z-]+",cookie_name):raise ValueError("Invalid Set-Cookie name.")
+        attributes=[v.strip().lower() for v in pieces[1:] if v.strip()]
+        names=[v.split("=",1)[0].strip() for v in attributes]
+        if len(names)!=len(set(names)):raise ValueError("Ambiguous duplicate cookie attribute.")
+        same=[v for v in attributes if v.split("=",1)[0].strip()=="samesite"]
+        if same and not re.fullmatch(r"samesite\s*=\s*(strict|lax|none)",same[0]):add("COOKIE_SAMESITE_INVALID","MEDIUM")
+        if same and re.fullmatch(r"samesite\s*=\s*none",same[0]) and "secure" not in attributes:add("COOKIE_SAMESITE_NONE_WITHOUT_SECURE","HIGH")
+        if cookie_name.startswith("__Secure-") and "secure" not in attributes:add("COOKIE_SECURE_PREFIX_INVALID","MEDIUM")
+        if cookie_name.startswith("__Host-") and ("secure" not in attributes or "path=/" not in attributes or "domain" in names):add("COOKIE_HOST_PREFIX_INVALID","MEDIUM")
         counts["secure_missing"]+=int("secure" not in attributes)
         counts["httponly_missing"]+=int("httponly" not in attributes)
         counts["samesite_strict_or_lax_missing"]+=int(not any(re.fullmatch(r"samesite\s*=\s*(strict|lax)",v) for v in attributes))
@@ -230,6 +244,7 @@ def inspect_local_tls(policy_path,policy_sha256):
         return {"policy_sha256":policy_sha256,"status":"rate_limited","coverage":"Process-local one-token probe budget."}
     context=ssl.create_default_context()
     context.minimum_version=ssl.TLSVersion.TLSv1_2
+    context.hostname_checks_common_name=False
     result={"policy_sha256":policy_sha256,"status":"unverified","coverage":"Single standard verified TLS handshake; no claim about other protocols, cipher support or application security."}
     try:
         family=socket.AF_INET6 if address=="::1" else socket.AF_INET
@@ -238,9 +253,11 @@ def inspect_local_tls(policy_path,policy_sha256):
             stream.connect((address,port))
             with context.wrap_socket(stream,server_hostname=hostname) as tls:
                 cert=tls.getpeercert()
+                if not cert.get("subjectAltName"):
+                    raise ValueError("Subject alternative name evidence required.")
                 expires=ssl.cert_time_to_seconds(cert["notAfter"])
                 days=int((expires-time.time())//86400)
-                result.update(status="verified",protocol=tls.version(),cipher=tls.cipher()[0],certificate_sha256=hashlib.sha256(tls.getpeercert(binary_form=True)).hexdigest(),days_to_expiry=days,expires_within_30_days=days<30,expiry_severity="CRITICAL" if days<7 else "MEDIUM" if days<30 else "INFO")
+                result.update(status="verified",san_hostname_verified=True,protocol=tls.version(),cipher=tls.cipher()[0],certificate_sha256=hashlib.sha256(tls.getpeercert(binary_form=True)).hexdigest(),days_to_expiry=days,expires_within_30_days=days<30,expiry_severity="CRITICAL" if days<7 else "MEDIUM" if days<30 else "INFO")
                 if inspect_http:
                     try:result["http_headers"]=_inspect_headers(tls,hostname,port,timeout)
                     except (OSError,ValueError):
