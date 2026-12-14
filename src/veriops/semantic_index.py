@@ -1,6 +1,6 @@
 """Revision-bound structural index with conservative Python import resolution."""
 import ast
-from collections import defaultdict,deque
+from collections import Counter,defaultdict,deque
 import hashlib
 import re
 from pathlib import PurePosixPath
@@ -9,12 +9,51 @@ from .projects import git,revision
 from .analysis_context import analysis_scope,parse_source
 from .security import redact_data
 
-VERSION="semantic-v1"
+VERSION="semantic-v2"
 def module_name(path):
     parts=list(PurePosixPath(path).with_suffix("").parts)
     if parts and parts[0]=="src":parts.pop(0)
     if parts and parts[-1]=="__init__":parts.pop()
     return ".".join(parts)
+
+class _BindingWrites(ast.NodeVisitor):
+    """Conservative binding inventory; nested scopes are not module writes."""
+    def __init__(self):
+        self.counts=Counter()
+        self.wildcard=False
+    def visit_Name(self,node):
+        if isinstance(node.ctx,(ast.Store,ast.Del)):self.counts[node.id]+=1
+    def visit_FunctionDef(self,node):
+        self.counts[node.name]+=1
+    visit_AsyncFunctionDef=visit_FunctionDef
+    visit_ClassDef=visit_FunctionDef
+    def visit_Lambda(self,node):
+        pass
+    def visit_Import(self,node):
+        for alias in node.names:self.counts[alias.asname or alias.name.split(".")[0]]+=1
+    visit_ImportFrom=visit_Import
+    def visit_ExceptHandler(self,node):
+        if node.name:self.counts[node.name]+=1
+        self.generic_visit(node)
+    def visit_MatchAs(self,node):
+        if node.name:self.counts[node.name]+=1
+        self.generic_visit(node)
+    visit_MatchStar=visit_MatchAs
+    def visit_MatchMapping(self,node):
+        if node.rest:self.counts[node.rest]+=1
+        self.generic_visit(node)
+    def visit_alias(self,node):
+        pass
+
+def _module_bindings(tree):
+    writes=_BindingWrites()
+    writes.visit(tree)
+    # A wildcard import can introduce unknown bindings, including overwrites.
+    wildcard=any(isinstance(n,ast.ImportFrom) and any(a.name=="*" for a in n.names)
+                 for n in ast.walk(tree))
+    functions={n.name for n in tree.body if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef))
+               and writes.counts[n.name]==1 and not n.decorator_list and not wildcard}
+    return writes.counts,functions,wildcard
 
 def index(root,ref=None,compiler_cache=None):
     ref=ref or revision(root)
@@ -39,9 +78,11 @@ def _index(root,ref,compiler_cache=None):
     def resolve(name):
         matches=modules.get(name,[])
         return matches[0] if len(matches)==1 else None
+    module_bindings={path:_module_bindings(tree) for path,tree in trees.items()}
     for path,tree in trees.items():
         bindings={};local={}
-        rebound={x.id for n in tree.body if isinstance(n,(ast.Assign,ast.AnnAssign,ast.AugAssign)) for x in ast.walk(n) if isinstance(x,ast.Name) and isinstance(x.ctx,ast.Store)}
+        writes,safe_functions,wildcard=module_bindings[path]
+        rebound={name for name,count in writes.items() if count!=1}
         for n in tree.body:
             if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)):
                 local.setdefault(n.name,[]).append(n)
@@ -53,19 +94,26 @@ def _index(root,ref,compiler_cache=None):
                     target=resolve(alias.name)
                     if target:
                         edges.add((path,target))
-                        if alias.asname or "." not in alias.name:bindings[alias.asname or alias.name]=(target,None)
+                        if (alias.asname or "." not in alias.name) and writes[alias.asname or alias.name]==1 and not wildcard:bindings[alias.asname or alias.name]=(target,None)
             elif isinstance(n,ast.ImportFrom):
                 pkg=module_name(path).split(".")
                 if not path.endswith("/__init__.py") and path!="__init__.py":pkg=pkg[:-1]
-                if n.level and n.level>len(pkg)+1:continue
+                if n.level and n.level>len(pkg):continue
                 prefix=".".join(pkg[:len(pkg)-n.level+1]) if n.level else ""
                 mod=".".join(x for x in (prefix,n.module or "") if x)
                 for alias in n.names:
                     target=resolve(mod)
                     if target and alias.name!="*":
-                        edges.add((path,target));bindings[alias.asname or alias.name]=(target,alias.name)
+                        edges.add((path,target))
+                        if writes[alias.asname or alias.name]==1 and not wildcard:bindings[alias.asname or alias.name]=(target,alias.name)
                     sub=resolve(".".join(x for x in (mod,alias.name) if x))
-                    if sub:edges.add((path,sub));bindings[alias.asname or alias.name]=(sub,None)
+                    if sub:
+                        edges.add((path,sub))
+                        if writes[alias.asname or alias.name]==1 and not wildcard:
+                            # If a package exports a name and also has a same-name submodule,
+                            # static evidence cannot distinguish their runtime binding.
+                            if target and alias.name in module_bindings[target][0]:bindings.pop(alias.asname or alias.name,None)
+                            else:bindings[alias.asname or alias.name]=(sub,None)
         for name,defs in local.items():
             if len(defs)!=1:continue
             fn=defs[0]
@@ -74,6 +122,10 @@ def _index(root,ref,compiler_cache=None):
             shadow|={n.id for n in ast.walk(fn) if isinstance(n,ast.Name) and isinstance(n.ctx,ast.Store)}
             shadow|={a.asname or a.name.split(".")[0] for n in ast.walk(fn) if isinstance(n,(ast.Import,ast.ImportFrom)) for a in n.names}
             shadow|=rebound
+            if wildcard:shadow|=set(writes)
+            for body_node in fn.body:
+                writes_in_fn=_BindingWrites();writes_in_fn.visit(body_node)
+                shadow|=set(writes_in_fn.counts)
             shadow|={n.name for n in ast.walk(fn) if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)) and n is not fn}
             nodes=list(fn.body)
             while nodes:
@@ -83,19 +135,19 @@ def _index(root,ref,compiler_cache=None):
                 if not isinstance(n,ast.Call):continue
                 target=None
                 if isinstance(n.func,ast.Name) and n.func.id not in shadow:
-                    if n.func.id in local and len(local[n.func.id])==1:target=(path,n.func.id)
+                    if n.func.id in safe_functions:target=(path,n.func.id)
                     elif n.func.id in bindings:target=bindings[n.func.id]
                 elif isinstance(n.func,ast.Attribute) and isinstance(n.func.value,ast.Name) and n.func.value.id not in shadow:
                     bound=bindings.get(n.func.value.id)
                     if bound and bound[1] is None:target=(bound[0],n.func.attr)
-                if target and target[1] and any(isinstance(t,(ast.FunctionDef,ast.AsyncFunctionDef)) and t.name==target[1] for t in trees[target[0]].body) and sum(isinstance(t,(ast.FunctionDef,ast.AsyncFunctionDef)) and t.name==target[1] for t in trees[target[0]].body)==1:
+                if target and target[1] in module_bindings[target[0]][1]:
                     if len(calls)<10000:calls.append({"file":path,"line":n.lineno,"caller":name,"target_file":target[0],"target_symbol":target[1],"evidence":"direct_static_candidate"})
                     else:unresolved+=1
                 else:unresolved+=1
     from .compiler_index import compiler_index
     compiled=compiler_index(items,compiler_cache,str(root))
     edges.update((edge["from"],edge["to"]) for edge in compiled["dependencies"])
-    return redact_data({"revision":ref,"version":VERSION,"compiler_index":compiled,"files":sorted(trees),"symbols":symbols[:10000],"lexical_symbols":hints,"imports":[{"from":a,"to":b} for a,b in sorted(edges)],"calls":calls,"unresolved_calls":unresolved,"parse_errors":errors,"skipped":skipped,"coverage":"Python direct top-level functions and imports plus optional explicit compiler-derived Java/TS imports; dynamic dispatch, runtime binding and full CFG/dataflow are not resolved."})
+    return redact_data({"revision":ref,"version":VERSION,"compiler_index":compiled,"files":sorted(trees),"symbols":symbols[:10000],"lexical_symbols":hints,"imports":[{"from":a,"to":b} for a,b in sorted(edges)],"calls":calls,"unresolved_calls":unresolved,"parse_errors":errors,"skipped":skipped,"coverage":"Python conservative unambiguous direct top-level calls and imports plus optional explicit compiler-derived Java/TS imports; reassignment, wildcard imports, decorators, dynamic dispatch, runtime binding and full CFG/dataflow are not resolved."})
 
 def affected(root,base,ref=None,indexer=None):
     if not isinstance(base,str) or not re.fullmatch(r"[a-f0-9]{40}",base):raise ValueError("Full base commit SHA required.")
