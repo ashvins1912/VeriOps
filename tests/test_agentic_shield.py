@@ -1,0 +1,107 @@
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from hashlib import sha256
+from time import perf_counter_ns
+import json
+import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from veriops.agentic_shield import AgentFirewall,Principal,Request,request_digest
+from veriops.runtime_contracts import AgentToolPolicy,ToolPermission,RuntimeScope,TrustedSigner,PolicyDocument,SignedPolicy,canonical,signing_bytes
+
+@pytest.fixture
+def setup():
+    policy_key=Ed25519PrivateKey.generate();approval_key=Ed25519PrivateKey.generate()
+    pub=lambda k:k.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)
+    scope=RuntimeScope(revision="a"*40,deployment_id="qa",service_id="orders",tenant_id="t1")
+    signer=TrustedSigner(key_id="policy",public_key_hex=pub(policy_key).hex(),purpose="agent_tool_policy",deployment_id="qa",service_id="orders",tenant_id="t1")
+    policy=AgentToolPolicy(permissions=(ToolPermission(role="qa",tool="refund",max_records=10,max_amount_minor=10000,approval_over_records=2,approval_over_amount_minor=1000),
+        ToolPermission(role="qa",tool="search",max_records=20,max_amount_minor=0,approval_over_records=20,approval_over_amount_minor=0)))
+    doc=PolicyDocument(key_id="policy",policy_id="tools",generation=1,issued_at=100,expires_at=1000,scope=scope,payload=policy)
+    message=signing_bytes(doc)
+    raw=SignedPolicy(document=doc,document_sha256=sha256(message).hexdigest(),signature_hex=policy_key.sign(message).hex()).model_dump_json().encode()
+    fw=AgentFirewall(raw,signer=signer,scope=scope,policy_id="tools",minimum_generation=1,now=150,approval_key=pub(approval_key),approval_issuer="reviewer",rag_tools=("search",))
+    p=Principal("t1","u1","qa")
+    r=Request("r1","refund","t1","u1",1,500,"b"*64)
+    def approval(request,**patch):
+        body={"version":1,"issuer":"reviewer","approval_id":"a1","approver_id":"u2","policy_sha256":sha256(raw).hexdigest(),
+              "request_sha256":request_digest(p,request),"issued_at":140,"expires_at":200,**patch}
+        return body,approval_key.sign(b"VeriOps/agent-approval/v1\x00"+canonical(body))
+    return fw,p,r,approval
+
+def test_default_deny_scope_role_limits(setup):
+    fw,p,r,_=setup
+    assert fw.decide(p,r,now=150)["allowed"]
+    assert fw.decide(p,r,now=150)["reason"]=="REPLAY"
+    for patch,reason in [({"tenant_id":"t2"},"TENANT_OR_SUBJECT_MISMATCH"),({"user_id":"u2"},"TENANT_OR_SUBJECT_MISMATCH"),
+        ({"records":11},"HARD_LIMIT"),({"amount_minor":10001},"HARD_LIMIT"),({"amount_minor":True},"INVALID_CONTEXT"),({"tool":"admin"},"TOOL_DENIED")]:
+        result=fw.decide(p,replace(r,request_id="r2",**patch),now=150)
+        assert not result["allowed"] and result["reason"]==reason
+    assert not fw.decide(replace(p,role="viewer"),r,now=150)["allowed"]
+
+def test_rag_exact_filters(setup):
+    fw,p,r,_=setup
+    r=replace(r,tool="search",kind="rag",amount_minor=0,filters=(("tenant_id","t1"),("user_id","u1")))
+    assert fw.decide(p,r,now=150)["allowed"]
+    assert fw.decide(p,replace(r,request_id="wrong-kind",kind="tool",filters=()),now=150)["reason"]=="TOOL_KIND_MISMATCH"
+    for filters in ((),(("tenant_id","t1"),),(("tenant_id","t2"),("user_id","u1")),(("tenant_id","t1"),("tenant_id","t1"))):
+        assert fw.decide(p,replace(r,request_id="next",filters=filters),now=150)["reason"]=="RAG_SCOPE_REQUIRED"
+
+def test_approval_bound_and_single_use_under_concurrency(setup):
+    fw,p,r,sign=setup
+    r=replace(r,records=3)
+    assert fw.decide(p,r,now=150)["reason"]=="APPROVAL_REQUIRED"
+    for patch in ({"approver_id":"u1"},{"expires_at":150},{"request_sha256":"f"*64},{"issuer":"other"}):
+        a,s=sign(r,**patch)
+        assert not fw.decide(p,r,now=150,approval=a,signature=s)["allowed"]
+    a,s=sign(r)
+    assert not fw.decide(p,r,now=150,approval=a,signature=b"x"*64)["allowed"]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        decisions=list(pool.map(lambda _:fw.decide(p,r,now=150,approval=a,signature=s),range(32)))
+    assert sum(x["allowed"] for x in decisions)==1
+    assert all(x["reason"] in {"AUTHORIZED_DECISION","REPLAY"} for x in decisions)
+    other=replace(r,request_id="r2")
+    a,s=sign(other)
+    assert fw.decide(p,other,now=150,approval=a,signature=s)["reason"]=="REPLAY"
+
+def test_latency_measurement(setup,capsys):
+    fw,p,r,_=setup
+    def sample(i):
+        request=replace(r,request_id="req-"+str(i))
+        start=perf_counter_ns()
+        result=fw.decide(p,request,now=150)
+        return perf_counter_ns()-start,result["allowed"]
+    with ThreadPoolExecutor(max_workers=4) as pool:rows=list(pool.map(sample,range(2000)))
+    assert all(ok for _,ok in rows)
+    times=sorted(t for t,_ in rows)
+    p99=times[1979]/1e6
+    with capsys.disabled():
+        print("VERIOPS_AGENTIC_LATENCY "+json.dumps({"samples":2000,"workers":4,"p99_ms":p99,"max_ms":times[-1]/1e6,"scope":"in-process preverified policy, no external adapters"}))
+    # Measure and report; the integrated T-31 latency gate is separate.
+    assert p99>=0
+
+
+def test_invalid_context_and_expiry(setup):
+    fw,p,r,_=setup
+    assert fw.decide(p,replace(r,kind=[]),now=150)["reason"]=="INVALID_CONTEXT"
+    assert fw.decide(p,replace(r,filters=(("key","x"*97),)),now=150)["reason"]=="INVALID_FILTER"
+    assert fw.decide(p,r,now=1000)["reason"]=="POLICY_EXPIRED"
+    assert fw.decide(p,r,now=149)["reason"]=="CLOCK_ROLLBACK"
+
+def test_signed_approval_latency(setup,capsys):
+    fw,p,r,sign=setup
+    cases=[]
+    for i in range(500):
+        request=replace(r,request_id="approved-"+str(i),records=3)
+        a,s=sign(request,approval_id="approval-"+str(i))
+        cases.append((request,a,s))
+    def sample(case):
+        request,a,s=case
+        start=perf_counter_ns()
+        result=fw.decide(p,request,now=150,approval=a,signature=s)
+        return perf_counter_ns()-start,result["allowed"]
+    with ThreadPoolExecutor(max_workers=4) as pool:rows=list(pool.map(sample,cases))
+    assert all(ok for _,ok in rows)
+    times=sorted(t for t,_ in rows)
+    with capsys.disabled():
+        print("VERIOPS_AGENTIC_APPROVAL_LATENCY "+json.dumps({"samples":500,"workers":4,"p99_ms":times[494]/1e6,"max_ms":times[-1]/1e6,"scope":"in-process decision including Ed25519 approval verification"}))
