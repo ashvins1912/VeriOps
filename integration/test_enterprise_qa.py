@@ -864,14 +864,36 @@ def test_production_mode_requires_tenant_dsn_and_actual_rls(tmp_path,monkeypatch
     with pytest.raises(RuntimeError,match="restricted tenant DSN"):
         store.validate_production()
     tenant,other=str(uuid4()),str(uuid4())
-    store.provision(tenant,"admin",secrets.token_urlsafe(40))
+    token=secrets.token_urlsafe(40)
+    store.provision(tenant,"admin",token)
     store.provision(other,"admin",secrets.token_urlsafe(40))
     role="production_probe_"+uuid4().hex[:10];password=secrets.token_urlsafe(32)
+    auth_role="auth_probe_"+uuid4().hex[:10];auth_password=secrets.token_urlsafe(32)
     with store.connect() as conn:
         conn.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(sql.Identifier(role),sql.Literal(password)))
+        conn.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(sql.Identifier(auth_role),sql.Literal(auth_password)))
     try:
         store.initialize_rls(role)
+        store.initialize_auth_role(auth_role)
         restricted=Store(DSN,repository_root=tmp_path,tenant_dsn=make_conninfo(DSN,user=role,password=password))
+        with pytest.raises(RuntimeError,match="authentication DSN"):
+            restricted.validate_production()
+        restricted.auth_dsn=make_conninfo(DSN,user=auth_role,password=auth_password)
+        restricted.validate_production()
+        assert restricted.authenticate("Bearer "+token)["tenant_id"]==tenant
+        import psycopg
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            with restricted.auth_connection() as conn:
+                conn.execute("SELECT id FROM projects")
+        with pytest.raises(psycopg.errors.ReadOnlySqlTransaction):
+            with restricted.auth_connection() as conn:
+                conn.execute("UPDATE api_keys SET role='admin'")
+        with store.connect() as conn:
+            conn.execute(sql.SQL("GRANT SELECT ON projects TO {}").format(sql.Identifier(auth_role)))
+        with pytest.raises(RuntimeError,match="lookup scope"):
+            restricted.validate_production()
+        with store.connect() as conn:
+            conn.execute(sql.SQL("REVOKE SELECT ON projects FROM {}").format(sql.Identifier(auth_role)))
         restricted.validate_production()
         with store.connect() as conn:
             conn.execute("INSERT INTO audit_events(tenant_id,actor,action,subject) VALUES (%s,'qa','test','a'),(%s,'qa','test','b')",(tenant,other))
@@ -887,6 +909,8 @@ def test_production_mode_requires_tenant_dsn_and_actual_rls(tmp_path,monkeypatch
                 conn.execute(sql.SQL("ALTER TABLE {} DISABLE ROW LEVEL SECURITY").format(sql.Identifier(table)))
             conn.execute(sql.SQL("DROP OWNED BY {}").format(sql.Identifier(role)))
             conn.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(role)))
+            conn.execute(sql.SQL("DROP OWNED BY {}").format(sql.Identifier(auth_role)))
+            conn.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(auth_role)))
 
 
 def test_production_checkout_cannot_cross_tenant_directory(tmp_path,monkeypatch):

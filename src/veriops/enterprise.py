@@ -155,11 +155,12 @@ def public_run(row):
     return {k:v for k,v in row.items() if k not in {"tenant_id","request_key","fingerprint","lease","lease_until","traceparent","approval_epoch","qa_input"}}
 
 class Store:
-    def __init__(self, dsn, repository_root=None, tenant_dsn=None, oidc=None, tracing=None):
+    def __init__(self, dsn, repository_root=None, tenant_dsn=None, oidc=None, tracing=None, auth_dsn=None):
         if not dsn:
             raise ValueError("VERIOPS_DATABASE_URL is required.")
         self.dsn=dsn
         self.tenant_dsn=tenant_dsn
+        self.auth_dsn=auth_dsn
         from .oidc_auth import configured_verifier
         self.oidc=oidc if oidc is not None else configured_verifier()
         self.tracing=tracing if tracing is not None else configured_trace('veriops-enterprise')
@@ -168,6 +169,46 @@ class Store:
 
     def connect(self):
         return psycopg.connect(self.dsn,row_factory=dict_row,connect_timeout=5)
+
+    @contextmanager
+    def auth_connection(self):
+        if not self.auth_dsn:
+            if self.production:raise RuntimeError("Production requires a dedicated authentication DSN.")
+            with self.connect() as conn:
+                yield conn
+            return
+        with psycopg.connect(self.auth_dsn,row_factory=dict_row,connect_timeout=5) as conn:
+            conn.read_only=True
+            yield conn
+
+    def initialize_auth_role(self,role):
+        """Migration-time grant for an existing dedicated read-only login."""
+        if not isinstance(role,str) or not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}",role):raise ValueError("Invalid authentication database role.")
+        with self.connect() as conn:
+            info=conn.execute("SELECT rolsuper,rolbypassrls,rolcreaterole,rolcreatedb,rolreplication FROM pg_roles WHERE rolname=%s",(role,)).fetchone()
+            if not info or any(info.values()):raise ValueError("Dedicated non-privileged authentication role required.")
+            for table in ("tenants","api_keys","projects","runs","audit_events","candidate_approvals","finding_reviews","workspaces","workspace_projects"):
+                if conn.execute("SELECT pg_has_role(%s,relowner,'MEMBER') AS owner FROM pg_class WHERE oid=%s::regclass",(role,table)).fetchone()["owner"]:
+                    raise ValueError("Authentication role must not own application tables.")
+            conn.execute(sql.SQL("GRANT SELECT ON tenants,api_keys TO {}").format(sql.Identifier(role)))
+
+    def validate_auth_role(self):
+        if not self.auth_dsn:raise RuntimeError("Production requires a dedicated authentication DSN.")
+        with self.auth_connection() as conn:
+            info=conn.execute("SELECT rolsuper,rolbypassrls,rolcreaterole,rolcreatedb,rolreplication FROM pg_roles WHERE rolname=current_user").fetchone()
+            if not info or any(info.values()):raise RuntimeError("Authentication role must be non-privileged.")
+            for table in ("tenants","api_keys","projects","runs","audit_events","candidate_approvals","finding_reviews","workspaces","workspace_projects"):
+                row=conn.execute("""SELECT pg_has_role(relowner,'MEMBER') AS owner,
+                    has_table_privilege(current_user,oid,'SELECT') AS readable,
+                    has_any_column_privilege(current_user,oid,'SELECT') AS column_readable,
+                    has_any_column_privilege(current_user,oid,'INSERT,UPDATE,REFERENCES') OR
+                    has_table_privilege(current_user,oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') AS writable
+                    FROM pg_class WHERE oid=%s::regclass""",(table,)).fetchone()
+                allowed=table in {"tenants","api_keys"}
+                if row["owner"] or row["writable"] or (allowed and not row["readable"]) or (not allowed and (row["readable"] or row["column_readable"])):
+                    raise RuntimeError("Authentication role grants exceed or do not meet lookup scope.")
+            conn.execute("SELECT tenant_id,role,key_id,expires_at FROM api_keys LIMIT 0")
+            conn.execute("SELECT id FROM tenants LIMIT 0")
 
     @contextmanager
     def tenant_connection(self,tenant):
@@ -213,6 +254,7 @@ class Store:
         with self.tenant_connection('__startup_probe__') as conn:
             if conn.execute("SELECT count(*) AS n FROM projects").fetchone()['n']!=0:
                 raise RuntimeError('Tenant scope startup probe failed.')
+        self.validate_auth_role()
 
     def initialize(self):
         with self.connect() as conn:
@@ -244,13 +286,13 @@ class Store:
         token=authorization[7:]
         if not 32<=len(token)<=8192 or not token.isascii():return None
         if len(token)<=256:
-            with self.connect() as conn:
+            with self.auth_connection() as conn:
                 existing=conn.execute("SELECT tenant_id,role,key_id FROM api_keys WHERE digest=%s AND (expires_at>now() OR (expires_at IS NULL AND NOT %s))",(digest(token),self.production)).fetchone()
             if existing:return {**existing,"actor":"key:"+existing["key_id"]}
         if self.oidc is not None and token.count(".")==2:
             mapped=self.oidc.verify(token)
             if mapped is not None:
-                with self.connect() as conn:
+                with self.auth_connection() as conn:
                     if conn.execute("SELECT 1 FROM tenants WHERE id=%s",(mapped["tenant_id"],)).fetchone():
                         return mapped
         return None
@@ -1053,7 +1095,7 @@ def create_app(store,webhook_secret=None,dist=None):
     return app
 
 def configured_store():
-    return Store(os.environ.get("VERIOPS_DATABASE_URL"),os.environ.get("VERIOPS_REPOSITORY_ROOT"),os.environ.get("VERIOPS_TENANT_DATABASE_URL"))
+    return Store(os.environ.get("VERIOPS_DATABASE_URL"),os.environ.get("VERIOPS_REPOSITORY_ROOT"),os.environ.get("VERIOPS_TENANT_DATABASE_URL"),auth_dsn=os.environ.get("VERIOPS_AUTH_DATABASE_URL"))
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
@@ -1061,6 +1103,8 @@ def main():
     sub.add_parser("init")
     rls=sub.add_parser("init-rls")
     rls.add_argument("--role",required=True)
+    auth_role=sub.add_parser("init-auth-role")
+    auth_role.add_argument("--role",required=True)
     tenant=sub.add_parser("key-create")
     tenant.add_argument("tenant")
     tenant.add_argument("--role",choices=sorted(ROLES),required=True)
@@ -1086,6 +1130,8 @@ def main():
         store.initialize()
     elif args.command=="init-rls":
         store.initialize_rls(args.role)
+    elif args.command=="init-auth-role":
+        store.initialize_auth_role(args.role)
     elif args.command=="key-create":
         token=secrets.token_urlsafe(40)
         store.provision(args.tenant,args.role,token,ttl_days=args.ttl_days)

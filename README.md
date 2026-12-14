@@ -233,6 +233,7 @@ Set VERIOPS_ENTERPRISE_SSO_CONFIG to this JSON string in the API environment. En
 | VERIOPS_ALLOWED_GIT_HOSTS / VERIOPS_PRIVATE_GIT_CIDRS | Local exact additional Git hosts/private CIDRs |
 | VERIOPS_DATABASE_URL | Enterprise privileged service DSN; secret |
 | VERIOPS_TENANT_DATABASE_URL | Restricted tenant-facing DB DSN for RLS |
+| VERIOPS_AUTH_DATABASE_URL | Required dedicated read-only authentication lookup DSN in production; initialize existing role with `init-auth-role --role` |
 | VERIOPS_MONITORING_TOKEN | Distinct production service credential for process-wide HTTP metrics |
 | VERIOPS_PRODUCTION_MODE | Set 1 to require RLS and an approved repository root; legacy undated keys and synchronous QA are rejected |
 | VERIOPS_REPOSITORY_ROOT | Approved repository directory |
