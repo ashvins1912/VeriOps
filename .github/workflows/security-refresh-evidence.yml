@@ -1,0 +1,26 @@
+name: Security refresh evidence
+on:
+  workflow_dispatch:
+  push:
+    branches: [hardening/security-evidence-closure]
+    paths: ["scripts/security_refresh_evidence.py", ".github/workflows/security-refresh-evidence.yml"]
+  pull_request:
+    paths: ["scripts/security_refresh_evidence.py", ".github/workflows/security-refresh-evidence.yml"]
+permissions:
+  contents: read
+jobs:
+  refresh-evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Resolve official replacement candidate identities
+        run: python3 scripts/security_refresh_evidence.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: security-refresh-candidates
+          path: refresh-evidence/
+          if-no-files-found: error
