@@ -788,4 +788,28 @@ def test_enterprise_role_import_and_access_lifecycle(tmp_path,monkeypatch):
         assert "synthetic-read-token" not in result.text
         assert client.get("/v1/projects",headers=headers(outside)).json()==[]
         assert any(p["id"]==result.json()["id"] for p in client.get("/v1/projects",headers=qa).json())
+        # Project lifecycle is metadata-only; history stays visible.
+        assert client.patch("/v1/projects/"+project,json={"name":"Renamed"},headers=qa).status_code==403
+        assert client.patch("/v1/projects/"+project,json={"archived":True},headers=headers(outside)).status_code==404
+        updated=client.patch("/v1/projects/"+project,json={"name":"Renamed","refresh":True},headers=admin)
+        assert updated.status_code==200 and updated.json()["revision"]==ref
+        active=client.post("/v1/runs",json=payload,headers=headers(tokens["qa"])).json()["id"]
+        assert client.patch("/v1/projects/"+project,json={"archived":True},headers=admin).status_code==409
+        assert client.post("/v1/runs/"+active+"/cancel",headers=qa).status_code==200
+        archived=client.patch("/v1/projects/"+project,json={"archived":True},headers=admin)
+        assert archived.status_code==200 and archived.json()["archived_at"]
+        assert client.post("/v1/runs",json=payload,headers=headers(tokens["qa"])).status_code==409
+        assert client.get("/v1/runs/"+ident,headers=qa).json()["status"]=="scanned"
+        assert client.patch("/v1/projects/"+project,json={"archived":False},headers=admin).json()["archived_at"] is None
+        page1=client.get("/v1/runs/page",params={"limit":2},headers=qa).json()
+        assert len(page1["items"])==2 and page1["next_cursor"]
+        page2=client.get("/v1/runs/page",params={"limit":2,"before":page1["next_cursor"]},headers=qa).json()
+        assert not {r["id"] for r in page1["items"]}&{r["id"] for r in page2["items"]}
+        assert client.get("/v1/runs/page",params={"before":page1["next_cursor"]},headers=headers(outside)).status_code==404
+        assert all(r["project_id"]==project for r in client.get("/v1/runs/page",params={"query":"Renamed"},headers=qa).json()["items"])
+        ev=client.get("/v1/events/page",params={"limit":2},headers=qa).json()
+        assert ev["next_cursor"] and len(ev["items"])==2
+        ev2=client.get("/v1/events/page",params={"limit":2,"before":ev["next_cursor"]},headers=qa).json()
+        assert max(r["id"] for r in ev2["items"])<min(r["id"] for r in ev["items"])
+
 

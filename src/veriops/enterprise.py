@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS projects (
  UNIQUE(root),
  UNIQUE(installation_id,repo_name)
 );
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ;
 CREATE TABLE IF NOT EXISTS runs (
  id TEXT PRIMARY KEY,
  tenant_id TEXT NOT NULL,
@@ -179,6 +180,7 @@ class Store:
             conn.execute(sql.SQL("GRANT SELECT ON projects,runs,audit_events,candidate_approvals TO {}").format(sql.Identifier(role)))
             conn.execute(sql.SQL("GRANT INSERT ON runs,audit_events TO {}").format(sql.Identifier(role)))
             conn.execute(sql.SQL("GRANT UPDATE(status,error,finished_at,cancel_requested) ON runs TO {}").format(sql.Identifier(role)))
+            conn.execute(sql.SQL("GRANT UPDATE(name,revision,archived_at) ON projects TO {}").format(sql.Identifier(role)))
             conn.execute(sql.SQL("GRANT USAGE ON SEQUENCE audit_events_id_seq TO {}").format(sql.Identifier(role)))
 
     def validate_production(self):
@@ -355,7 +357,24 @@ class Store:
 
     def projects(self,tenant):
         with self.tenant_connection(tenant) as conn:
-            return conn.execute("SELECT id,name,revision,repo_name FROM projects WHERE tenant_id=%s ORDER BY name,id",(tenant,)).fetchall()
+            return conn.execute("SELECT id,name,revision,repo_name,archived_at FROM projects WHERE tenant_id=%s ORDER BY name,id",(tenant,)).fetchall()
+
+    def update_project(self,tenant,project,actor,name=None,archived=None,refresh=False):
+        if name is not None and (not isinstance(name,str) or not 1<=len(name.strip())<=120):raise ValueError("Project name required.")
+        if name is None and archived is None and not refresh:raise ValueError("Select a project change.")
+        with self.tenant_connection(tenant) as conn:
+            conn.execute("SELECT pg_advisory_xact_lock(1283261002,hashtext(%s))",(tenant,))
+            row=conn.execute("SELECT id,name,revision,repo_name,root,archived_at FROM projects WHERE tenant_id=%s AND id=%s FOR UPDATE",(tenant,project)).fetchone()
+            if not row:raise NotFound("Project not found.")
+            if archived is True and conn.execute("SELECT 1 FROM runs WHERE tenant_id=%s AND project_id=%s AND status IN ('queued','running') LIMIT 1",(tenant,project)).fetchone():
+                raise Conflict("Cancel or complete active runs before archiving.")
+            if refresh and (archived is True or (row["archived_at"] is not None and archived is not False)):
+                raise Conflict("Restore the project before refreshing its revision.")
+            ref=require_sha(revision(self.checked_root(row["root"]))) if refresh else row["revision"]
+            updated=conn.execute("""UPDATE projects SET name=%s,revision=%s,archived_at=CASE WHEN %s THEN COALESCE(archived_at,now()) WHEN %s THEN NULL ELSE archived_at END
+                WHERE tenant_id=%s AND id=%s RETURNING id,name,revision,repo_name,archived_at""",(name.strip() if name is not None else row["name"],ref,archived is True,archived is False,tenant,project)).fetchone()
+            self.event(conn,tenant,actor,"project.archived" if archived is True else "project.restored" if archived is False else "project.refreshed" if refresh else "project.renamed",project)
+            return updated
 
     def candidate_approval(self,tenant,project,ref,approve=True):
         """Local administrator only; never an API or model-granted authorization."""
@@ -395,12 +414,13 @@ class Store:
         with self.tenant_connection(tenant) as conn:
             # Tenant advisory lock avoids granting tenant roles access to the tenants table.
             conn.execute("SELECT pg_advisory_xact_lock(1283261002,hashtext(%s))",(tenant,))
-            if not conn.execute("SELECT 1 FROM projects WHERE tenant_id=%s AND id=%s",(tenant,project)).fetchone():
-                raise NotFound("Project not found.")
+            registered=conn.execute("SELECT archived_at FROM projects WHERE tenant_id=%s AND id=%s",(tenant,project)).fetchone()
+            if not registered:raise NotFound("Project not found.")
             existing=conn.execute("SELECT * FROM runs WHERE tenant_id=%s AND request_key=%s",(tenant,key)).fetchone()
             if existing:
                 if existing["fingerprint"]!=fingerprint:raise Conflict("Idempotency key is bound to a different request.")
                 return public_run(existing)
+            if registered["archived_at"] is not None:raise Conflict("Restore the project before queuing new runs.")
             epoch=None
             if kind=="candidate":
                 image=candidate_image()
@@ -436,6 +456,31 @@ class Store:
     def runs(self,tenant):
         with self.tenant_connection(tenant) as conn:
             return [public_run(r) for r in conn.execute("SELECT id,tenant_id,project_id,revision,trigger,pr_number,status,error,attempts,created_at,finished_at,cancel_requested,kind,operation FROM runs WHERE tenant_id=%s ORDER BY created_at DESC,id LIMIT 200",(tenant,)).fetchall()]
+
+    def runs_page(self,tenant,limit=50,before=None,query="",status=""):
+        if type(limit) is not int or not 1<=limit<=100:raise ValueError("Page size must be 1–100.")
+        if len(query)>128 or status not in {"","queued","running","scanned","blocked"}:raise ValueError("Invalid run filter.")
+        with self.tenant_connection(tenant) as conn:
+            args=[tenant,query,query,status,status]
+            clause=""
+            if before:
+                cursor=conn.execute("SELECT created_at,id FROM runs WHERE tenant_id=%s AND id=%s",(tenant,before)).fetchone()
+                if not cursor:raise NotFound("Run cursor not found.")
+                clause=" AND (r.created_at,r.id)<(%s,%s)"
+                args.extend((cursor["created_at"],cursor["id"]))
+            args.append(limit+1)
+            rows=conn.execute("""SELECT r.id,r.tenant_id,r.project_id,r.revision,r.trigger,r.pr_number,r.status,r.error,r.attempts,r.created_at,r.finished_at,r.cancel_requested,r.kind,r.operation
+                FROM runs r JOIN projects p ON p.id=r.project_id AND p.tenant_id=r.tenant_id
+                WHERE r.tenant_id=%s AND (%s='' OR strpos(lower(concat_ws(' ',r.id,r.revision,r.kind,r.operation,p.name)),lower(%s))>0)
+                AND (%s='' OR r.status=%s)"""+clause+" ORDER BY r.created_at DESC,r.id DESC LIMIT %s",args).fetchall()
+        return {"items":[public_run(r) for r in rows[:limit]],"next_cursor":rows[limit-1]["id"] if len(rows)>limit else None}
+
+    def events_page(self,tenant,limit=50,before=None):
+        if type(limit) is not int or not 1<=limit<=100:raise ValueError("Page size must be 1–100.")
+        if before is not None and (type(before) is not int or not 1<=before<=2**63-1):raise ValueError("Invalid event cursor.")
+        with self.tenant_connection(tenant) as conn:
+            rows=conn.execute("SELECT id,actor,action,subject,created_at FROM audit_events WHERE tenant_id=%s AND (%s::bigint IS NULL OR id<%s) ORDER BY id DESC LIMIT %s",(tenant,before,before,limit+1)).fetchall()
+        return {"items":rows[:limit],"next_cursor":rows[limit-1]["id"] if len(rows)>limit else None}
 
     def run(self,tenant,run_id):
         with self.tenant_connection(tenant) as conn:
@@ -602,6 +647,12 @@ class ImportRequest(BaseModel):
     name: str=Field(min_length=1,max_length=120)
     checkout: str=Field(min_length=1,max_length=512)
 
+class ProjectUpdate(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    name:str|None=Field(default=None,min_length=1,max_length=120)
+    archived:bool|None=Field(default=None,strict=True)
+    refresh:bool=Field(default=False,strict=True)
+
 class RemoteImportRequest(BaseModel):
     model_config=ConfigDict(extra="forbid")
     name:str=Field(min_length=1,max_length=120)
@@ -710,6 +761,12 @@ def create_app(store,webhook_secret=None,dist=None):
         try:return store.import_project(p["tenant_id"],body.name,body.checkout,p["actor"])
         except ValueError as exc:raise error(exc) from None
 
+    @app.patch("/v1/projects/{project_id}")
+    def update_project(project_id:str,body:ProjectUpdate,p=Depends(admin)):
+        try:return store.update_project(p["tenant_id"],project_id,p["actor"],body.name,body.archived,body.refresh)
+        except ValueError as exc:raise error(exc) from None
+        except (OSError,subprocess.SubprocessError,RuntimeError):raise HTTPException(409,"Approved checkout is unavailable.") from None
+
     @app.post("/v1/projects/import-remote",status_code=201)
     def import_remote(body:RemoteImportRequest,p=Depends(admin)):
         try:return store.import_remote(p["tenant_id"],body.name,body.url,body.branch,body.access_token,p["actor"])
@@ -754,6 +811,11 @@ def create_app(store,webhook_secret=None,dist=None):
     def runs(p=Depends(principal)):
         return store.runs(p["tenant_id"])
 
+    @app.get("/v1/runs/page")
+    def run_page(limit:int=50,before:str|None=None,query:str="",status:str="",p=Depends(principal)):
+        try:return store.runs_page(p["tenant_id"],limit,before,query,status)
+        except ValueError as exc:raise error(exc) from None
+
     @app.get("/v1/runs/{run_id}")
     def run(run_id:str,p=Depends(principal)):
         try:
@@ -781,6 +843,11 @@ def create_app(store,webhook_secret=None,dist=None):
     @app.get("/v1/events")
     def events(p=Depends(principal)):
         return store.events(p["tenant_id"])
+
+    @app.get("/v1/events/page")
+    def event_page(limit:int=50,before:int|None=None,p=Depends(principal)):
+        try:return store.events_page(p["tenant_id"],limit,before)
+        except ValueError as exc:raise error(exc) from None
 
     @app.post("/v1/webhooks/github",status_code=202)
     async def webhook(request:Request):
