@@ -341,3 +341,23 @@ def test_phi_direct_call_binding_and_argument_negative_controls():
     ):
         assert scan(base+body)==[],body
     assert scan("def helper(value, /):\n    logger.info(value)\ndef route(patient_id):\n    helper(value=patient_id)\n")==[]
+
+
+def test_mutation_authorization_requires_distinct_context_and_effective_control():
+    from veriops.adversarial_qa import evaluate_mutation_authorization
+    from veriops.assurance_models import digest
+    fixture={"fixture_scope":"synthetic","revision":"a"*40,"operation":"cancel",
+        "resource_digest":"b"*64,"owner_context_digest":"c"*64,"restricted_context_digest":"d"*64,
+        "before_state_sha256":"e"*64,"after_denial_sha256":"e"*64,"after_control_sha256":"f"*64,
+        "denied_status":403,"control_status":200}
+    report=evaluate_mutation_authorization(fixture)
+    assert report["verdict"]=="DENIAL_AND_MUTATION_CONTROL_OBSERVED" and report["production_approved"] is False
+    assert report["artifact_sha256"]==digest({k:v for k,v in report.items() if k!="artifact_sha256"})
+    for patch,verdict in [
+        ({"after_control_sha256":"e"*64},"INCONCLUSIVE_CONTROL_NO_STATE_CHANGE"),
+        ({"after_denial_sha256":"f"*64},"OBSERVED_STATE_CHANGED_AFTER_DENIAL"),
+        ({"denied_status":200},"EXPECTED_DENIAL_NOT_OBSERVED"),
+        ({"control_status":404},"INCONCLUSIVE_CONTROL_STATUS")]:
+        assert evaluate_mutation_authorization({**fixture,**patch})["verdict"]==verdict
+    for patch in ({"restricted_context_digest":"c"*64},{"revision":"main"},{"denied_status":True},{"body":"raw fixture"},{"operation":"https://example.invalid"}):
+        with pytest.raises(ValueError):evaluate_mutation_authorization({**fixture,**patch})
