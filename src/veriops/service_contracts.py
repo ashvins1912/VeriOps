@@ -4,8 +4,8 @@ import re
 from .tracked import tracked
 from .security import redact_data
 PROTOCOLS={"kafka","rabbitmq","grpc","graphql","http"}
-def read_contracts(root):
-    ref,items,skipped=tracked(root,select=lambda p:p=="veriops-contracts.json")
+def read_contracts(root,ref=None):
+    ref,items,skipped=tracked(root,ref=ref,select=lambda p:p=="veriops-contracts.json")
     if not items:return ref,[],False
     try:
         data=json.loads(items[0][1])
@@ -17,10 +17,10 @@ def read_contracts(root):
         return ref,data,not skipped
     except (ValueError,TypeError,KeyError):return ref,[],False
 
-def compare_workspace(registry,ids):
+def compare_workspace(registry,ids,revisions_by_project=None):
     entries=[];coverage={};revisions={};findings=[];edges=[]
     for ident in ids:
-        ref,rows,complete=read_contracts(registry.get(ident)["root"])
+        ref,rows,complete=read_contracts(registry.get(ident)["root"],ref=revisions_by_project[ident] if revisions_by_project is not None else None)
         revisions[ident]=ref;coverage[ident]=complete
         entries.extend({**row,"project":ident} for row in rows)
     for consumer in (x for x in entries if x["role"]=="consumer"):

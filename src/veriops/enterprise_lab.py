@@ -3,8 +3,8 @@ import re
 from .projects import git,inventory
 from .analysis_context import analysis_scope
 
-OPERATIONS=("compliance","defects","semantic-index","impact-analysis","contract-diff","supply-chain","aibom","migrations","topology","benchmark")
-def run(root,ref,operation,base=None):
+OPERATIONS=("compliance","defects","semantic-index","impact-analysis","contract-diff","supply-chain","aibom","migrations","topology","benchmark","integration-gaps","declared-contracts","performance-profile","runtime-shield","jira-verify","incident-guard")
+def run(root,ref,operation,base=None,spec=None):
     if operation not in OPERATIONS:raise ValueError("Unsupported enterprise QA operation.")
     for value in (ref,base) if base is not None else (ref,):
         if not isinstance(value,str) or not re.fullmatch(r"[a-f0-9]{40}",value):raise ValueError("Full immutable commit required.")
@@ -13,6 +13,16 @@ def run(root,ref,operation,base=None):
         except Exception:raise ValueError("Commit unavailable.") from None
     if operation in {"impact-analysis","contract-diff"} and not base:raise ValueError("Base commit required.")
     if base is not None and operation not in {"impact-analysis","contract-diff","supply-chain"}:raise ValueError("Base commit is not supported for this operation.")
+    if operation in {"jira-verify","incident-guard"}:
+        if not isinstance(spec,str) or not 1<=len(spec)<=100000:raise ValueError("Bounded offline requirements or incident text required.")
+    elif spec is not None:raise ValueError("Unexpected analysis text.")
+    if operation=="performance-profile":
+        from .performance_profile import profile
+        data=profile(root,3,ref=ref)
+        data.pop("process_lifetime_peak_rss_bytes",None)
+        for sample in data["samples"]:sample.pop("process_cpu_ms",None)
+        data["coverage"]="Observed static analysis timings in shared QA process; not a production SLA."
+        return data
     with analysis_scope(root,ref):
         if operation=="compliance":return inventory(root,ref)
         if operation=="defects":
@@ -41,5 +51,24 @@ def run(root,ref,operation,base=None):
             from .tracked import tracked
             revision,items,skipped=tracked(root,ref=ref)
             return {"revision":revision,"topology":detect_topology([p for p,_ in items]),"skipped":skipped,"confidence":"heuristic"}
+        if operation=="runtime-shield":
+            from .runtime_shield import generate_shield
+            return generate_shield(root,ref=ref)
+        if operation=="jira-verify":
+            from .jira_verifier import verify_requirements
+            return verify_requirements(root,spec,ref=ref)
+        if operation=="incident-guard":
+            from .incident_guard import incident_guard
+            return incident_guard(root,spec,ref=ref)
+        if operation in {"integration-gaps","declared-contracts"}:
+            class Registry:
+                def get(self,ident):
+                    if ident!="selected":raise ValueError("Unknown selected repository.")
+                    return {"root":root}
+            if operation=="integration-gaps":
+                from .integration_audit import analyze
+                return analyze(Registry(),["selected"],{"selected":inventory(root,ref)})
+            from .service_contracts import compare_workspace
+            return compare_workspace(Registry(),["selected"],{"selected":ref})
         from .accuracy_benchmark import benchmark
         return benchmark()

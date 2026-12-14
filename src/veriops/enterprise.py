@@ -276,7 +276,7 @@ class Store:
                 except GitFailure:raise ValueError("Remote import failed; check branch, access and connectivity.") from None
         return next(p for p in self.projects(tenant) if p["id"]==ident)
 
-    def qa_lab(self,tenant,project,ref,operation,base=None):
+    def qa_lab(self,tenant,project,ref,operation,base=None,spec=None):
         from .enterprise_lab import run
         ref=require_sha(ref)
         with self.tenant_connection(tenant) as conn:
@@ -287,7 +287,7 @@ class Store:
         with self.connect() as conn:
             if not conn.execute("SELECT pg_try_advisory_xact_lock(1283261004,1) AS acquired").fetchone()["acquired"]:
                 raise Conflict("Another QA analysis is active; retry later.")
-            result=redact_data(run(root,ref,operation,base))
+            result=redact_data(run(root,ref,operation,base,spec))
             if len(json.dumps(result,default=str).encode())>4*1024*1024:raise ValueError("QA evidence exceeds export budget.")
             self.event(conn,tenant,"qa-lab","analysis."+operation,project)
             return {"project_id":project,"revision":ref,"operation":operation,"result":result}
@@ -585,6 +585,7 @@ class LabRequest(BaseModel):
     revision:str=Field(min_length=40,max_length=40)
     operation:str=Field(min_length=1,max_length=40)
     base:str|None=Field(default=None,max_length=40)
+    spec:str|None=Field(default=None,max_length=100000)
 
 class KeyRequest(BaseModel):
     model_config=ConfigDict(extra="forbid")
@@ -604,6 +605,11 @@ def create_app(store,webhook_secret=None,dist=None):
             store.tracing.shutdown()
     app=FastAPI(title="VeriOps Enterprise Control Plane",version="1.0.0",lifespan=lifespan)
     telemetry=RequestMetrics()
+    from fastapi.exceptions import RequestValidationError
+    from fastapi.responses import JSONResponse
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(request,exc):
+        return JSONResponse(status_code=422,content={"detail":"Invalid request parameters."})
     def principal(authorization: Annotated[str|None,Header()]=None):
         value=store.authenticate(authorization)
         if not value:
@@ -645,6 +651,7 @@ def create_app(store,webhook_secret=None,dist=None):
             response.headers["Cache-Control"]="no-store"
             response.headers["X-Content-Type-Options"]="nosniff"
             response.headers["X-Frame-Options"]="DENY"
+            response.headers["Referrer-Policy"]="no-referrer"
             return response
 
     @app.get("/v1/telemetry")
@@ -678,7 +685,7 @@ def create_app(store,webhook_secret=None,dist=None):
 
     @app.post("/v1/qa-lab")
     def qa_lab(body:LabRequest,p=Depends(operator)):
-        try:return store.qa_lab(p["tenant_id"],body.project_id,body.revision,body.operation,body.base)
+        try:return store.qa_lab(p["tenant_id"],body.project_id,body.revision,body.operation,body.base,body.spec)
         except ValueError as exc:raise error(exc) from None
 
     @app.get("/v1/sso/config")

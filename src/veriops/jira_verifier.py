@@ -27,11 +27,11 @@ def jira_spec(issue,token=None):
         return desc
     except Exception:raise ValueError("Jira retrieval unavailable; use an offline spec or review credentials.") from None
 
-def verify_requirements(root,spec):
+def verify_requirements(root,spec,ref=None):
     if not isinstance(spec,str) or not 1<=len(spec)<=100000:raise ValueError("Bounded acceptance criteria required.")
     criteria=list(dict.fromkeys(re.findall(r"(?im)^\s*(?:[-*]\s*)?(AC-[0-9]{1,5})\b",spec)))
     if not criteria or len(criteria)>100:raise ValueError("Use explicit AC-1, AC-2 acceptance criteria.")
-    ref,items,skipped=tracked(root,select=lambda p:p.endswith((".py",".js",".ts",".tsx",".jsx",".java",".kt",".sql")))
+    ref,items,skipped=tracked(root,ref=ref,select=lambda p:p.endswith((".py",".js",".ts",".tsx",".jsx",".java",".kt",".sql")))
     snap=inventory(root,ref)
     blockers=sum(v["severity"] in {"BLOCKER","HIGH"} for v in snap["policy_violations"])
     results=[]
