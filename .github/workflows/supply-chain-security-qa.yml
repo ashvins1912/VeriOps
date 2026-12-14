@@ -70,6 +70,10 @@ jobs:
             test -s "image-evidence/$profile-vulnerabilities.json" || failed=1
             test -s "image-evidence/$profile-sbom.json" || failed=1
           done
+          for profile in local enterprise; do
+            docker run --rm -i --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 64 --memory 256m --user 10001:10001 --entrypoint python "veriops:security-$profile" -I -B - < scripts/runtime_tooling_inventory.py > "image-evidence/$profile-runtime-inventory.json" || failed=1
+            test -s "image-evidence/$profile-runtime-inventory.json" || failed=1
+          done
           printf '%s\n' "$GITHUB_SHA" > image-evidence/source-sha.txt
           python3 scripts/image_security_summary.py --root image-evidence --revision "$GITHUB_SHA" > image-evidence/summary.json || failed=1
           (cd image-evidence && sha256sum *.json *-id.txt source-sha.txt > SHA256SUMS)
