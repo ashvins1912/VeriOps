@@ -10,13 +10,23 @@ PIN=re.compile(r"[^@\s]+@[0-9a-f]{40}")
 def check(root):
     root=Path(root)
     count=0
-    for path in sorted((root/".github"/"workflows").glob("*.yml")):
+    directory=root/".github"/"workflows"
+    for path in sorted([*directory.glob("*.yml"),*directory.glob("*.yaml")]):
         workflow=yaml.safe_load(path.read_text(encoding="utf-8"))
         if not isinstance(workflow,dict) or not isinstance(workflow.get("jobs"),dict):
             raise ValueError("Invalid workflow: "+path.name)
         if workflow.get("permissions")!={"contents":"read"}:
             raise ValueError("Read-only workflow permissions required: "+path.name)
+        events=workflow.get("on",workflow.get(True,{}))
         for name,job in workflow["jobs"].items():
+            permissions=job.get("permissions",{"contents":"read"})
+            allowed={"contents":"read","packages":"read"} if path.name=="ci.yml" and name=="docker-local" else {"contents":"read"}
+            if path.name=="prepare-jvm-fixture.yml" and name=="prepare":
+                if not isinstance(events,dict) or set(events)!={"workflow_dispatch"} or job.get("if")!="github.ref == 'refs/heads/main'" or job.get("environment")!="fixture-release":
+                    raise ValueError("Fixture publication must remain manually gated on main.")
+                allowed={"contents":"read","packages":"write"}
+            if not isinstance(permissions,dict) or any(allowed.get(key)!=value for key,value in permissions.items()):
+                raise ValueError("Unapproved job permissions: "+path.name+"/"+name)
             if job.get("uses"):
                 if not PIN.fullmatch(job["uses"]):
                     raise ValueError("Unpinned reusable workflow: "+name)
