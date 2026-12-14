@@ -134,3 +134,14 @@ def test_declared_storage_region_and_encryption():
     fixed=json.dumps({"region":"ap-south-1","encrypted":True,"algorithm":"aws:kms"},indent=2)
     findings,observations=storage_review(policy,fixed,"a"*64)
     assert findings==[] and all(x["declared_check_passed"] is True for x in observations)
+
+
+def test_unchanged_unsupported_openapi_contract_is_not_complete():
+    from veriops.contract_compatibility import compare
+    spec={"openapi":"3.0.3","paths":{"/orders":{"get":{"responses":{"200":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Order"}}}}},"parameters":[{"name":"limit","in":"query","schema":{"type":"integer"}}]}}},"components":{"schemas":{"Order":{"type":"object"}}}}
+    report=compare(spec,spec)
+    assert not report["findings"]
+    assert "components" in report["unresolved"]
+    assert "GET /orders/parameters" in report["unresolved"]
+    assert "GET /orders/response/200/application/json" in report["unresolved"]
+    assert report["compatibility_proven"] is False
