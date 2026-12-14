@@ -6,12 +6,15 @@ RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
 RUN npm run build
 
-FROM python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3 AS runtime
+FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS runtime
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y && apt-get install -y --no-install-recommends git ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd -g 10001 veriops && useradd -m -u 10001 -g 10001 veriops
 WORKDIR /app
+COPY constraints/runtime-pip-hashed.txt /tmp/runtime-pip-hashed.txt
+RUN python -m pip --isolated install --no-cache-dir --index-url https://pypi.org/simple --only-binary=:all: --require-hashes --no-deps -r /tmp/runtime-pip-hashed.txt \
+ && rm /tmp/runtime-pip-hashed.txt
 COPY pyproject.toml ./
 COPY src/ src/
 COPY --from=frontend /build/dist frontend/dist
