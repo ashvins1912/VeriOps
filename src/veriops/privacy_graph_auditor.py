@@ -9,7 +9,7 @@ from .assurance_models import digest
 from .tracked import tracked
 from .analysis_context import analysis_scope
 
-def audit(root,revision):
+def audit(root,revision,*,expected_compliance_policy_sha256=None):
     graph=graph_audit(root,revision)
     nodes={n["node_id"]:n for n in graph["nodes"]}
     findings=[];gaps=list(graph["unresolved"])
@@ -22,11 +22,15 @@ def audit(root,revision):
              "file":c["file"],"line":c["line"],"source_text_sha256":c["source_text_sha256"],
              "coordinates":coords or [c],"confidence":"HEURISTIC_UNVERIFIED","automatic_candidate":False}
         findings.append({**row,"evidence_sha256":digest(row)})
-    displayed={e["from"] for e in graph["edges"] if e["kind"]=="API_UI_RESPONSE"}
+    displayed={(e["link_id"],e["from"]) for e in graph["edges"] if e["kind"]=="API_UI_RESPONSE"}
+    response_scopes={}
+    for e in graph["edges"]:
+        if e["kind"]=="DECLARES_FIELD" and nodes[e["to"]]["layer"]=="API" and nodes[e["to"]]["kind"]=="response_field":
+            response_scopes.setdefault(e["to"],set()).add(e["link_id"])
     for n in nodes.values():
         name=n["symbol"].split(".")[-1]
         tag=classification(name)
-        if n["layer"]=="API" and n["kind"]=="response_field" and tag in {"PII","PCI","AUTH_SECRET"} and (n["node_id"] not in displayed or tag in {"PCI","AUTH_SECRET"}):
+        if n["layer"]=="API" and n["kind"]=="response_field" and tag in {"PII","PCI","AUTH_SECRET"} and (any((link,n["node_id"]) not in displayed for link in response_scopes.get(n["node_id"],())) or tag in {"PCI","AUTH_SECRET"}):
             emit("DECLARED_SENSITIVE_OVERFETCH",n,tag)
         if n["layer"]=="DB" and n["kind"]=="db_column" and name.lower() in {"cvv","cvc"}:
             emit("DECLARED_CARD_VERIFICATION_STORAGE",n,"PCI")
@@ -57,10 +61,15 @@ def audit(root,revision):
                         c={"file":path,"line":n.lineno,"source_text_sha256":sha256(source.encode()).hexdigest()}
                         emit("ID_ONLY_TENANT_QUERY_REVIEW",{"coordinate":c},"PII",[c,scoped[0]["coordinate"]])
     compliance=compliance_audit(root,revision)
+    # A repository-supplied policy is not itself independent approval.
+    with analysis_scope(root,revision):
+        _,policies,policy_skip=tracked(root,revision,lambda p:p=="veriops-compliance.json")
+    pinned=(type(expected_compliance_policy_sha256) is str and not policy_skip and len(policies)==1 and sha256(policies[0][1].encode()).hexdigest()==expected_compliance_policy_sha256)
+    if not pinned:gaps.append({"reason":"independent_compliance_policy_pin_missing_or_mismatch"})
     if compliance.get("unresolved"):gaps.append({"reason":"erasure_or_residency_unresolved"})
     reach=annotate_lineage(graph,findings,expected_revision=revision)
     body={"revision":revision,"graph_sha256":graph["artifact_sha256"],"findings":findings,"unresolved":gaps,
-          "reachability":reach,"declared_compliance":compliance,"runtime_erasure_verified":False,"runtime_residency_verified":False,
+          "reachability":reach,"declared_compliance":compliance,"reviewed_policy_digest_matches":pinned,"runtime_erasure_verified":False,"runtime_residency_verified":False,
           "production_approved":False,"complete_for_supported_scope":graph["complete_for_supported_scope"] and not gaps,
           "coverage":"Identifier and declared contract review, linked lexical ID-only call, existing reviewed storage/erasure policy. No personal data access, legal certification, runtime deletion or residency proof."}
     return {**body,"artifact_sha256":digest(body)}
