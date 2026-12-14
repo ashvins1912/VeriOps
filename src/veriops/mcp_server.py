@@ -49,6 +49,18 @@ def local_server(root,selection=None,trust=False,send_source=False,config=None):
         return file_guardrails(root,file_path,rules)
 
     @server.tool()
+    def get_file_invariants(file_path:str)->dict:
+        """Read file invariants before editing; no source execution."""
+        from .mcp_guardrail_server import get_file_invariants as get
+        return get(root,file_path,rules)
+
+    @server.tool()
+    def verify_proposed_diff(diff_patch:str)->dict:
+        """Inspect proposed edits in an isolated worktree without executing tests."""
+        from .mcp_guardrail_server import verify_proposed_diff as verify
+        return verify(root,diff_patch,rules)
+
+    @server.tool()
     def veriops_plan_minimal_change(goal:str,target_files:list[str])->dict:
         """Plan a bounded change using the actual committed source inventory."""
         return plan_change(root,goal,target_files,rules)

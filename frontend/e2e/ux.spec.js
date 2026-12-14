@@ -32,7 +32,9 @@ test('responsive navigation, accessible focus and operation controls',async({pag
   await nav.getByRole('button',{name:'Overview',exact:true}).click();
   const connect=page.getByRole('button',{name:'Connect Codebase',exact:true});
   await expect(connect).toBeEnabled();
-  await connect.focus();await page.keyboard.press('Enter');
+  // Navigation must have already moved focus before the next keyboard action.
+  await expect(page.getByRole('heading',{name:'Overview',exact:true})).toBeFocused();
+  await connect.focus();await expect(connect).toBeFocused();await page.keyboard.press('Enter');
   const dialog=page.getByRole('dialog',{name:'Connect Codebase'});
   await expect(dialog).toBeVisible();
   await page.keyboard.press('Escape');

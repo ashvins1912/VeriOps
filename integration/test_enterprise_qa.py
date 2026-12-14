@@ -429,13 +429,18 @@ def test_distributed_candidate_admission_and_revocation(tmp_path,monkeypatch):
         third=enqueue(client,operator,"candidate-"+uuid4().hex).json()["id"]
         def fake(root_arg,consent,ref=None):
             assert root_arg==root and consent is True and ref==job["revision"]
-            return {"status":"verified_scoped","revision":ref,"patch_sha256":"a"*64,"patch":"private synthetic patch","coverage":"fixture"}
+            from veriops.closed_loop import replay_scoped
+            before="def f(items=[]):\n    items.append(1)\n    return items\n"
+            after="_veriops_missing = object()\n\ndef f(items=_veriops_missing):\n    if items is _veriops_missing:\n        items = []\n    items.append(1)\n    return items\n"
+            replay=replay_scoped("src/fixture.py",before,after,ref,"a"*64)
+            return {"status":"verified_scoped","revision":ref,"patch_sha256":"a"*64,"patch":"private synthetic patch","coverage":"fixture","original_probe_replay":replay}
         monkeypatch.setattr(autonomous_healer,"auto_heal",fake)
         assert work_once(store)
         result=store.run(tenant,third)
         assert "approval_epoch" not in result
         assert result["status"]=="scanned" and result["result"]["winner_verified"]
         assert "patch" not in result["result"]
+        assert result["result"]["original_probe_replay"]["passed"] is True
     store.candidate_approval(tenant,project,ref,approve=False)
 
 
@@ -608,7 +613,21 @@ def test_actual_concurrent_scan_workload(tmp_path,monkeypatch):
         ref=subprocess.check_output(["git","-C",str(root),"rev-parse","HEAD"],text=True).strip()
         project=store.register(tenant,"Synthetic scan workload",root)
         inputs.extend((tenant,token,project,ref,"workload-"+uuid4().hex) for _ in range(4))
+    # Capture actual current-process RSS, not lifetime peak or child memory.
+    # Linux QA runs expose VmRSS. Other platforms must report missing evidence.
+    from veriops.assurance_models import digest
+    def current_rss():
+        try:
+            for line in Path("/proc/self/status").read_text().splitlines():
+                if line.startswith("VmRSS:"):
+                    parts=line.split()
+                    if len(parts)==3 and parts[2]=="kB":return int(parts[1])*1024
+        except (OSError,ValueError):pass
+        return None
+    workload={"version":1,"tenants":2,"scans_per_tenant":4,"files_per_scan":40,"workers":4,"request_types":["submit_scan","read_result"],"transport":"in_process_asgi","database":"dedicated_qa_postgresql"}
+    initial_rss=current_rss()
     started=perf_counter()
+    memory=[{"elapsed_seconds":0,"rss_bytes":initial_rss}]
     with TestClient(create_app(store)) as client, ThreadPoolExecutor(max_workers=4) as pool:
         def submit(item):
             tenant,token,project,ref,key=item
@@ -630,6 +649,7 @@ def test_actual_concurrent_scan_workload(tmp_path,monkeypatch):
             assert any(progressed)
         else:raise AssertionError("Synthetic scans did not drain within the bounded workload.")
         scan_seconds=perf_counter()-scan_start
+        memory.append({"elapsed_seconds":perf_counter()-started,"rss_bytes":current_rss()})
         def read(item):
             record,ident=item
             tenant,token,project,ref,key=record
@@ -645,6 +665,27 @@ def test_actual_concurrent_scan_workload(tmp_path,monkeypatch):
         assert store.claim() is None
     samples=sorted([ms for _,ms in submissions]+reads)
     report={"passed":True,"requests":len(samples),"errors":0,"p95_ms":round(samples[math.ceil(.95*len(samples))-1],3),"issuance_complete":True,"scans_completed":len(ids),"files_per_scan":40,"total_scanned_file_instances":40*len(ids),"workers":4,"scan_wall_seconds":round(scan_seconds,6),"wall_seconds":round(perf_counter()-started,6),"scope":"In-process ASGI HTTP requests and real committed-source inventory on dedicated QA PostgreSQL; no network latency, production traffic or SLO claim."}
+    final_rss=current_rss()
+    duration=perf_counter()-started
+    memory.append({"elapsed_seconds":duration,"rss_bytes":final_rss})
+    aliases={tenant:"tenant-"+str(i+1) for i,tenant in enumerate(dict.fromkeys(item[0] for item in inputs))}
+    request_samples=[]
+    for i,(item,submission,read_ms) in enumerate(zip(inputs,submissions,reads)):
+        alias=aliases[item[0]]
+        for j,latency in enumerate((submission[1],read_ms)):
+            request_samples.append({"id":"sample-"+str(i*2+j),"tenant":alias,"latency_ms":latency,"success":True})
+    observations={"version":1,"workload_sha256":digest(workload),"duration_seconds":duration,"planned_by_tenant":dict.fromkeys(aliases.values(),8),"requests":request_samples,"memory_samples":memory,"memory_scope":"runner_process_rss"}
+    report["workload"]=workload
+    report["workload_sha256"]=observations["workload_sha256"]
+    report["operational_observations"]=observations if all(type(row["rss_bytes"]) is int and row["rss_bytes"]>0 for row in memory) else None
+    report["sample_capture_complete"]=report["operational_observations"] is not None
+    report["by_tenant"]={alias:{"requests":sum(row["tenant"]==alias for row in request_samples),"errors":0,"p95_ms":max(row["latency_ms"] for row in request_samples if row["tenant"]==alias)} for alias in aliases.values()}
+    assert all(row["requests"]==8 for row in report["by_tenant"].values())
+    # For 8 observations per tenant nearest-rank p95 is the maximum.
+    # Only a separately pinned policy may establish budget acceptance.
+    assert len(request_samples)==report["requests"]==16
+    assert len({row["id"] for row in request_samples})==16
+    report["production_approved"]=False
     path=os.environ.get("VERIOPS_QA_SCAN_REPORT")
     if path:
         output=Path(path);output.parent.mkdir(parents=True,exist_ok=True)
@@ -697,12 +738,38 @@ def test_enterprise_role_import_and_access_lifecycle(tmp_path,monkeypatch):
         assert client.post("/v1/runs",json=payload,headers=qa).json()["id"]==ident
         assert work_once(store)
         assert client.get("/v1/runs/"+ident,headers=headers(tokens["viewer"])).json()["status"]=="scanned"
+        # Real in-process HTTP exchanges against the disposable tenant fixture.
+        import hashlib
+        from veriops.adversarial_qa import evaluate_bola
+        fixture_digest=lambda value:hashlib.sha256(value.encode()).hexdigest()
+        owner=client.get("/v1/runs/"+ident,headers=headers(tokens["viewer"]))
+        foreign=client.get("/v1/runs/"+ident,headers=headers(outside))
+        assert owner.json()["id"]==ident
+        observed=evaluate_bola({"owner_context_digest":fixture_digest(tenant+":viewer"),"foreign_context_digest":fixture_digest(other+":admin"),"resource_digest":fixture_digest(ident),"owner_status":owner.status_code,"foreign_status":foreign.status_code,"fixture_scope":"synthetic"})
+        assert observed["verdict"]=="DENIAL_OBSERVED" and observed["production_certified"] is False
+        privileged=client.get("/v1/admin/keys",headers=admin)
+        restricted=client.get("/v1/admin/keys",headers=headers(tokens["viewer"]))
+        assert privileged.status_code==200 and restricted.status_code==403
         assert client.get("/v1/runs/"+ident,headers=headers(outside)).status_code==404
         for role in ("admin","operator"):
             r=client.post("/v1/runs",json=payload,headers=headers(tokens[role]));assert r.status_code==202
             run=r.json()["id"]
-            assert client.post("/v1/runs/"+run+"/cancel",headers=headers(tokens["viewer"])).status_code==403
-            assert client.post("/v1/runs/"+run+"/cancel",headers=qa).json()["status"]=="blocked"
+            # Compare the actual owner-visible state before and after denied
+            # horizontal and vertical requests, then execute the owner control.
+            from veriops.adversarial_qa import evaluate_denial_replay
+            control=client.get("/v1/runs/"+run,headers=qa)
+            assert control.status_code==200
+            baseline=control.json()
+            for context,expected in ((headers(tokens["viewer"]),403),(headers(outside),404)):
+                denied=client.post("/v1/runs/"+run+"/cancel",headers=context)
+                current=client.get("/v1/runs/"+run,headers=qa).json()
+                assert denied.status_code==expected
+                result=evaluate_denial_replay({"fixture_scope":"synthetic","resource_digest":fixture_digest(run),"before_state_sha256":fixture_digest(baseline["status"]),"after_state_sha256":fixture_digest(current["status"]),"denied_status":denied.status_code,"control_status":control.status_code})
+                assert result["verdict"]=="DENIAL_WITH_UNCHANGED_OBSERVED_STATE"
+                assert current["status"]==baseline["status"]
+            allowed=client.post("/v1/runs/"+run+"/cancel",headers=qa)
+            assert allowed.status_code==200 and allowed.json()["status"]=="blocked"
+            assert client.get("/v1/runs/"+run,headers=qa).json()["status"]=="blocked"
         assert client.get("/v1/projects/"+project+"/approval",params={"revision":ref},headers=headers(outside)).status_code==404
         assert not client.get("/v1/projects/"+project+"/approval",params={"revision":ref},headers=qa).json()["approved"]
         assert client.post("/v1/candidate-runs",json=payload,headers=qa).status_code==409
@@ -732,13 +799,33 @@ def test_enterprise_role_import_and_access_lifecycle(tmp_path,monkeypatch):
         from veriops.enterprise_lab import OPERATIONS
         for operation in OPERATIONS:
             lab={**payload,"operation":operation}
-            if operation in ("impact-analysis","contract-diff"):lab["base"]=ref
+            if operation in ("impact-analysis","contract-diff","perimeter-recheck","lineage-recheck","rollout-compatibility"):lab["base"]=ref
             if operation=="jira-verify":lab["spec"]="AC-1: verify answer"
             if operation=="incident-guard":lab["spec"]="app.py:1"
             result=client.post("/v1/qa-lab",json=lab,headers=qa)
             assert result.status_code==200,(operation,result.status_code,result.text[:1000])
             assert result.json()["operation"]==operation and result.json()["revision"]==ref
             assert "result" in result.json()
+            # The browser submits durable QA jobs, not the synchronous API.
+            # Exercise every operation via the actual worker and all role boundaries.
+            submitter=("admin","qa","operator")[OPERATIONS.index(operation)%3]
+            qheaders=headers(tokens[submitter])
+            queued=client.post("/v1/qa-runs",json=lab,headers=qheaders)
+            assert queued.status_code==202,(operation,queued.text)
+            job=queued.json();qid=job["id"]
+            assert job["kind"]=="qa" and job["revision"]==ref and job["operation"]==operation
+            assert client.post("/v1/qa-runs",json=lab,headers=qheaders).json()["id"]==qid
+            assert client.post("/v1/qa-runs",json=lab,headers=headers(tokens["viewer"])).status_code==403
+            assert client.post("/v1/qa-runs",json=lab,headers=headers(outside)).status_code==404
+            assert client.get("/v1/runs/"+qid,headers=headers(outside)).status_code==404
+            assert work_once(store),operation
+            for read_role in tokens:
+                done=client.get("/v1/runs/"+qid,headers=headers(tokens[read_role]))
+                assert done.status_code==200,(operation,read_role,done.text)
+                evidence=done.json()
+                assert evidence["status"]=="scanned",(operation,evidence.get("error"))
+                assert evidence["kind"]=="qa" and evidence["revision"]==ref and evidence["operation"]==operation
+                assert "result" in evidence and "qa_input" not in evidence
         queued_input={**payload,"operation":"defects"}
         qh=headers(tokens["qa"])
         queued=client.post("/v1/qa-runs",json=queued_input,headers=qh)
@@ -961,3 +1048,120 @@ def test_production_checkout_rejects_linked_git_object_directory(tmp_path,monkey
     objects.symlink_to(tmp_path/other/"repo/.git/objects",target_is_directory=True)
     with pytest.raises(ValueError,match="Linked Git metadata"):
         store.checked_root(tmp_path/tenant/"repo",tenant)
+
+
+def test_run_history_cursor_is_consistent_for_equal_timestamps(tmp_path):
+    from veriops.enterprise import Store
+    store=Store(DSN);store.initialize()
+    tenant=str(uuid4());store.provision(tenant,"operator",secrets.token_urlsafe(40))
+    root=tmp_path/"cursor-repo";root.mkdir()
+    subprocess.run(["git","init","-q",str(root)],check=True)
+    (root/"app.py").write_text("x=1\n")
+    subprocess.run(["git","-C",str(root),"add","."],check=True)
+    subprocess.run(["git","-C",str(root),"-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","fixture"],check=True)
+    ref=subprocess.check_output(["git","-C",str(root),"rev-parse","HEAD"],text=True).strip()
+    project=store.register(tenant,"Cursor fixture",root)
+    ids=[store.enqueue(tenant,project,ref,"cursor-"+uuid4().hex,"qa")["id"] for _ in range(5)]
+    with store.connect() as conn:
+        conn.execute("UPDATE runs SET created_at='2026-01-01T00:00:00Z' WHERE tenant_id=%s",(tenant,))
+    expected=sorted(ids,reverse=True)
+    assert [r["id"] for r in store.runs(tenant)]==expected
+    found=[];cursor=None
+    for _ in range(3):
+        page=store.runs_page(tenant,limit=2,before=cursor)
+        found.extend(r["id"] for r in page["items"])
+        cursor=page["next_cursor"]
+    assert found==expected and cursor is None
+    for ident in ids:
+        store.cancel_queued(tenant,ident,"qa")
+
+
+def test_postgres_expand_contract_synthetic_version_skew():
+    """Exercise actual PostgreSQL using only a session-local temporary table.
+
+    Two reviewed query shapes stand in for N and N-1 application adapters.
+    This is not a concurrent production deployment or a lock-load benchmark.
+    """
+    import psycopg
+    from psycopg import errors
+    from veriops.rollout_compatibility_gate import sql_changes
+    expand="ALTER TABLE veriops_skew_fixture ADD COLUMN note TEXT;"
+    contract="ALTER TABLE veriops_skew_fixture DROP COLUMN legacy;"
+    assert sql_changes("db/migrations/V2__expand.sql",expand)==([],False)
+    assert sql_changes("db/migrations/V3__contract.sql",contract)[0][0]["policy_block"]
+    with psycopg.connect(DSN) as conn:
+        conn.execute("SET LOCAL statement_timeout = '5s'")
+        conn.execute("SET LOCAL lock_timeout = '2s'")
+        conn.execute("CREATE TEMP TABLE veriops_skew_fixture (id INTEGER PRIMARY KEY, legacy TEXT NOT NULL) ON COMMIT DROP")
+        conn.execute("INSERT INTO pg_temp.veriops_skew_fixture (id,legacy) VALUES (%s,%s)",(1,"old"))
+        conn.execute("ALTER TABLE pg_temp.veriops_skew_fixture ADD COLUMN note TEXT")
+        # Old writer -> new reader: newly added nullable field remains compatible.
+        conn.execute("INSERT INTO pg_temp.veriops_skew_fixture (id,legacy) VALUES (%s,%s)",(2,"old writer"))
+        assert conn.execute("SELECT legacy,note FROM pg_temp.veriops_skew_fixture WHERE id=2").fetchone()==("old writer",None)
+        # New writer -> old reader: dual-write preserves the old contract.
+        conn.execute("INSERT INTO pg_temp.veriops_skew_fixture (id,legacy,note) VALUES (%s,%s,%s)",(3,"old representation","new representation"))
+        assert conn.execute("SELECT legacy FROM pg_temp.veriops_skew_fixture WHERE id=3").fetchone()==("old representation",)
+        assert conn.execute("SELECT legacy,note FROM pg_temp.veriops_skew_fixture WHERE id=1").fetchone()==("old",None)
+        # Negative control: premature contract breaks old readers. Roll back
+        # the nested transaction even if the test fails.
+        with pytest.raises(errors.UndefinedColumn):
+            with conn.transaction():
+                conn.execute("ALTER TABLE pg_temp.veriops_skew_fixture DROP COLUMN legacy")
+                conn.execute("SELECT legacy FROM pg_temp.veriops_skew_fixture WHERE id=1")
+        assert conn.execute("SELECT legacy FROM pg_temp.veriops_skew_fixture WHERE id=1").fetchone()==("old",)
+        assert conn.execute("SELECT count(*) FROM pg_temp.veriops_skew_fixture").fetchone()==(3,)
+
+
+def test_postgres_expand_lock_timeout_backfill_and_recovery():
+    """Separate QA connections, real PostgreSQL locks, isolated random schema.
+
+    No production DSN or user tables. Reviewed query shapes model version skew;
+    this is not a deployed N/N-1 service or capacity benchmark.
+    """
+    import psycopg
+    from psycopg import errors,sql
+    schema="veriops_rollout_"+uuid4().hex
+    namespace=sql.Identifier(schema)
+    table=sql.Identifier(schema,"orders")
+    def statement(template):
+        return sql.SQL(template).format(table)
+    with psycopg.connect(DSN,autocommit=True) as owner:
+        owner.execute(sql.SQL("CREATE SCHEMA {}").format(namespace))
+        try:
+            owner.execute(statement("CREATE TABLE {} (id integer PRIMARY KEY, legacy text NOT NULL)"))
+            owner.execute(statement("INSERT INTO {} (id,legacy) VALUES (%s,%s)"),(1,"original"))
+            with psycopg.connect(DSN) as old, psycopg.connect(DSN) as migrator:
+                old.execute("SET LOCAL statement_timeout='5s'")
+                old.execute(statement("SELECT legacy FROM {} WHERE id=1")).fetchone()
+                # AccessShare held by the old transaction conflicts with DDL.
+                with pytest.raises(errors.LockNotAvailable):
+                    with migrator.transaction():
+                        migrator.execute("SET LOCAL statement_timeout='5s'")
+                        migrator.execute("SET LOCAL lock_timeout='250ms'")
+                        migrator.execute(statement("ALTER TABLE {} ADD COLUMN note text"))
+                # The blocked attempt must not leave half-applied DDL.
+                assert owner.execute("SELECT count(*) FROM information_schema.columns WHERE table_schema=%s AND table_name='orders' AND column_name='note'",(schema,)).fetchone()==(0,)
+                old.rollback()
+                with migrator.transaction():
+                    migrator.execute("SET LOCAL statement_timeout='5s'")
+                    migrator.execute("SET LOCAL lock_timeout='2s'")
+                    migrator.execute(statement("ALTER TABLE {} ADD COLUMN note text"))
+                # Old and new writer shapes continue to work after expansion.
+                old.execute(statement("INSERT INTO {} (id,legacy) VALUES (%s,%s)"),(2,"legacy-only"))
+                old.commit()
+                with migrator.transaction():
+                    migrator.execute(statement("INSERT INTO {} (id,legacy,note) VALUES (%s,%s,%s)"),(3,"dual","new"))
+                    migrator.execute(statement("UPDATE {} SET note=legacy WHERE note IS NULL"))
+                assert old.execute(statement("SELECT id,legacy FROM {} ORDER BY id")).fetchall()==[(1,"original"),(2,"legacy-only"),(3,"dual")]
+                old.commit()
+                assert owner.execute(statement("SELECT id,note FROM {} ORDER BY id")).fetchall()==[(1,"original"),(2,"legacy-only"),(3,"new")]
+                # An interrupted backfill transaction must preserve prior state.
+                with pytest.raises(RuntimeError,match="synthetic interruption"):
+                    with migrator.transaction():
+                        migrator.execute(statement("UPDATE {} SET note='interrupted' WHERE id=1"))
+                        raise RuntimeError("synthetic interruption")
+                assert owner.execute(statement("SELECT note FROM {} WHERE id=1")).fetchone()==("original",)
+                # Idempotent retry changes zero rows, preserving dual-write.
+                assert owner.execute(statement("UPDATE {} SET note=legacy WHERE note IS NULL")).rowcount==0
+        finally:
+            owner.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(namespace))

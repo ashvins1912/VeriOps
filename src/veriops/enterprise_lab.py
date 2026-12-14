@@ -3,12 +3,12 @@ import re
 from .projects import git,inventory
 from .analysis_context import analysis_scope
 
-OPERATIONS=("compliance","defects","semantic-index","impact-analysis","contract-diff","supply-chain","aibom","migrations","topology","benchmark","integration-gaps","declared-contracts","performance-profile","runtime-shield","jira-verify","incident-guard")
+OPERATIONS=("compliance","defects","semantic-index","impact-analysis","contract-diff","supply-chain","aibom","migrations","topology","benchmark","integration-gaps","declared-contracts","performance-profile","runtime-shield","jira-verify","incident-guard","security-perimeter","reachability-triage","perimeter-recheck","assurance-report","fullstack-lineage","lineage-recheck","compliance-verifier","incident-synthesizer","rollout-compatibility")
 def validate_inputs(operation,base=None,spec=None):
     if operation not in OPERATIONS:raise ValueError("Unsupported enterprise QA operation.")
     if base is not None and (not isinstance(base,str) or not re.fullmatch(r"[a-f0-9]{40}",base)):raise ValueError("Full immutable base commit required.")
-    if operation in {"impact-analysis","contract-diff"} and not base:raise ValueError("Base commit required.")
-    if base is not None and operation not in {"impact-analysis","contract-diff","supply-chain"}:raise ValueError("Base commit is not supported for this operation.")
+    if operation in {"impact-analysis","contract-diff","perimeter-recheck","lineage-recheck","rollout-compatibility"} and not base:raise ValueError("Base commit required.")
+    if base is not None and operation not in {"impact-analysis","contract-diff","supply-chain","perimeter-recheck","lineage-recheck","rollout-compatibility","assurance-report"}:raise ValueError("Base commit is not supported for this operation.")
     if operation in {"jira-verify","incident-guard"}:
         if not isinstance(spec,str) or not 1<=len(spec)<=100000:raise ValueError("Bounded offline requirements or incident text required.")
     elif spec is not None:raise ValueError("Unexpected analysis text.")
@@ -27,6 +27,46 @@ def run(root,ref,operation,base=None,spec=None):
         data["coverage"]="Observed static analysis timings in shared QA process; not a production SLA."
         return data
     with analysis_scope(root,ref):
+        if operation=="security-perimeter":
+            from .security_perimeter import PerimeterAnalyzer
+            return PerimeterAnalyzer().analyze(root,ref)
+        if operation=="reachability-triage":
+            from .reachability_triage import ReachabilityAnalyzer
+            return ReachabilityAnalyzer().analyze(root,ref)
+        if operation=="perimeter-recheck":
+            from .security_perimeter import recheck
+            return recheck(root,base,ref)
+        if operation=="fullstack-lineage":
+            from .fullstack_lineage_auditor import FullstackLineageAnalyzer
+            return FullstackLineageAnalyzer().analyze(root,ref)
+        if operation=="lineage-recheck":
+            from .fullstack_lineage_auditor import recheck
+            return recheck(root,base,ref)
+        if operation=="compliance-verifier":
+            from .compliance_verifier import ComplianceAnalyzer
+            return ComplianceAnalyzer().analyze(root,ref)
+        if operation=="incident-synthesizer":
+            from .incident_synthesizer import IncidentAnalyzer
+            return IncidentAnalyzer().analyze(root,ref)
+        if operation=="rollout-compatibility":
+            from .rollout_compatibility_gate import RolloutAnalyzer
+            return RolloutAnalyzer(base).analyze(root,ref)
+        if operation=="assurance-report":
+            from datetime import datetime,timezone
+            from .security_perimeter import PerimeterAnalyzer
+            from .reachability_triage import ReachabilityAnalyzer
+            from .release_attestation import build
+            from .fullstack_lineage_auditor import FullstackLineageAnalyzer
+            from .compliance_verifier import ComplianceAnalyzer
+            analyzers=(PerimeterAnalyzer(),ReachabilityAnalyzer(),FullstackLineageAnalyzer(),ComplianceAnalyzer())
+            reports={analyzer.name:analyzer.analyze(root,ref) for analyzer in analyzers}
+            if base is not None:
+                from .closed_loop import replay_assurance
+                from .rollout_compatibility_gate import RolloutAnalyzer
+                reports["closed_loop"]=replay_assurance(root,base,ref)
+                reports["rollout_compatibility_gate"]=RolloutAnalyzer(base).analyze(root,ref)
+            stamp=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            return {"revision":ref,"reports":reports,**build(ref,stamp,reports),"production_approved":False}
         if operation=="compliance":return inventory(root,ref)
         if operation=="defects":
             from .defect_analyzer import defect_audit

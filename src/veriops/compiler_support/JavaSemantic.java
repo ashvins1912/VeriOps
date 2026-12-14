@@ -37,7 +37,7 @@ class JavaSemantic {
                 Integer caller=ids.get(Path.of(unit.getSourceFile().toUri()).toAbsolutePath().normalize());
                 if(caller==null)throw new IllegalStateException("source id");
                 new TreePathScanner<Void,Void>() {
-                    @Override public Void visitMethodInvocation(MethodInvocationTree node,Void v) {
+                    private void recordCall(Tree node) {
                         Element target=trees.getElement(getCurrentPath());
                         TreePath decl=target==null?null:trees.getPath(target);
                         if(decl!=null) {
@@ -48,7 +48,14 @@ class JavaSemantic {
                                 out.println("call\t"+caller+"\t"+id+"\t"+unit.getLineMap().getLineNumber(pos));
                             }
                         }
+                    }
+                    @Override public Void visitMethodInvocation(MethodInvocationTree node,Void v) {
+                        recordCall(node);
                         return super.visitMethodInvocation(node,v);
+                    }
+                    @Override public Void visitNewClass(NewClassTree node,Void v) {
+                        recordCall(node);
+                        return super.visitNewClass(node,v);
                     }
                 }.scan(unit,null);
             }

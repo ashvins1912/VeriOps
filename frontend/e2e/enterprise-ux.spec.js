@@ -172,3 +172,45 @@ test('QA supply-chain operation exposes optional base revision',async({page,repo
  await expect(page.getByLabel('Base commit',{exact:true})).toHaveValue('');
  await expect(page.getByLabel('Base commit',{exact:true})).toHaveAttribute('required','');
 });
+
+
+test('submissions work without crypto.randomUUID and preserve retry identity',async({page,repositoryServer})=>{
+ const {origin,state}=await fixture(page,repositoryServer.base);
+ await page.addInitScript(()=>Object.defineProperty(globalThis.crypto,'randomUUID',{value:undefined,configurable:true}));
+ const submitted=[];
+ const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+ let first=true;
+ const accept=async route=>{
+  if(route.request().method()!=='POST')return route.fallback();
+  const key=route.request().headers()['idempotency-key'];
+  submitted.push({path:new URL(route.request().url()).pathname,key});
+  expect(key).toMatch(uuid);
+  if(first){first=false;return route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({detail:'Synthetic lost response.'})})}
+  return route.fulfill({status:202,contentType:'application/json',body:JSON.stringify({id:runs[0].id})});
+ };
+ for(const path of ['/v1/runs','/v1/qa-runs','/v1/candidate-runs'])await page.route(origin+path,accept);
+ state.approval=true;
+ await login(page,origin);
+ expect(await page.evaluate(()=>typeof globalThis.crypto.randomUUID)).toBe('undefined');
+ await nav(page,'Projects');
+ await page.getByLabel('Repository',{exact:true}).selectOption(project.id);
+ const scan=page.getByRole('button',{name:'Queue repository scan'});
+ await scan.click();
+ await expect(page.getByRole('alert')).toContainText('Synthetic lost response.');
+ await scan.click();
+ await expect(page.getByText('Run queued. A configured worker will process it.',{exact:true})).toBeVisible();
+ expect(submitted[0].key).toBe(submitted[1].key);
+ await nav(page,'QA Lab');
+ await page.getByLabel('QA repository').selectOption(project.id);
+ await page.getByRole('button',{name:'Run QA analysis',exact:true}).click();
+ await expect(page.getByText('QA run queued. A configured worker will process it.',{exact:true})).toBeVisible();
+ await nav(page,'Projects');
+ await page.getByLabel('Repository',{exact:true}).selectOption(project.id);
+ const confirm=page.getByLabel('Run only in the approved isolated verification environment');
+ await expect(confirm).toBeEnabled();
+ await confirm.check();
+ await page.getByRole('button',{name:'Queue candidate verification'}).click();
+ await expect(page.getByText('Run queued. A configured worker will process it.',{exact:true})).toBeVisible();
+ expect(submitted.map(x=>x.path)).toEqual(['/v1/runs','/v1/runs','/v1/qa-runs','/v1/candidate-runs']);
+ expect(new Set(submitted.map(x=>x.key)).size).toBe(3);
+});

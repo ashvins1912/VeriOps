@@ -15,11 +15,14 @@ RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
 RUN npm run build
 
-FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS runtime
+FROM ubuntu@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS runtime
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y && apt-get install -y --no-install-recommends git ca-certificates \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y && apt-get install -y --no-install-recommends git ca-certificates python3 python3-venv \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd -g 10001 veriops && useradd -m -u 10001 -g 10001 veriops
+RUN python3 -m venv /opt/veriops-venv
+ENV PATH="/opt/veriops-venv/bin:${PATH}"
+RUN python -c "import sys; assert sys.version_info[:2] == (3, 12)"
 WORKDIR /app
 COPY constraints/runtime-pip-hashed.txt /tmp/runtime-pip-hashed.txt
 RUN python -m pip --isolated install --no-cache-dir --index-url https://pypi.org/simple --only-binary=:all: --require-hashes --no-deps -r /tmp/runtime-pip-hashed.txt \
@@ -43,11 +46,20 @@ ENTRYPOINT ["python","-m","veriops.enterprise"]
 CMD ["serve","--host","0.0.0.0","--port","8080"]
 
 FROM runtime AS local
+COPY constraints/ci-linux-py3.12-hashed.txt /tmp/local-python-hashed.txt
 COPY --from=frontend /usr/local/bin/node /usr/local/bin/node
 COPY --from=frontend /opt/reviewed-npm/lib/node_modules/npm /usr/local/lib/node_modules/npm
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
- && python -m pip install --no-cache-dir --no-build-isolation '.[test,mcp]' \
+ && if [ "$(uname -m)" = "x86_64" ]; then \
+      python -m pip --isolated install --no-cache-dir --index-url https://pypi.org/simple --only-binary=:all: --require-hashes -r /tmp/local-python-hashed.txt \
+      && python -m pip --isolated install --no-cache-dir --no-index --no-deps --no-build-isolation '.[test,mcp]'; \
+    else \
+      echo 'Non-x86_64 local build: platform wheel lock not yet approved; development only' >&2 \
+      && python -m pip --isolated install --no-cache-dir --index-url https://pypi.org/simple --no-build-isolation '.[test,mcp]'; \
+    fi \
+ && python -m pip check \
+ && rm /tmp/local-python-hashed.txt \
  && install -d -m 0700 -o 10001 -g 10001 /app/.veriops
 # Browser QA is included by default; skip only for a smaller static/CLI image.
 ARG INSTALL_BROWSER=1

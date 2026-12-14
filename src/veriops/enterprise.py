@@ -102,6 +102,7 @@ ALTER TABLE candidate_approvals ADD COLUMN IF NOT EXISTS epoch TEXT;
 CREATE INDEX IF NOT EXISTS runs_queue_idx ON runs(status,created_at);
 CREATE INDEX IF NOT EXISTS runs_active_tenant_idx ON runs(tenant_id,status,created_at) WHERE status IN ('queued','running');
 CREATE INDEX IF NOT EXISTS runs_tenant_idx ON runs(tenant_id,created_at DESC);
+CREATE INDEX IF NOT EXISTS runs_tenant_cursor_idx ON runs(tenant_id,created_at DESC,id DESC);
 CREATE TABLE IF NOT EXISTS audit_events (
  id BIGSERIAL PRIMARY KEY,
  tenant_id TEXT NOT NULL REFERENCES tenants(id),
@@ -602,7 +603,7 @@ class Store:
 
     def runs(self,tenant):
         with self.tenant_connection(tenant) as conn:
-            return [public_run(r) for r in conn.execute("SELECT id,tenant_id,project_id,revision,trigger,pr_number,status,error,attempts,created_at,finished_at,cancel_requested,kind,operation FROM runs WHERE tenant_id=%s ORDER BY created_at DESC,id LIMIT 200",(tenant,)).fetchall()]
+            return [public_run(r) for r in conn.execute("SELECT id,tenant_id,project_id,revision,trigger,pr_number,status,error,attempts,created_at,finished_at,cancel_requested,kind,operation FROM runs WHERE tenant_id=%s ORDER BY created_at DESC,id DESC LIMIT 200",(tenant,)).fetchall()]
 
     def runs_page(self,tenant,limit=50,before=None,query="",status=""):
         if type(limit) is not int or not 1<=limit<=100:raise ValueError("Page size must be 1–100.")
@@ -798,7 +799,11 @@ def _execute_claimed(store,job,lease_seconds):
             proof=auto_heal(root,True,ref=ref)
             # No patch, source, raw harness or host path is published.
             result={k:proof[k] for k in ("status","revision","patch_sha256","coverage") if k in proof}
-            result["winner_verified"]=proof.get("status")=="verified_scoped"
+            from .closed_loop import valid_scoped_replay
+            replay=proof.get("original_probe_replay")
+            result["winner_verified"]=(proof.get("status")=="verified_scoped" and valid_scoped_replay(replay,ref,proof.get("patch_sha256")) and redact_data(replay)==replay)
+            if result["winner_verified"]:result["original_probe_replay"]=replay
+            else:result["status"]="blocked"
             if not lost.is_set():
                 store.finish(job,result=result,error=None if result["winner_verified"] else "No scoped candidate verified.")
         elif job.get("kind")=="qa":
