@@ -29,7 +29,7 @@ VeriOps is a verification-first engineering platform for real committed reposito
 | QA Lab | Universal local workspace, profiles and bounded authorized active QA | Sixteen committed-source operations; durable QA jobs and exportable evidence |
 | Candidate verification | Reviewed RED/PATCH/GREEN recipe, native or offline Docker adapters, narrow scoped repair | Opt-in scoped repair on independently approved commit/image |
 | AI and Jira | Optional configured providers, explicit source-disclosure consent, offline or configured Jira | Offline requirements review; no live tenant AI/Jira credentials |
-| Workspaces | Multi-repository grouping and declared contracts | Single-project QA analysis; enterprise grouping not implemented |
+| Workspaces | Multi-repository grouping and declared contracts | Tenant application groups; each QA job remains single-project |
 | Reports | JSON, Markdown, XLSX, SARIF, verified patch and run evidence | JSON inventory, run evidence, QA report, audit trail |
 | Deployment | Trusted workstation only | Isolated QA; production requires reviewed infrastructure and external acceptance |
 
@@ -155,6 +155,8 @@ All protected requests use Authorization: Bearer TOKEN. API docs are available a
 | GET /v1/sso/config | Public SSO configuration; no private keys |
 | GET /v1/me | Authenticated role and feature flags |
 | GET /v1/projects | Tenant project listing |
+| GET /v1/workspaces | Tenant application groups |
+| POST /v1/workspaces, PUT/DELETE /v1/workspaces/{id} | Admin-only versioned group management; preserves repositories and evidence |
 | POST /v1/projects/import | Admin; name, checkout relative to tenant root |
 | POST /v1/projects/import-remote | Admin; name, url, branch, optional access_token |
 | GET /v1/projects/{id}/approval?revision=SHA | Authenticated exact-revision approval status |
@@ -231,6 +233,7 @@ Set VERIOPS_ENTERPRISE_SSO_CONFIG to this JSON string in the API environment. En
 | VERIOPS_ALLOWED_GIT_HOSTS / VERIOPS_PRIVATE_GIT_CIDRS | Local exact additional Git hosts/private CIDRs |
 | VERIOPS_DATABASE_URL | Enterprise privileged service DSN; secret |
 | VERIOPS_TENANT_DATABASE_URL | Restricted tenant-facing DB DSN for RLS |
+| VERIOPS_MONITORING_TOKEN | Distinct production service credential for process-wide HTTP metrics |
 | VERIOPS_PRODUCTION_MODE | Set 1 to require RLS and an approved repository root; legacy undated keys and synchronous QA are rejected |
 | VERIOPS_REPOSITORY_ROOT | Approved repository directory |
 | VERIOPS_ENTERPRISE_REMOTE_IMPORT | 1 explicitly enables remote branch import; default disabled |
@@ -302,7 +305,7 @@ Refer to [production acceptance v4](docs/PRODUCTION_ACCEPTANCE.md) for the requi
 
 Run `veriops doctor --json`, `veriops --help`, `python -m veriops.enterprise --help`, `python -m veriops.projects --help` and consult the [QA runbook](docs/QA_RUNBOOK.md), [offline adapters](docs/OFFLINE_ADAPTERS.md), [recovery](docs/STATE_RECOVERY.md), [tracing](docs/TRACING.md), [index operations](docs/INDEX_OPERATIONS.md) and [holdout acceptance](docs/HOLDOUT_ACCEPTANCE.md).
 
-Outstanding scope: enterprise multi-project grouping, asynchronous remote import with credential broker, enterprise active target QA, live tenant AI/Jira configuration, remote sync/removal, user/team directory, independent accessibility and accuracy validation, and live external identity/provider validation. These are not claimed as complete. Production readiness depends on actual security clearance, governance and independently verified operational evidence.
+Outstanding scope: cross-project semantic analysis, asynchronous remote import with credential broker, enterprise active target QA, live tenant AI/Jira configuration, remote sync/removal, user/team directory, independent accessibility and accuracy validation, and live external identity/provider validation. These are not claimed as complete. Production readiness depends on actual security clearance, governance and independently verified operational evidence.
 
 ---
 

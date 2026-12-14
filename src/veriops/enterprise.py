@@ -112,6 +112,17 @@ CREATE TABLE IF NOT EXISTS audit_events (
 );
 CREATE INDEX IF NOT EXISTS events_tenant_idx ON audit_events(tenant_id,id DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS runs_tenant_identity_idx ON runs(tenant_id,id);
+CREATE TABLE IF NOT EXISTS workspaces (
+ tenant_id TEXT NOT NULL REFERENCES tenants(id),id TEXT NOT NULL,name TEXT NOT NULL,
+ created_at TIMESTAMPTZ NOT NULL DEFAULT now(),version INTEGER NOT NULL DEFAULT 1,
+ PRIMARY KEY(tenant_id,id)
+);
+CREATE TABLE IF NOT EXISTS workspace_projects (
+ tenant_id TEXT NOT NULL,workspace_id TEXT NOT NULL,project_id TEXT NOT NULL,
+ PRIMARY KEY(tenant_id,workspace_id,project_id),
+ FOREIGN KEY(tenant_id,workspace_id) REFERENCES workspaces(tenant_id,id) ON DELETE CASCADE,
+ FOREIGN KEY(tenant_id,project_id) REFERENCES projects(tenant_id,id)
+);
 CREATE TABLE IF NOT EXISTS finding_reviews (
  tenant_id TEXT NOT NULL,run_id TEXT NOT NULL,finding_index INTEGER NOT NULL CHECK(finding_index>=0),
  evidence_digest TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('open','in_review','remediation_planned','verification_required','false_positive','accepted_risk')),
@@ -166,7 +177,7 @@ class Store:
             return
         with psycopg.connect(self.tenant_dsn,row_factory=dict_row,connect_timeout=5) as conn:
             conn.execute("SELECT set_config('veriops.tenant_id',%s,true)",(tenant,))
-            for table in ("projects","runs","audit_events","candidate_approvals","finding_reviews"):
+            for table in ("projects","runs","audit_events","candidate_approvals","finding_reviews","workspaces","workspace_projects"):
                 if not conn.execute("SELECT row_security_active(%s::regclass) AS active",(table,)).fetchone()["active"]:
                     raise RuntimeError("Tenant role must be subject to row-level security.")
             yield conn
@@ -177,7 +188,7 @@ class Store:
         with self.connect() as conn:
             info=conn.execute("SELECT rolsuper,rolbypassrls,rolcreaterole FROM pg_roles WHERE rolname=%s",(role,)).fetchone()
             if not info or any(info.values()):raise ValueError("Dedicated non-privileged role required.")
-            for table in ("projects","runs","audit_events","candidate_approvals","finding_reviews"):
+            for table in ("projects","runs","audit_events","candidate_approvals","finding_reviews","workspaces","workspace_projects"):
                 owner=conn.execute("SELECT pg_has_role(%s,relowner,'MEMBER') AS owner FROM pg_class WHERE oid=%s::regclass",(role,table)).fetchone()
                 if owner["owner"]:raise ValueError("Tenant role must not own protected tables.")
                 ident=sql.Identifier(table)
@@ -186,16 +197,19 @@ class Store:
                     conn.execute(sql.SQL("DROP POLICY IF EXISTS {} ON {}").format(sql.Identifier(policy),ident))
                     mode=sql.SQL("RESTRICTIVE") if policy.endswith("guard") else sql.SQL("PERMISSIVE")
                     conn.execute(sql.SQL("CREATE POLICY {} ON {} AS {} TO {} USING (tenant_id = current_setting('veriops.tenant_id',true)) WITH CHECK (tenant_id = current_setting('veriops.tenant_id',true))").format(sql.Identifier(policy),ident,mode,sql.Identifier(role)))
-            conn.execute(sql.SQL("GRANT SELECT ON projects,runs,audit_events,candidate_approvals,finding_reviews TO {}").format(sql.Identifier(role)))
-            conn.execute(sql.SQL("GRANT INSERT ON runs,audit_events,finding_reviews TO {}").format(sql.Identifier(role)))
+            conn.execute(sql.SQL("GRANT SELECT ON projects,runs,audit_events,candidate_approvals,finding_reviews,workspaces,workspace_projects TO {}").format(sql.Identifier(role)))
+            conn.execute(sql.SQL("GRANT INSERT ON runs,audit_events,finding_reviews,workspaces,workspace_projects TO {}").format(sql.Identifier(role)))
             conn.execute(sql.SQL("GRANT UPDATE(status,error,finished_at,cancel_requested) ON runs TO {}").format(sql.Identifier(role)))
             conn.execute(sql.SQL("GRANT UPDATE(name,revision,archived_at) ON projects TO {}").format(sql.Identifier(role)))
             conn.execute(sql.SQL("GRANT UPDATE(state,note,reviewer,version,updated_at) ON finding_reviews TO {}").format(sql.Identifier(role)))
+            conn.execute(sql.SQL("GRANT UPDATE(name,version) ON workspaces TO {}").format(sql.Identifier(role)))
+            conn.execute(sql.SQL("GRANT DELETE ON workspace_projects,workspaces TO {}").format(sql.Identifier(role)))
             conn.execute(sql.SQL("GRANT USAGE ON SEQUENCE audit_events_id_seq TO {}").format(sql.Identifier(role)))
 
     def validate_production(self):
         if not self.production:return
         if not self.tenant_dsn or not self.repository_root:raise RuntimeError('Production requires a restricted tenant DSN and approved repository root.')
+        if not self.repository_root.is_dir():raise RuntimeError("Approved repository root is not provisioned.")
         with self.tenant_connection('__startup_probe__') as conn:
             if conn.execute("SELECT count(*) AS n FROM projects").fetchone()['n']!=0:
                 raise RuntimeError('Tenant scope startup probe failed.')
@@ -241,10 +255,24 @@ class Store:
                         return mapped
         return None
 
-    def checked_root(self,root):
-        root=Path(root).resolve(strict=True)
+    def checked_root(self,root,tenant=None):
+        # In production the registry is not a substitute for tenant-specific
+        # filesystem placement. Recheck on every use, including worker claims.
+        supplied=Path(root)
+        root=supplied.resolve(strict=True)
         if self.repository_root and not root.is_relative_to(self.repository_root):
             raise ValueError("Repository must be inside the configured worker repository root.")
+        if self.production:
+            if not self.repository_root or not isinstance(tenant,str) or not KEY.fullmatch(tenant) or tenant in {".",".."}:
+                raise ValueError("Approved tenant repository root required.")
+            base=self.repository_root/tenant
+            if not base.is_dir() or base.resolve()!=base or not root.is_relative_to(base) or root==base or supplied.absolute()!=root:
+                raise ValueError("Repository must be a standalone checkout under the tenant directory.")
+            if not (root/".git").is_dir() or (root/".git").resolve()!=root/".git":
+                raise ValueError("Linked Git metadata is not allowed in production.")
+            for relative in ("commondir","objects/info/alternates","objects/info/http-alternates"):
+                if (root/".git"/relative).exists() or (root/".git"/relative).is_symlink():
+                    raise ValueError("External Git object stores are not allowed in production.")
         return root
 
     def import_project(self,tenant,name,relative,actor="administrator"):
@@ -314,7 +342,7 @@ class Store:
             row=conn.execute("SELECT root,archived_at FROM projects WHERE tenant_id=%s AND id=%s",(tenant,project)).fetchone()
         if not row:raise NotFound("Project not found.")
         if row["archived_at"] is not None:raise Conflict("Restore the project before running analysis.")
-        root=self.checked_root(row["root"])
+        root=self.checked_root(row["root"],tenant)
         # Cross-process admission cap; no network or arbitrary target execution.
         with self.connect() as conn:
             if not conn.execute("SELECT pg_try_advisory_xact_lock(1283261004,1) AS acquired").fetchone()["acquired"]:
@@ -354,7 +382,7 @@ class Store:
             raise ValueError("Project name required.")
         if bool(repo_name)!=bool(installation_id) or (repo_name and not REPO.fullmatch(repo_name)) or (installation_id and (type(installation_id) is not int or installation_id<1)):
             raise ValueError("A GitHub repository and positive installation ID must be configured together.")
-        root=self.checked_root(root)
+        root=self.checked_root(root,tenant)
         if Path(git(root,"rev-parse","--show-toplevel").decode().strip()).resolve()!=root:
             raise ValueError("Register the actual Git repository root.")
         ref=require_sha(revision(root))
@@ -370,6 +398,50 @@ class Store:
         with self.tenant_connection(tenant) as conn:
             return conn.execute("SELECT id,name,revision,repo_name,archived_at FROM projects WHERE tenant_id=%s ORDER BY name,id",(tenant,)).fetchall()
 
+    def workspaces(self,tenant):
+        with self.tenant_connection(tenant) as conn:
+            return conn.execute("""SELECT w.id,w.name,w.version,w.created_at,
+                COALESCE(array_agg(m.project_id ORDER BY m.project_id) FILTER (WHERE m.project_id IS NOT NULL),'{}') AS project_ids
+                FROM workspaces w LEFT JOIN workspace_projects m ON m.tenant_id=w.tenant_id AND m.workspace_id=w.id
+                WHERE w.tenant_id=%s GROUP BY w.tenant_id,w.id ORDER BY w.name,w.id""",(tenant,)).fetchall()
+
+    def save_workspace(self,tenant,actor,name,project_ids,ident=None,version=0):
+        if not isinstance(name,str) or not 1<=len(name.strip())<=120:raise ValueError("Workspace name required.")
+        if not isinstance(project_ids,list) or not 1<=len(project_ids)<=50 or any(not isinstance(p,str) or not re.fullmatch(r"[a-f0-9]{32}",p) for p in project_ids) or len(set(project_ids))!=len(project_ids):
+            raise ValueError("Select 1–50 unique projects.")
+        if type(version) is not int or not 0<=version<2147483647:raise ValueError("Invalid workspace version.")
+        with self.tenant_connection(tenant) as conn:
+            conn.execute("SELECT pg_advisory_xact_lock(1283261002,hashtext(%s))",(tenant,))
+            if conn.execute("SELECT count(*) AS n FROM projects WHERE tenant_id=%s AND id=ANY(%s)",(tenant,project_ids)).fetchone()["n"]!=len(project_ids):
+                raise NotFound("Workspace project not found.")
+            if ident is None:
+                if version!=0:raise Conflict("New workspace requires version zero.")
+                if conn.execute("SELECT count(*) AS n FROM workspaces WHERE tenant_id=%s",(tenant,)).fetchone()["n"]>=100:
+                    raise Conflict("Tenant workspace capacity reached.")
+                ident=uuid4().hex
+                row=conn.execute("INSERT INTO workspaces(tenant_id,id,name) VALUES (%s,%s,%s) RETURNING id,name,version,created_at",(tenant,ident,name.strip())).fetchone()
+                action="workspace.created"
+            else:
+                existing=conn.execute("SELECT version FROM workspaces WHERE tenant_id=%s AND id=%s FOR UPDATE",(tenant,ident)).fetchone()
+                if not existing:raise NotFound("Workspace not found.")
+                if existing["version"]!=version:raise Conflict("Workspace changed; reload before updating.")
+                row=conn.execute("UPDATE workspaces SET name=%s,version=version+1 WHERE tenant_id=%s AND id=%s RETURNING id,name,version,created_at",(name.strip(),tenant,ident)).fetchone()
+                conn.execute("DELETE FROM workspace_projects WHERE tenant_id=%s AND workspace_id=%s",(tenant,ident))
+                action="workspace.updated"
+            for project in sorted(project_ids):
+                conn.execute("INSERT INTO workspace_projects(tenant_id,workspace_id,project_id) VALUES (%s,%s,%s)",(tenant,ident,project))
+            self.event(conn,tenant,actor,action,ident)
+            return {**row,"project_ids":sorted(project_ids)}
+
+    def delete_workspace(self,tenant,actor,ident,version):
+        with self.tenant_connection(tenant) as conn:
+            row=conn.execute("SELECT version FROM workspaces WHERE tenant_id=%s AND id=%s FOR UPDATE",(tenant,ident)).fetchone()
+            if not row:raise NotFound("Workspace not found.")
+            if row["version"]!=version:raise Conflict("Workspace changed; reload before removing.")
+            conn.execute("DELETE FROM workspaces WHERE tenant_id=%s AND id=%s",(tenant,ident))
+            self.event(conn,tenant,actor,"workspace.removed",ident)
+            return {"removed":True}
+
     def update_project(self,tenant,project,actor,name=None,archived=None,refresh=False):
         if name is not None and (not isinstance(name,str) or not 1<=len(name.strip())<=120):raise ValueError("Project name required.")
         if name is None and archived is None and not refresh:raise ValueError("Select a project change.")
@@ -381,7 +453,7 @@ class Store:
                 raise Conflict("Cancel or complete active runs before archiving.")
             if refresh and (archived is True or (row["archived_at"] is not None and archived is not False)):
                 raise Conflict("Restore the project before refreshing its revision.")
-            ref=require_sha(revision(self.checked_root(row["root"]))) if refresh else row["revision"]
+            ref=require_sha(revision(self.checked_root(row["root"],tenant))) if refresh else row["revision"]
             updated=conn.execute("""UPDATE projects SET name=%s,revision=%s,archived_at=CASE WHEN %s THEN COALESCE(archived_at,now()) WHEN %s THEN NULL ELSE archived_at END
                 WHERE tenant_id=%s AND id=%s RETURNING id,name,revision,repo_name,archived_at""",(name.strip() if name is not None else row["name"],ref,archived is True,archived is False,tenant,project)).fetchone()
             self.event(conn,tenant,actor,"project.archived" if archived is True else "project.restored" if archived is False else "project.refreshed" if refresh else "project.renamed",project)
@@ -396,7 +468,7 @@ class Store:
             if approve:
                 image=candidate_image()
                 if image is None:raise ValueError("Enable reviewed candidate workers and configure a local image ID.")
-                root=self.checked_root(row["root"])
+                root=self.checked_root(row["root"],tenant)
                 if git(root,"cat-file","-t",ref).strip()!=b"commit":raise ValueError("Missing approved commit.")
                 conn.execute("""INSERT INTO candidate_approvals(tenant_id,project_id,revision,image,epoch)
                     VALUES (%s,%s,%s,%s,%s) ON CONFLICT(tenant_id,project_id,revision)
@@ -652,7 +724,7 @@ def _execute_claimed(store,job,lease_seconds):
     thread=threading.Thread(target=heartbeat,daemon=True)
     thread.start()
     try:
-        root=store.checked_root(job["root"])
+        root=store.checked_root(job["root"],job["tenant_id"])
         ref=require_sha(job["revision"])
         if git(root,"cat-file","-t",ref).decode().strip()!="commit":raise ValueError("Missing commit.")
         if job.get("kind")=="candidate":
@@ -690,6 +762,12 @@ class FindingReview(BaseModel):
     state:str=Field(min_length=1,max_length=32)
     note:str=Field(default="",max_length=1000)
     expected_version:int=Field(ge=0,lt=2147483647,strict=True)
+
+class WorkspaceRequest(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    name:str=Field(min_length=1,max_length=120)
+    project_ids:list[str]=Field(min_length=1,max_length=50)
+    version:int=Field(default=0,ge=0,lt=2147483647,strict=True)
 
 class ProjectUpdate(BaseModel):
     model_config=ConfigDict(extra="forbid")
@@ -781,8 +859,16 @@ def create_app(store,webhook_secret=None,dist=None):
             response.headers["Referrer-Policy"]="no-referrer"
             return response
 
+    def monitoring(authorization: Annotated[str|None,Header()]=None):
+        if not store.production:return principal(authorization)
+        token=os.environ.get("VERIOPS_MONITORING_TOKEN","")
+        if not (32<=len(token)<=256 and token.isascii()):
+            raise HTTPException(503,"Monitoring identity is not configured.")
+        if not isinstance(authorization,str) or not authorization.isascii() or not hmac.compare_digest(authorization,"Bearer "+token):
+            raise HTTPException(403,"Monitoring service identity required.")
+
     @app.get("/v1/telemetry")
-    def metrics(p=Depends(principal)):
+    def metrics(p=Depends(monitoring)):
         from fastapi.responses import Response
         return Response(telemetry.prometheus(),media_type="text/plain; version=0.0.4")
 
@@ -795,6 +881,25 @@ def create_app(store,webhook_secret=None,dist=None):
     @app.get("/v1/me")
     def identity(p=Depends(principal)):
         return {"tenant_id":p["tenant_id"],"role":p["role"],"permissions":CAPABILITIES.get(p["role"],[]),"import_enabled":bool(store.repository_root),"remote_import_enabled":bool(store.repository_root and os.environ.get("VERIOPS_ENTERPRISE_REMOTE_IMPORT")=="1")}
+
+    @app.get("/v1/workspaces")
+    def workspaces(p=Depends(principal)):
+        return store.workspaces(p["tenant_id"])
+
+    @app.post("/v1/workspaces",status_code=201)
+    def create_workspace(body:WorkspaceRequest,p=Depends(admin)):
+        try:return store.save_workspace(p["tenant_id"],p["actor"],body.name,body.project_ids,version=body.version)
+        except ValueError as exc:raise error(exc) from None
+
+    @app.put("/v1/workspaces/{ident}")
+    def update_workspace(ident:str,body:WorkspaceRequest,p=Depends(admin)):
+        try:return store.save_workspace(p["tenant_id"],p["actor"],body.name,body.project_ids,ident,body.version)
+        except ValueError as exc:raise error(exc) from None
+
+    @app.delete("/v1/workspaces/{ident}")
+    def delete_workspace(ident:str,version:int,p=Depends(admin)):
+        try:return store.delete_workspace(p["tenant_id"],p["actor"],ident,version)
+        except ValueError as exc:raise error(exc) from None
 
     @app.get("/v1/projects")
     def projects(p=Depends(principal)):

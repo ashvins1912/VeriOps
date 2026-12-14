@@ -173,7 +173,7 @@ def test_database_rls_without_application_filter(tmp_path):
             assert conn.execute("SELECT count(*) AS n FROM audit_events").fetchone()["n"]==0
     finally:
         with store.connect() as conn:
-            for table in ("projects","runs","audit_events","candidate_approvals","finding_reviews"):
+            for table in ("projects","runs","audit_events","candidate_approvals","finding_reviews","workspaces","workspace_projects"):
                 for policy in ("veriops_tenant_scope","veriops_tenant_guard"):
                     conn.execute(sql.SQL("DROP POLICY IF EXISTS {} ON {}").format(sql.Identifier(policy),sql.Identifier(table)))
                 conn.execute(sql.SQL("ALTER TABLE {} DISABLE ROW LEVEL SECURITY").format(sql.Identifier(table)))
@@ -832,6 +832,23 @@ def test_enterprise_role_import_and_access_lifecycle(tmp_path,monkeypatch):
         assert client.put(path,json=risk,headers=admin).status_code==200
         final=client.get(path,headers=view).json()
         assert final["version"]==2 and final["state"]=="accepted_risk" and final["evidence_digest"]==first["evidence_digest"]
+        members={"name":"Application group","project_ids":[project,result.json()["id"]]}
+        assert client.post("/v1/workspaces",json=members,headers=qa).status_code==403
+        created=client.post("/v1/workspaces",json=members,headers=admin)
+        assert created.status_code==201,created.text
+        group=created.json();gid=group["id"]
+        assert set(group["project_ids"])==set(members["project_ids"])
+        assert client.get("/v1/workspaces",headers=view).json()[0]["id"]==gid
+        assert client.get("/v1/workspaces",headers=headers(outside)).json()==[]
+        assert client.put("/v1/workspaces/"+gid,json={**members,"version":1},headers=headers(outside)).status_code==404
+        assert client.post("/v1/workspaces",json=members,headers=headers(outside)).status_code==404
+        updated=client.put("/v1/workspaces/"+gid,json={"name":"Edited group","project_ids":[project],"version":1},headers=admin)
+        assert updated.status_code==200 and updated.json()["version"]==2
+        assert client.put("/v1/workspaces/"+gid,json={**members,"version":1},headers=admin).status_code==409
+        assert client.delete("/v1/workspaces/"+gid,params={"version":2},headers=qa).status_code==403
+        assert client.delete("/v1/workspaces/"+gid,params={"version":2},headers=admin).status_code==200
+        assert client.get("/v1/runs/"+ident,headers=qa).json()["status"]=="scanned"
+
         assert client.get(path.replace("/0/","/1/"),headers=view).status_code==404
 
 
@@ -864,9 +881,26 @@ def test_production_mode_requires_tenant_dsn_and_actual_rls(tmp_path,monkeypatch
             Store(DSN,repository_root=tmp_path,tenant_dsn=DSN).validate_production()
     finally:
         with store.connect() as conn:
-            for table in ("projects","runs","audit_events","candidate_approvals","finding_reviews"):
+            for table in ("projects","runs","audit_events","candidate_approvals","finding_reviews","workspaces","workspace_projects"):
                 for policy in ("veriops_tenant_scope","veriops_tenant_guard"):
                     conn.execute(sql.SQL("DROP POLICY IF EXISTS {} ON {}").format(sql.Identifier(policy),sql.Identifier(table)))
                 conn.execute(sql.SQL("ALTER TABLE {} DISABLE ROW LEVEL SECURITY").format(sql.Identifier(table)))
             conn.execute(sql.SQL("DROP OWNED BY {}").format(sql.Identifier(role)))
             conn.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(role)))
+
+
+def test_production_checkout_cannot_cross_tenant_directory(tmp_path,monkeypatch):
+    from veriops.enterprise import Store
+    tenant,other=str(uuid4()),str(uuid4())
+    for t in (tenant,other):
+        root=tmp_path/t/"repo";root.mkdir(parents=True)
+        subprocess.run(["git","init","-q",str(root)],check=True)
+    monkeypatch.setenv("VERIOPS_PRODUCTION_MODE","1")
+    store=Store(DSN,repository_root=tmp_path)
+    assert store.checked_root(tmp_path/tenant/"repo",tenant)==tmp_path/tenant/"repo"
+    with pytest.raises(ValueError):store.checked_root(tmp_path/other/"repo",tenant)
+    (tmp_path/tenant/"linked").symlink_to(tmp_path/other/"repo",target_is_directory=True)
+    with pytest.raises(ValueError):store.checked_root(tmp_path/tenant/"linked",tenant)
+    alt=tmp_path/tenant/"repo/.git/objects/info/alternates"
+    alt.write_text(str(tmp_path/other/"repo/.git/objects")+"\n")
+    with pytest.raises(ValueError):store.checked_root(tmp_path/tenant/"repo",tenant)
