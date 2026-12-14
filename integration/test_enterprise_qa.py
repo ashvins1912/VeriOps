@@ -749,7 +749,7 @@ def test_enterprise_role_import_and_access_lifecycle(tmp_path,monkeypatch):
         from veriops.enterprise_lab import OPERATIONS
         for operation in OPERATIONS:
             lab={**payload,"operation":operation}
-            if operation in ("impact-analysis","contract-diff","perimeter-recheck"):lab["base"]=ref
+            if operation in ("impact-analysis","contract-diff","perimeter-recheck","lineage-recheck"):lab["base"]=ref
             if operation=="jira-verify":lab["spec"]="AC-1: verify answer"
             if operation=="incident-guard":lab["spec"]="app.py:1"
             result=client.post("/v1/qa-lab",json=lab,headers=qa)
