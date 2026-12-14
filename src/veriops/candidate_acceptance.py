@@ -55,6 +55,7 @@ def evaluate_candidates(dataset,policy_path):
             ordered=[row["patch_sha256"] for row in ranking["ranked"]]
             positions=[i+1 for i,digest in enumerate(ordered) if digest in labels]
             top3+=int(any(i<=3 for i in positions))
+            top3+=int(any(i<=3 for i in positions))
             top5+=int(any(i<=5 for i in positions))
             reciprocal+=1/min(positions) if positions else 0.
             ideal=sum(1/math.log2(i+2) for i in range(min(5,len(labels))))
