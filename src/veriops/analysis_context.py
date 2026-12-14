@@ -31,6 +31,9 @@ class AnalysisContext:
     def read_blobs(self,root,entries,read):
         # Deduplicate identical committed objects even within the first batch.
         # Keep the first path only for the underlying read; results retain all paths.
+        if self.root != Path(root).resolve():
+            raise ValueError("Blob read outside analysis root.")
+        entries=list(entries)
         missing=[]
         seen=set(self.blobs)
         for entry in entries:
@@ -40,7 +43,17 @@ class AnalysisContext:
                 seen.add(key)
         fresh={}
         if missing:
-            data=read(root,missing)
+            data=list(read(root,missing))
+            if len(data)!=len(missing):
+                raise ValueError("Incomplete committed blob batch.")
+            # Validate the complete response before caching any bytes.
+            for (path,sha,size),(returned,value) in zip(missing,data):
+                if returned!=path or not isinstance(value,bytes) or len(value)!=size:
+                    raise ValueError("Committed blob batch identity mismatch.")
+                algorithm="sha1" if len(sha)==40 else "sha256"
+                digest=hashlib.new(algorithm,b"blob "+str(size).encode("ascii")+b"\0"+value).hexdigest()
+                if digest!=sha:
+                    raise ValueError("Committed blob content digest mismatch.")
             self.stats["blob_batches"]+=1
             self.stats["blobs_read"]+=len(missing)
             for (_,sha,size),(_,value) in zip(missing,data):

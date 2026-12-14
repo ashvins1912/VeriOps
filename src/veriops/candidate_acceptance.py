@@ -1,5 +1,6 @@
 """Offline ranking evaluation on frozen, independently labeled tournaments."""
 import hashlib
+import math
 import json
 from pathlib import Path
 import re
@@ -25,6 +26,7 @@ def evaluate_candidates(dataset,policy_path):
     if not isinstance(cases,list) or not 1<=len(cases)<=500:raise ValueError("Bounded tournament list required.")
     positives=negatives=correct=safe=incorrect=abstained=0
     scopes=set()
+    top5=0; reciprocal=0.; ndcg=0.
     for case in cases:
         if not isinstance(case,dict) or set(case)!={"candidates","acceptable_patch_sha256"}:raise ValueError("Invalid tournament schema.")
         rows,labels=case["candidates"],case["acceptable_patch_sha256"]
@@ -39,6 +41,12 @@ def evaluate_candidates(dataset,policy_path):
         winner=ranking["winner"]
         if labels:
             positives+=1
+            ordered=[row["patch_sha256"] for row in ranking["ranked"]]
+            positions=[i+1 for i,digest in enumerate(ordered) if digest in labels]
+            top5+=int(any(i<=5 for i in positions))
+            reciprocal+=1/min(positions) if positions else 0.
+            ideal=sum(1/math.log2(i+2) for i in range(min(5,len(labels))))
+            ndcg+=sum(1/math.log2(i+1) for i in positions if i<=5)/ideal
             if winner and winner["patch_sha256"] in labels:correct+=1
             elif winner:incorrect+=1
             else:abstained+=1
@@ -49,4 +57,4 @@ def evaluate_candidates(dataset,policy_path):
     top1=lower_bound(correct,positives)
     safe_rejection=lower_bound(safe,negatives)
     gates={"dataset_digest":digest==policy["dataset_sha256"],"positive_sample":positives>=policy["min_positive_tournaments"],"negative_sample":negatives>=policy["min_negative_tournaments"],"top1_lower":top1>=policy["min_top1_lower"],"safe_rejection_lower":safe_rejection>=policy["min_safe_rejection_lower"]}
-    return {"passed":all(gates.values()),"gates":gates,"dataset_sha256":digest,"tournaments":len(cases),"positive_tournaments":positives,"negative_tournaments":negatives,"top1_correct":correct,"safe_rejections":safe,"incorrect_winners":incorrect,"positive_abstentions":abstained,"top1_accuracy":correct/positives if positives else None,"safe_rejection_rate":safe/negatives if negatives else None,"top1_wilson_lower":top1,"safe_rejection_wilson_lower":safe_rejection,"scope":"Ranking over operator-provided evidence and labels only; does not establish independent test quality, correctness probabilities, or general repair validity."}
+    return {"passed":all(gates.values()),"gates":gates,"dataset_sha256":digest,"tournaments":len(cases),"positive_tournaments":positives,"negative_tournaments":negatives,"top1_correct":correct,"safe_rejections":safe,"incorrect_winners":incorrect,"positive_abstentions":abstained,"top1_accuracy":correct/positives if positives else None,"top5_hit_rate":top5/positives if positives else None,"mrr":reciprocal/positives if positives else None,"ndcg_at_5":ndcg/positives if positives else None,"safe_rejection_rate":safe/negatives if negatives else None,"top1_wilson_lower":top1,"safe_rejection_wilson_lower":safe_rejection,"scope":"Ranking over operator-provided evidence and labels only; does not establish independent test quality, correctness probabilities, or general repair validity."}

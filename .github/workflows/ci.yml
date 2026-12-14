@@ -11,6 +11,7 @@ concurrency:
 jobs:
   backend:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -19,6 +20,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
@@ -51,10 +53,12 @@ jobs:
           include-hidden-files: true
   frontend:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -84,6 +88,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
@@ -139,6 +144,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
@@ -158,6 +164,11 @@ jobs:
           VERIOPS_QA_BROWSER: '1'
 
   docker-local:
+    permissions:
+      contents: read
+      packages: read
+    env:
+      FIXTURE_DIGEST: ${{ vars.VERIOPS_JVM_FIXTURE_DIGEST }}
     concurrency:
       group: veriops-jvm-fixture-${{ github.event.pull_request.head.sha || github.sha }}
       cancel-in-progress: false
@@ -165,6 +176,8 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Build default local image
         run: docker build -t veriops:local .
       - name: Verify local Docker lifecycle
@@ -186,7 +199,23 @@ jobs:
           export VERIOPS_TEST_SANDBOX_IMAGE=$(docker image inspect --format '{{.Id}}' veriops:local)
           python -m pytest -q tests/test_isolated_adapters.py
       - uses: docker/setup-buildx-action@v3
+      - name: Pull approved immutable JVM fixture
+        if: env.FIXTURE_DIGEST != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$FIXTURE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          image="ghcr.io/ashvins1912/veriops-jvm-fixture@$FIXTURE_DIGEST"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          docker pull "$image"
+          expected=$(git ls-tree HEAD docker/sandbox-jvm.Dockerfile docker/sandbox-jvm-fixture | sha256sum | cut -d ' ' -f 1)
+          actual=$(docker image inspect --format '{{index .Config.Labels "org.veriops.fixture-inputs"}}' "$image")
+          test "$expected" = "$actual"
+          docker tag "$image" veriops:jvm-fixture
       - name: Build reviewed JVM fixture (first attempt)
+        if: env.FIXTURE_DIGEST == ''
         id: jvm_first
         continue-on-error: true
         uses: docker/build-push-action@v6
@@ -230,6 +259,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
