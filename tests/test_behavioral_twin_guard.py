@@ -15,7 +15,7 @@ def signed():
     doc=PolicyDocument(key_id="review",policy_id="twin",generation=1,issued_at=100,expires_at=200,scope=scope,payload=policy)
     message=signing_bytes(doc)
     raw=SignedPolicy(document=doc,document_sha256=sha256(message).hexdigest(),signature_hex=k.sign(message).hex()).model_dump_json().encode()
-    return raw,{"signer":signer,"scope":scope,"policy_id":"twin","minimum_generation":1,"now":150,"expected_namespace":"ns-1","expected_container":"container-1"}
+    return raw,{"signer":signer,"scope":scope,"policy_id":"twin","minimum_generation":1,"now":150,"expected_namespace":"ns-1","expected_container":"container-1","expected_observation_count":5}
 
 def event(seq,op,**extra):
     return {"fixture_scope":"synthetic","namespace":"ns-1","container":"container-1","sequence":seq,"operation":op,**extra}
@@ -32,7 +32,8 @@ def test_signed_twin_default_deny_and_unknown(signed):
     assert not r["complete_for_supported_scope"] and not r["production_approved"]
     assert all(not x["automatic_isolation"] for x in r["observations"])
     assert r["artifact_sha256"]==digest({k:v for k,v in r.items() if k!="artifact_sha256"})
-    assert evaluate(raw,cases[:3],**kw)["complete_for_supported_scope"]
+    assert not evaluate(raw,cases[:3],**kw)["complete_for_supported_scope"]
+    assert evaluate(raw,cases[:3],**{**kw,"expected_observation_count":3})["complete_for_supported_scope"]
     for bad in ([{**cases[0],"namespace":"wrong"}],[cases[0],cases[0]],[{**cases[0],"path":"/app/../secret"}],[{**cases[0],"sequence":True}],cases*201):
         with pytest.raises(ValueError):evaluate(raw,bad,**kw)
     with pytest.raises(ValueError):evaluate(raw,cases,**{**kw,"now":200})
