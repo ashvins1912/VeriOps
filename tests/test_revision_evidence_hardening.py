@@ -33,12 +33,15 @@ def candidate(identifier,digest,lines=1,valid=True,revision="a"*40):
             "gates":{key:valid for key in GATES}}
 
 
-def test_ranking_duplicate_permutation_invariant():
+def test_patch_ranking_permutation_invariant_preserves_first_representative():
     candidates=[candidate("z","b"),candidate("a","b"),candidate("c","c",2)]
     for order in itertools.permutations(candidates):
         report=rank_candidates(list(order))
-        assert report["winner"]["candidate_id"]=="a"
-        assert [row["candidate_id"] for row in report["ranked"]]==["a","c"]
+        first=next(row for row in order if row["patch_sha256"]=="b"*64)
+        assert report["winner"]["candidate_id"]==first["candidate_id"]
+        assert [row["patch_sha256"] for row in report["ranked"]]==["b"*64,"c"*64]
+        assert len(report["rejected"])==1
+        assert report["rejected"][0]["reasons"]==["duplicate_patch"]
 
 
 def test_candidate_metrics_count_abstentions(tmp_path):
