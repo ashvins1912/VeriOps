@@ -159,3 +159,76 @@ def test_contract_loader_rejects_duplicate_and_removed_request_fields():
     old=spec({"name":{"type":"string"},"note":{"type":"string"}})
     new=spec({"name":{"type":"string"}})
     assert any(row["rule_id"]=="CONTRACT_PROPERTY" and "/request/" in row["location"] for row in compare(old,new)["findings"])
+
+
+def test_live_tls_handshake_expiry_hostname_and_rate_limit(tmp_path,monkeypatch):
+    import hashlib,json,socket,ssl,threading
+    from datetime import datetime,timedelta,timezone
+    from cryptography import x509
+    from cryptography.x509.oid import NameOID,ExtendedKeyUsageOID
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.hazmat.primitives import hashes
+    from veriops.security_perimeter import inspect_local_tls,_probe_last
+    from veriops.assurance_models import digest
+
+    now=datetime.now(timezone.utc)
+    ca_key=rsa.generate_private_key(public_exponent=65537,key_size=2048)
+    ca_name=x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,"VeriOps synthetic QA CA")])
+    ca=(x509.CertificateBuilder().subject_name(ca_name).issuer_name(ca_name)
+        .public_key(ca_key.public_key()).serial_number(x509.random_serial_number())
+        .not_valid_before(now-timedelta(days=1)).not_valid_after(now+timedelta(days=365))
+        .add_extension(x509.BasicConstraints(ca=True,path_length=0),critical=True)
+        .add_extension(x509.KeyUsage(digital_signature=True,content_commitment=False,key_encipherment=False,data_encipherment=False,key_agreement=False,key_cert_sign=True,crl_sign=True,encipher_only=False,decipher_only=False),critical=True)
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()),critical=False)
+        .sign(ca_key,hashes.SHA256()))
+    key=rsa.generate_private_key(public_exponent=65537,key_size=2048)
+    name=x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,"localhost")])
+    cert=(x509.CertificateBuilder().subject_name(name).issuer_name(ca_name)
+          .public_key(key.public_key()).serial_number(x509.random_serial_number())
+          .not_valid_before(now-timedelta(days=1)).not_valid_after(now+timedelta(days=5))
+          .add_extension(x509.BasicConstraints(ca=False,path_length=None),critical=True)
+          .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost")]),critical=False)
+          .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]),critical=False)
+          .add_extension(x509.KeyUsage(digital_signature=True,content_commitment=False,key_encipherment=True,data_encipherment=False,key_agreement=False,key_cert_sign=False,crl_sign=False,encipher_only=False,decipher_only=False),critical=True)
+          .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()),critical=False)
+          .sign(ca_key,hashes.SHA256()))
+    ca_file=tmp_path/"ca.pem";ca_file.write_bytes(ca.public_bytes(serialization.Encoding.PEM))
+    cert_file=tmp_path/"server.pem";cert_file.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    key_file=tmp_path/"server.key";key_file.write_bytes(key.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption()))
+    monkeypatch.setenv("SSL_CERT_FILE",str(ca_file))
+    server_context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_context.minimum_version=ssl.TLSVersion.TLSv1_2
+    server_context.load_cert_chain(str(cert_file),str(key_file))
+    def probe(hostname):
+        with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as listener:
+            listener.bind(("127.0.0.1",0));listener.listen(1);listener.settimeout(6)
+            port=listener.getsockname()[1];target=f"127.0.0.1:{port}"
+            monkeypatch.setenv("VERIOPS_ALLOWED_TARGETS",target)
+            monkeypatch.delitem(_probe_last,target,raising=False)
+            policy=tmp_path/"target.json"
+            policy.write_text(json.dumps({"scope":"approved_loopback_fixture","address":"127.0.0.1","port":port,"hostname":hostname,"timeout_seconds":3,"requests_per_minute":1}))
+            checksum=hashlib.sha256(policy.read_bytes()).hexdigest()
+            failures=[]
+            def serve():
+                try:
+                    stream,_=listener.accept()
+                    with stream:
+                        stream.settimeout(3)
+                        with server_context.wrap_socket(stream,server_side=True):pass
+                except ssl.SSLError:
+                    if hostname=="localhost":failures.append("Unexpected TLS alert")
+                except OSError:failures.append("Fixture socket failure")
+            thread=threading.Thread(target=serve,daemon=True);thread.start()
+            try:
+                result=inspect_local_tls(policy,checksum)
+                assert inspect_local_tls(policy,checksum)["status"]=="rate_limited"
+            finally:
+                thread.join(7);_probe_last.pop(target,None)
+            assert not thread.is_alive() and not failures
+            assert result["artifact_sha256"]==digest({k:v for k,v in result.items() if k!="artifact_sha256"})
+            return result
+    valid=probe("localhost")
+    assert valid["status"]=="verified" and valid["protocol"] in {"TLSv1.2","TLSv1.3"}
+    assert valid["expiry_severity"]=="CRITICAL"
+    assert valid["certificate_sha256"]==hashlib.sha256(cert.public_bytes(serialization.Encoding.DER)).hexdigest()
+    assert probe("wrong.example.invalid")["status"]=="certificate_verification_failed"
