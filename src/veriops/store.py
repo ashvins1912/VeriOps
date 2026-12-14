@@ -126,6 +126,7 @@ class StateStore:
                 for (payload,) in conn.execute("SELECT payload FROM workspaces WHERE namespace=?",(namespace,)):
                     if key in json.loads(payload)["projects"]:
                         raise ValueError("Remove project from workspace before unregistering it.")
+                conn.execute("DELETE FROM remediation_receipts WHERE namespace=? AND project_id=?",(namespace,key))
                 conn.execute("DELETE FROM projects WHERE namespace=? AND id=?",(namespace,key))
                 self._event(conn,namespace,"project.removed",key,before[key])
             for key,value in records.items():
