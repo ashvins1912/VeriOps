@@ -8,10 +8,17 @@ import ast
 from collections import deque
 
 def trace_phi(tree,path,ident,sinks,safeguards):
-    candidates=[n for n in tree.body if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef))]
-    functions={n.name:n for n in candidates if sum(other.name==n.name for other in candidates)==1}
+    # Use the same conservative module binding inventory as semantic-index.
+    # A rebound/decorated/wildcard-imported function is not a resolved callee.
+    from .semantic_index import _module_bindings,_BindingWrites
+    _,functions,_=_module_bindings(tree)
     if len(functions)>250:
         return []
+    shadows={}
+    for name,fn in functions.items():
+        writes=_BindingWrites()
+        for stmt in fn.body:writes.visit(stmt)
+        shadows[name]=set(writes.counts)|{a.arg for a in ast.walk(fn.args) if isinstance(a,ast.arg)}|{n for node in ast.walk(fn) if isinstance(node,(ast.Global,ast.Nonlocal)) for n in node.names}
     def names(fn):
         return [a.arg for a in fn.args.posonlyargs+fn.args.args+fn.args.kwonlyargs]
     def call_name(node):
@@ -72,9 +79,18 @@ def trace_phi(tree,path,ident,sinks,safeguards):
                 if chain and len(stack)>1:
                     signature=ast.dump(node,include_attributes=False)
                     results.setdefault((node.lineno,signature),{"line":node.lineno,"signature":signature,"description":name+"(<sensitive identifier via direct call>)","taint_chain":[*chain,origin(node.lineno,"Potential logging sink")]})
-            if isinstance(node.func,ast.Name) and name in functions and name not in stack and len(stack)<5:
+            if isinstance(node.func,ast.Name) and name in functions and name not in shadows[fn.name] and name not in stack and len(stack)<5:
+                # Unsupported unpacking or ambiguous argument binding must
+                # never generate a purported direct-call evidence chain.
+                if any(isinstance(arg,ast.Starred) for arg in node.args) or any(kw.arg is None for kw in node.keywords):continue
                 target=functions[name]
                 positional=[a.arg for a in target.args.posonlyargs+target.args.args]
+                keyword_names={a.arg for a in target.args.args+target.args.kwonlyargs}
+                kwargs=[kw.arg for kw in node.keywords]
+                if len(node.args)>len(positional) or len(set(kwargs))!=len(kwargs) or not set(kwargs)<=keyword_names or set(positional[:len(node.args)])&set(kwargs):continue
+                supplied=set(positional[:len(node.args)])|set(kwargs)
+                required=set(positional[:len(positional)-len(target.args.defaults)])|{a.arg for a,d in zip(target.args.kwonlyargs,target.args.kw_defaults) if d is None}
+                if not required<=supplied:continue
                 mapped={}
                 for argument,parameter in zip(node.args,positional):
                     chain=taint(argument)
