@@ -1,0 +1,30 @@
+name: T-20 synthetic supply-chain QA
+on:
+  workflow_dispatch:
+  push:
+    branches: [orchestrator/t20-supply-chain-shield]
+permissions:
+  contents: read
+jobs:
+  synthetic-package-isolation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Fetch reviewed immutable fixture image before isolation
+        run: docker pull node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
+      - name: Run approved inert package without network or host mounts
+        run: |
+          set -euo pipefail
+          mkdir -p supply-chain-evidence
+          python3 scripts/supply_chain_synthetic_qa.py --revision "$GITHUB_SHA" > supply-chain-evidence/observation.json
+          python3 -c 'import json; r=json.load(open("supply-chain-evidence/observation.json")); assert r["observation"]["hook_marker_observed"] and r["network_mode"]=="none" and not r["production_approved"]'
+          (cd supply-chain-evidence && sha256sum observation.json > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: synthetic-package-evidence
+          path: supply-chain-evidence/
+          if-no-files-found: error
