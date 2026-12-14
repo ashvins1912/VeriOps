@@ -1,5 +1,6 @@
 """Static lineage invariants for the existing isolated staged-diff guard."""
 from collections import Counter
+import subprocess
 from .analysis_context import analysis_scope
 from .assurance_models import digest
 from .lineage_graph_engine import MANIFEST, _tree, _read, _parse_manifest, _paths, _link_graph, audit
@@ -71,9 +72,10 @@ def review_staged(root,paths):
                 body["reviewed_links"].append({"link_id":row["id"],"before_sha256":digest({"nodes":bn,"edges":be,"unresolved":bg}),"after_sha256":digest({"nodes":an,"edges":ae,"unresolved":ag})})
                 body["issues"].extend({"link_id":row["id"],"reason":issue} for issue in issues)
             body["complete_for_supported_scope"]=bool(affected) and not body["issues"]
+            body["unreviewed_declared_links"]=len(links)-len(affected)
             body["allowed"]=not body["issues"]
             body["coverage"]="Affected declared links only; structural preservation, not runtime security."
-    except (ValueError,KeyError,TypeError,SyntaxError,RecursionError,OSError) as exc:
+    except (ValueError,KeyError,TypeError,SyntaxError,RecursionError,OSError,subprocess.SubprocessError) as exc:
         body["allowed"]=False
         body["issues"].append({"reason":"lineage_review_incomplete"})
         body["coverage"]="Invalid, ambiguous or unavailable declared contract; review required."
