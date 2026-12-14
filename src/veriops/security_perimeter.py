@@ -1,14 +1,20 @@
 """Bounded, committed configuration review. No network access or secret validation."""
 import re
+import hashlib
 from pathlib import PurePosixPath
 from .tracked import tracked
 from .security import redact_data
+from .assurance_models import VeriOpsAnalyzer,normalize_report,digest
 
 RULES=(
     ("TLS_LEGACY","HIGH",re.compile(r"(?i)\b(?:ssl_protocols|ssl[-_.]?enabled[-_.]?protocols|tls[-_.]?versions?|min[-_.]?tls[-_.]?version|ssl_policy)\b.*(?:TLSv?1\.[01](?![\d])|TLS_1_[01](?![\d])|SSLv[23]\b)"),"Explicit legacy TLS/SSL setting; verify effective listener policy."),
     ("TLS_WEAK_CIPHER","HIGH",re.compile(r"(?i)\b(?:ssl_ciphers|cipher[-_.]?suites?)\b.*(?<![!A-Za-z0-9_-])(?:RC4|3DES|DES-CBC|NULL|EXPORT)(?![A-Za-z0-9_-])"),"Potential weak cipher configuration; verify effective cipher policy."),
     ("ACTUATOR_WILDCARD","MEDIUM",re.compile(r"""(?i)\bmanagement\.endpoints\.web\.exposure\.include\s*[:=]\s*['"]?\*['"]?\s*$"""),"Management endpoints broadly exposed; authentication and network exposure require verification."),
     ("TLS_VERIFY_DISABLED","HIGH",re.compile(r"(?i)^\s*(?:proxy_ssl_verify\s+off\s*;|insecure_skip_verify\s*=\s*true)\s*$"),"Upstream certificate verification disabled; assess intended trust boundary."),
+    ("CSP_UNSAFE_DIRECTIVE","MEDIUM",re.compile(r"(?i)\b(?:content-security-policy|content_security_policy)\b.*(?:unsafe-inline|unsafe-eval)"),"Explicit permissive CSP directive; review the effective policy and nonce/hash restrictions."),
+    ("COOKIE_SECURE_DISABLED","HIGH",re.compile(r"(?i)\b(?:server\.servlet\.session\.cookie\.secure|cookie_secure|session_cookie_secure)\s*[:=]\s*false\b"),"Explicit session cookie Secure flag disabled."),
+    ("COOKIE_HTTPONLY_DISABLED","MEDIUM",re.compile(r"(?i)\b(?:server\.servlet\.session\.cookie\.http-only|cookie_httponly|session_cookie_httponly)\s*[:=]\s*false\b"),"Explicit session cookie HttpOnly flag disabled."),
+    ("COOKIE_SAMESITE_NONE","MEDIUM",re.compile(r"""(?i)\b(?:server\.servlet\.session\.cookie\.same-site|session_cookie_samesite)\s*[:=]\s*['"]?none\b"""),"Explicit SameSite=None requires review of the cross-site session policy."),
 )
 def selected(path):
     p=PurePosixPath(path);name=p.name.lower()
@@ -21,7 +27,11 @@ def analyze_sources(items):
         if len(source)>262144:truncated=True;continue
         for number,line in enumerate(source.splitlines(),1):
             if line.lstrip().startswith(("#","//",";")):continue
-            for rule,severity,pattern,message in RULES:
+            checks=RULES
+            hsts=re.search(r"(?i)\bstrict-transport-security\b.*\bmax-age\s*=\s*([0-9]{1,12})(?![0-9])",line)
+            if hsts and int(hsts[1])<31536000:
+                checks=(*RULES,("HSTS_SHORT_MAX_AGE","MEDIUM",re.compile(r"."),"Explicit HSTS max-age below the one-year policy target; review effective response headers."))
+            for rule,severity,pattern,message in checks:
                 if pattern.search(line):
                     if len(findings)>=2000:return findings,True
                     findings.append({"rule_id":rule,"severity":severity,"file":path,"line":number,"description":message,"evidence":{"kind":"configuration_review_lead","matched_rule":rule},"confidence":"review_required"})
@@ -30,7 +40,37 @@ def analyze_sources(items):
 def audit(root,ref=None):
     revision,items,skipped=tracked(root,ref,selected)
     findings,truncated=analyze_sources(items)
-    return redact_data({"revision":revision,"findings":findings,"skipped":skipped,"truncated":truncated,"coverage":"Selected explicit single-line configuration patterns only. No assertion of effective TLS, headers, authentication, exposure or absence of vulnerabilities; no network probes."})
+    report={"revision":revision,"findings":findings,"skipped":skipped,"truncated":truncated,"coverage":"Selected explicit single-line configuration patterns only. No assertion of effective TLS, headers, authentication, exposure or absence of vulnerabilities; no network probes."}
+    return normalize_report(report,items,"security_perimeter","2","ConfigurationReviewLead")
+
+class PerimeterAnalyzer(VeriOpsAnalyzer):
+    name="security_perimeter"
+    version="2"
+    targets=("nginx.conf","*.conf","*.tf","*.yaml","*.yml","application.properties","Dockerfile")
+    def analyze(self,root,revision):
+        return audit(root,revision)
+
+def recheck(root,base,ref):
+    """Re-execute the same static rules on both committed artifacts.
+    A cleared textual match is not proof of runtime security or release approval.
+    """
+    old_ref,old_items,old_skip=tracked(root,base,selected)
+    new_ref,new_items,new_skip=tracked(root,ref,selected)
+    before,old_cut=analyze_sources(old_items)
+    after,new_cut=analyze_sources(new_items)
+    prior=dict(old_items);current=dict(new_items)
+    after_keys={(x["file"],x["rule_id"]) for x in after}
+    rows=[]
+    complete=not (old_skip or new_skip or old_cut or new_cut)
+    for path,rule in sorted({(x["file"],x["rule_id"]) for x in before}):
+        if len(rows)>=1000:
+            complete=False;break
+        available=path in current and len(current[path])<=262144
+        state="STILL_PRESENT" if (path,rule) in after_keys else "RULE_MATCH_CLEARED" if complete and available else "INCONCLUSIVE"
+        row={"file":path,"rule_id":rule,"probe_id":"security_perimeter:2:"+rule,"before_text_sha256":hashlib.sha256(prior[path].encode()).hexdigest(),"after_text_sha256":hashlib.sha256(current[path].encode()).hexdigest() if available else None,"status":state}
+        clean=redact_data(row)
+        rows.append({**clean,"artifact_sha256":digest(clean)})
+    return {"revision":new_ref,"base":old_ref,"rechecks":rows,"complete_for_supported_scope":complete,"production_approved":False,"coverage":"Same static rule set re-executed on both revisions; cleared textual match is not RESOLVED."}
 
 
 def inspect_local_tls(policy_path,policy_sha256):
