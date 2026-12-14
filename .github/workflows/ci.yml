@@ -191,8 +191,11 @@ jobs:
         env:
           VERIOPS_QA_BROWSER: '1'
           VERIOPS_QA_QUEUE_REPORT: .veriops/enterprise-qa/queue-contention.json
+          VERIOPS_QA_SCAN_REPORT: .veriops/enterprise-qa/scan-workload.json
       - name: Require complete queue contention evidence
-        run: test -s .veriops/enterprise-qa/queue-contention.json
+        run: |
+          test -s .veriops/enterprise-qa/queue-contention.json
+          test -s .veriops/enterprise-qa/scan-workload.json
       - name: Verify alert rule behavior with checksum-pinned promtool
         run: |
           set -euo pipefail
@@ -217,6 +220,7 @@ jobs:
           name: enterprise-queue-contention
           path: |
             .veriops/enterprise-qa/queue-contention.json
+            .veriops/enterprise-qa/scan-workload.json
             .veriops/enterprise-qa/alert-rules.txt
             .veriops/enterprise-qa/alert-delivery.json
           include-hidden-files: true

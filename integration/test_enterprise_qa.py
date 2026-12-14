@@ -576,3 +576,71 @@ def test_multi_tenant_queue_contention_evidence(tmp_path,monkeypatch):
     if path:
         output=Path(path);output.parent.mkdir(parents=True,exist_ok=True)
         output.write_text(json.dumps(report,indent=2,sort_keys=True)+"\n")
+
+
+def test_actual_concurrent_scan_workload(tmp_path,monkeypatch):
+    """Bounded committed-source scans through the API and actual workers in QA."""
+    import math
+    from time import perf_counter
+    from fastapi.testclient import TestClient
+    from veriops.enterprise import Store,create_app,work_once
+    store=Store(DSN);store.initialize()
+    monkeypatch.setenv("VERIOPS_CLUSTER_ACTIVE_SCANS","4")
+    monkeypatch.setenv("VERIOPS_TENANT_ACTIVE_SCANS","2")
+    monkeypatch.setenv("VERIOPS_TENANT_PENDING_SCANS","8")
+    monkeypatch.setenv("VERIOPS_ENABLE_DISTRIBUTED_CANDIDATES","0")
+    inputs=[]
+    for i in range(2):
+        tenant=str(uuid4());token=secrets.token_urlsafe(40)
+        store.provision(tenant,"operator",token)
+        root=tmp_path/f"scan-workload-{i}";root.mkdir()
+        subprocess.run(["git","init","-q",str(root)],check=True)
+        source=root/"src";source.mkdir()
+        for j in range(40):
+            (source/f"module_{j}.py").write_text(f"def value_{j}(n):\n    return n + {j}\n",encoding="utf-8")
+        subprocess.run(["git","-C",str(root),"add","."],check=True)
+        subprocess.run(["git","-C",str(root),"-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","fixture"],check=True)
+        ref=subprocess.check_output(["git","-C",str(root),"rev-parse","HEAD"],text=True).strip()
+        project=store.register(tenant,"Synthetic scan workload",root)
+        inputs.extend((tenant,token,project,ref,"workload-"+uuid4().hex) for _ in range(4))
+    started=perf_counter()
+    with TestClient(create_app(store)) as client, ThreadPoolExecutor(max_workers=4) as pool:
+        def submit(item):
+            tenant,token,project,ref,key=item
+            start=perf_counter()
+            response=client.post("/v1/runs",headers={"Authorization":"Bearer "+token,"Idempotency-Key":key},json={"project_id":project,"revision":ref})
+            latency=(perf_counter()-start)*1000
+            assert response.status_code==202
+            return response.json()["id"],latency
+        submissions=list(pool.map(submit,inputs))
+        ids=[ident for ident,_ in submissions]
+        assert len(set(ids))==8
+        scan_start=perf_counter()
+        # Each tenant has four jobs; two waves can fill its two active slots.
+        # Retrying an empty claim is bounded and does not synthesize a result.
+        for _ in range(8):
+            progressed=list(pool.map(lambda _:work_once(store),range(4)))
+            if all(store.run(item[0],ident)["status"]=="scanned" for item,ident in zip(inputs,ids)):
+                break
+            assert any(progressed)
+        else:raise AssertionError("Synthetic scans did not drain within the bounded workload.")
+        scan_seconds=perf_counter()-scan_start
+        def read(item):
+            record,ident=item
+            tenant,token,project,ref,key=record
+            start=perf_counter()
+            response=client.get("/v1/runs/"+ident,headers={"Authorization":"Bearer "+token})
+            latency=(perf_counter()-start)*1000
+            assert response.status_code==200
+            result=response.json()
+            assert result["status"]=="scanned" and result["result"]["revision"]==ref
+            assert result["result"]["scanned_files"]==40 and not result["result"]["skipped_files"]
+            return latency
+        reads=list(pool.map(read,zip(inputs,ids)))
+        assert store.claim() is None
+    samples=sorted([ms for _,ms in submissions]+reads)
+    report={"passed":True,"requests":len(samples),"errors":0,"p95_ms":round(samples[math.ceil(.95*len(samples))-1],3),"issuance_complete":True,"scans_completed":len(ids),"files_per_scan":40,"total_scanned_file_instances":40*len(ids),"workers":4,"scan_wall_seconds":round(scan_seconds,6),"wall_seconds":round(perf_counter()-started,6),"scope":"In-process ASGI HTTP requests and real committed-source inventory on dedicated QA PostgreSQL; no network latency, production traffic or SLO claim."}
+    path=os.environ.get("VERIOPS_QA_SCAN_REPORT")
+    if path:
+        output=Path(path);output.parent.mkdir(parents=True,exist_ok=True)
+        output.write_text(json.dumps(report,indent=2,sort_keys=True)+"\n")
