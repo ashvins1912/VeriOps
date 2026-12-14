@@ -718,8 +718,22 @@ def test_enterprise_role_import_and_access_lifecycle(tmp_path,monkeypatch):
         for role in ("admin","operator"):
             r=client.post("/v1/runs",json=payload,headers=headers(tokens[role]));assert r.status_code==202
             run=r.json()["id"]
-            assert client.post("/v1/runs/"+run+"/cancel",headers=headers(tokens["viewer"])).status_code==403
-            assert client.post("/v1/runs/"+run+"/cancel",headers=qa).json()["status"]=="blocked"
+            # Compare the actual owner-visible state before and after denied
+            # horizontal and vertical requests, then execute the owner control.
+            from veriops.adversarial_qa import evaluate_denial_replay
+            control=client.get("/v1/runs/"+run,headers=qa)
+            assert control.status_code==200
+            baseline=control.json()
+            for context,expected in ((headers(tokens["viewer"]),403),(headers(outside),404)):
+                denied=client.post("/v1/runs/"+run+"/cancel",headers=context)
+                current=client.get("/v1/runs/"+run,headers=qa).json()
+                assert denied.status_code==expected
+                result=evaluate_denial_replay({"fixture_scope":"synthetic","resource_digest":fixture_digest(run),"before_state_sha256":fixture_digest(baseline["status"]),"after_state_sha256":fixture_digest(current["status"]),"denied_status":denied.status_code,"control_status":control.status_code})
+                assert result["verdict"]=="DENIAL_WITH_UNCHANGED_OBSERVED_STATE"
+                assert current["status"]==baseline["status"]
+            allowed=client.post("/v1/runs/"+run+"/cancel",headers=qa)
+            assert allowed.status_code==200 and allowed.json()["status"]=="blocked"
+            assert client.get("/v1/runs/"+run,headers=qa).json()["status"]=="blocked"
         assert client.get("/v1/projects/"+project+"/approval",params={"revision":ref},headers=headers(outside)).status_code==404
         assert not client.get("/v1/projects/"+project+"/approval",params={"revision":ref},headers=qa).json()["approved"]
         assert client.post("/v1/candidate-runs",json=payload,headers=qa).status_code==409
