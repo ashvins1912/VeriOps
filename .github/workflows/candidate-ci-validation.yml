@@ -20,6 +20,7 @@ jobs:
       - name: Install reviewed dependencies
         run: |
           python -m pip --isolated install --require-hashes --only-binary=:all: --index-url https://pypi.org/simple -r constraints/ci-linux-py3.13-hashed.txt
+          python -m pip --isolated install --require-hashes --only-binary=:all: --no-deps --index-url https://pypi.org/simple -r constraints/runtime-pip-hashed.txt
           python -m pip --isolated install --no-index --no-deps --no-build-isolation -e '.[test]'
           python -m pip check
       - name: Run reviewed synthetic candidate acceptance tests
