@@ -129,22 +129,48 @@ def review_http_headers(raw):
     result={"kind":"HTTPExchangeTrace","status":"HEADERS_OBSERVED","http_status":int(status[1]),"method":"HEAD","path":"/","findings":findings,"cookie_attribute_counts":counts,"coverage":"One TLS-authenticated root HEAD response. Header declarations are review leads; GET equivalence, redirects, body, origin reflection and session classification are not established."}
     return {**result,"artifact_sha256":digest(result)}
 
-def _inspect_headers(tls,hostname,port,timeout):
-    """Fixed read-only root request; no redirects, credentials or body export."""
+def _head_response(stream,hostname,port,timeout):
+    """Fixed root HEAD request, bounded response headers, never follow redirects."""
     deadline=time.monotonic()+timeout
-    tls.settimeout(timeout)
-    tls.sendall(f"HEAD / HTTP/1.1\r\nHost: {hostname}:{port}\r\nConnection: close\r\n\r\n".encode("ascii"))
+    stream.settimeout(timeout)
+    stream.sendall(f"HEAD / HTTP/1.1\r\nHost: {hostname}:{port}\r\nConnection: close\r\n\r\n".encode("ascii"))
     data=bytearray()
     while len(data)<MAX_HEADER_BYTES:
         remaining=deadline-time.monotonic()
         if remaining<=0:raise TimeoutError("Header deadline exceeded.")
-        tls.settimeout(remaining)
-        chunk=tls.recv(min(2048,MAX_HEADER_BYTES-len(data)))
+        stream.settimeout(remaining)
+        chunk=stream.recv(min(2048,MAX_HEADER_BYTES-len(data)))
         if not chunk:break
         data.extend(chunk)
         end=data.find(b"\r\n\r\n")
-        if end>=0:return review_http_headers(bytes(data[:end+4]))
+        if end>=0:return bytes(data[:end+4])
     raise ValueError("Header block incomplete or exceeds budget.")
+
+def _inspect_headers(tls,hostname,port,timeout):
+    return review_http_headers(_head_response(tls,hostname,port,timeout))
+
+def review_redirect(raw,hostname,https_port):
+    """Evaluate a fixed root redirect; never expose or request Location."""
+    from urllib.parse import urlsplit
+    observed=review_http_headers(raw)
+    locations=[]
+    for line in raw[:-4].split(b"\r\n")[1:]:
+        name,_,value=line.partition(b":")
+        if name.lower()==b"location":locations.append(value.strip())
+    if len(locations)>1:raise ValueError("Ambiguous Location.")
+    exact=False
+    if locations:
+        try:
+            location=locations[0].decode("ascii")
+            if any(ord(ch)<=32 or ord(ch)>=127 for ch in location) or "\\" in location:
+                raise ValueError("Unsupported Location syntax.")
+            target=urlsplit(location)
+            exact=(target.scheme=="https" and target.hostname==hostname.lower() and (target.port if target.port is not None else 443)==https_port and target.username is None and target.password is None and target.path in {"","/"} and not target.query and not target.fragment)
+        except (UnicodeError,ValueError):exact=False
+    passed=observed["http_status"] in {301,308} and exact
+    payload={"kind":"HTTPExchangeTrace","method":"HEAD","path":"/","http_status":observed["http_status"],"status":"EXPECTED_REDIRECT_OBSERVED" if passed else "EXPECTED_REDIRECT_NOT_OBSERVED","production_approved":False,"coverage":"One root HTTP response; requires 301/308 and the explicitly selected HTTPS authority/root. No redirect followed; no other routes or browser behavior established."}
+    return {**payload,"artifact_sha256":digest(payload)}
+
 
 _probe_lock=threading.Lock()
 _probe_last={}
@@ -176,7 +202,7 @@ def inspect_local_tls(policy_path,policy_sha256):
         raise ValueError("Trusted target policy digest mismatch.")
     policy=_decode(raw)
     required={"scope","address","port","hostname"}
-    if not isinstance(policy,dict) or not required<=set(policy) or set(policy)-required-{"timeout_seconds","requests_per_minute","inspect_http_headers"} or policy["scope"]!="approved_loopback_fixture":
+    if not isinstance(policy,dict) or not required<=set(policy) or set(policy)-required-{"timeout_seconds","requests_per_minute","inspect_http_headers","http_redirect_port"} or policy["scope"]!="approved_loopback_fixture":
         raise ValueError("Explicit loopback fixture policy required.")
     address=policy["address"];port=policy["port"];hostname=policy["hostname"]
     if address not in ("127.0.0.1","::1") or type(port) is not int or not 1<=port<=65535:
@@ -192,6 +218,14 @@ def inspect_local_tls(policy_path,policy_sha256):
     if type(inspect_http) is not bool:raise ValueError("Explicit boolean header-inspection option required.")
     if type(timeout) is not int or not 1<=timeout<=10 or type(rate) is not int or not 1<=rate<=60:
         raise ValueError("Invalid bounded probe policy.")
+    redirect_port=policy.get("http_redirect_port")
+    redirect_target=None
+    if "http_redirect_port" in policy:
+        if type(redirect_port) is not int or not 1<=redirect_port<=65535 or redirect_port==port:
+            raise ValueError("Distinct approved HTTP port required.")
+        redirect_target=f"[{address}]:{redirect_port}" if address=="::1" else f"{address}:{redirect_port}"
+        if redirect_target not in {part.strip() for part in allowed.split(",")}:
+            raise ValueError("HTTP redirect target is not explicitly allowlisted.")
     if not _admit_probe(target,rate):
         return {"policy_sha256":policy_sha256,"status":"rate_limited","coverage":"Process-local one-token probe budget."}
     context=ssl.create_default_context()
@@ -215,6 +249,19 @@ def inspect_local_tls(policy_path,policy_sha256):
         result.update(status="certificate_verification_failed",verify_code=exc.verify_code)
     except (OSError,ValueError,KeyError):
         result["status"]="handshake_unavailable"
+    if redirect_target is not None:
+        if result["status"]!="verified":
+            result["http_redirect"]={"status":"INCOMPLETE_EVIDENCE"}
+        elif not _admit_probe(redirect_target,rate):
+            result["http_redirect"]={"status":"rate_limited"}
+        else:
+            try:
+                with socket.socket(family,socket.SOCK_STREAM) as stream:
+                    stream.settimeout(timeout)
+                    stream.connect((address,redirect_port))
+                    result["http_redirect"]=review_redirect(_head_response(stream,hostname,redirect_port,timeout),hostname,port)
+            except (OSError,ValueError):
+                result["http_redirect"]={"status":"INCOMPLETE_EVIDENCE"}
     result["evidence_kind"]="TLSHandshakeTrace"
     result["artifact_sha256"]=digest(result)
     return result
@@ -230,6 +277,6 @@ def main():
     except (ValueError,OSError):
         print(json.dumps({"status":"invalid_policy"}));return 1
     print(json.dumps(result,sort_keys=True,indent=2))
-    return 0 if result["status"]=="verified" and result.get("http_headers",{}).get("status")!="INCOMPLETE_EVIDENCE" else 1
+    return 0 if result["status"]=="verified" and result.get("http_headers",{}).get("status")!="INCOMPLETE_EVIDENCE" and result.get("http_redirect",{}).get("status","EXPECTED_REDIRECT_OBSERVED")=="EXPECTED_REDIRECT_OBSERVED" else 1
 
 if __name__=="__main__":raise SystemExit(main())
