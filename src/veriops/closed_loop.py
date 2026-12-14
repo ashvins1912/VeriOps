@@ -34,6 +34,6 @@ def valid_scoped_replay(proof,revision,patch_sha256):
     if proof["revision"]!=revision or proof["patch_sha256"]!=patch_sha256 or proof["kind"]!="ASTNodeRef" or proof["probe_id"]!="defect_analyzer:DEF-005:v1":return False
     if not isinstance(revision,str) or not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}",revision):return False
     if any(not isinstance(proof[k],str) or not re.fullmatch(r"[a-f0-9]{64}",proof[k]) for k in ("before_artifact_sha256","after_artifact_sha256","patch_sha256","artifact_sha256")):return False
-    if proof["before_artifact_sha256"]==proof["after_artifact_sha256"] or not isinstance(proof["file"],str) or not re.fullmatch(r"src/[A-Za-z0-9_./-]+\\.py",proof["file"]):return False
+    if proof["before_artifact_sha256"]==proof["after_artifact_sha256"] or not isinstance(proof["file"],str) or not re.fullmatch(r"src/[A-Za-z0-9_./-]+\.py",proof["file"]):return False
     if type(proof["before_hits"]) is not int or proof["before_hits"]!=1 or type(proof["after_hits"]) is not int or proof["after_hits"]!=0 or proof["passed"] is not True or proof["status"]!="ORIGINAL_PROBE_PASSED":return False
     return digest({k:v for k,v in proof.items() if k not in {"artifact_sha256","status"}})==proof["artifact_sha256"]
