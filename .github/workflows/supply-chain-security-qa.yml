@@ -26,6 +26,7 @@ jobs:
         run: |
           python -m pip --isolated download --disable-pip-version-check --index-url https://pypi.org/simple --no-deps --only-binary=:all: -r constraints/ci-linux-test.txt --dest "$RUNNER_TEMP/wheels"
           python scripts/wheel_hash_evidence.py --constraints constraints/ci-linux-test.txt --wheelhouse "$RUNNER_TEMP/wheels" --output wheel-evidence
+          cmp "constraints/ci-linux-py${{ matrix.python }}-hashed.txt" wheel-evidence/requirements-hashed.txt
       - name: Verify offline hashed installation
         run: |
           python -m venv "$RUNNER_TEMP/hash-qa"
