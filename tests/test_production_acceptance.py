@@ -75,3 +75,39 @@ def test_signed_ci_tree_mismatch_and_branch_bypass_fail(tmp_path):
         review["signature"]=base64.b64encode(keys["governance"].sign(canonical(review["statement"]))).decode()
         write()
         assert check()["gates"][gate]=="invalid_evidence"
+
+
+def test_strict_review_policy_rejects_missing_and_failed_operational_evidence(tmp_path):
+    bundle,reviews,write,_,keys,path,_=fixture(tmp_path)
+    policy=json.loads(path.read_bytes())
+    policy.update(version=2,operational_limits={"min_requests":100,"max_p95_ms":200,"max_error_rate":.01,"min_failover_trials":2,"max_rto_seconds":60,"max_rpo_seconds":10,"min_alert_trials":2})
+    path.write_bytes(canonical(policy))
+    digest=hashlib.sha256(path.read_bytes()).hexdigest()
+    def check():
+        return verify(bundle,path,digest,REV,IMAGE,"synthetic",NOW)
+    assert check()["gates"]["capacity"]=="invalid_evidence"
+    assert check()["gates"]["branch_protection"]=="invalid_evidence"
+    assert check()["gates"]["candidate_holdout"]=="invalid_evidence"
+    def replace(gate,report):
+        raw=canonical(report)
+        (bundle/(gate+".json")).write_bytes(raw)
+        review=next(r for r in reviews if r["statement"]["gate"]==gate)
+        review["statement"]["artifact_sha256"]=hashlib.sha256(raw).hexdigest()
+        review["signature"]=base64.b64encode(keys[GATES[gate]].sign(canonical(review["statement"]))).decode()
+        write()
+    gov=json.loads((bundle/"branch_protection.json").read_bytes())
+    gov.update(independent_review_required=True,stale_approvals_dismissed=True,latest_push_approval_required=True)
+    replace("branch_protection",gov)
+    cand=json.loads((bundle/"candidate_holdout.json").read_bytes())
+    cand.update(policy_version=2,policy_sha256="f"*64)
+    cand["gates"].update(dict.fromkeys(("top5_lower","mrr","ndcg_at_5","positive_abstention","incorrect_winner"),True))
+    replace("candidate_holdout",cand)
+    replace("capacity",{"requests":100,"errors":1,"p95_ms":150,"issuance_complete":True})
+    replace("availability",{"trials":2,"successful":2,"lost_jobs":0,"duplicate_mutations":0})
+    replace("disaster_recovery",{"restore_integrity_verified":True,"rto_seconds":30,"rpo_seconds":5})
+    replace("observability",{"alert_trials":2,"delivered":2,"sensitive_labels_absent":True})
+    assert check()["passed"] and check()["review_policy_version"]==2
+    replace("capacity",{"requests":100,"errors":2,"p95_ms":150,"issuance_complete":True})
+    assert check()["gates"]["capacity"]=="invalid_evidence"
+    replace("disaster_recovery",{"restore_integrity_verified":True,"rto_seconds":61,"rpo_seconds":5})
+    assert check()["gates"]["disaster_recovery"]=="invalid_evidence"
