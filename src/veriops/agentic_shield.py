@@ -53,7 +53,8 @@ def request_digest(p:Principal,r:Request)->str:
 
 class AgentFirewall:
     def __init__(self,raw:bytes,*,signer:TrustedSigner,scope:RuntimeScope,policy_id:str,
-                 minimum_generation:int,now:int,approval_key:bytes,approval_issuer:str):
+                 minimum_generation:int,now:int,approval_key:bytes,approval_issuer:str,
+                 rag_tools:tuple[str,...]=()):
         doc=verify_signed_policy(raw,signer=signer,expected_scope=scope,expected_policy_id=policy_id,
                                  expected_purpose="agent_tool_policy",minimum_generation=minimum_generation,now=now)
         if not isinstance(doc.payload,AgentToolPolicy) or type(approval_key) is not bytes or len(approval_key)!=32 or approval_key.hex()==signer.public_key_hex or not _id(approval_issuer):
@@ -61,6 +62,9 @@ class AgentFirewall:
         self._doc=doc
         self._policy_hash=sha256(raw).hexdigest()
         self._permissions={(p.role,p.tool):p for p in doc.payload.permissions}
+        if type(rag_tools) is not tuple or len(rag_tools)>256 or not all(_id(v) for v in rag_tools) or len(set(rag_tools))!=len(rag_tools) or not set(rag_tools)<={p.tool for p in doc.payload.permissions}:
+            raise ValueError("Trusted RAG tool registry required.")
+        self._rag_tools=frozenset(rag_tools)
         self._approval_key=Ed25519PublicKey.from_public_bytes(approval_key)
         self._issuer=approval_issuer
         self._lock=Lock()
@@ -95,6 +99,7 @@ class AgentFirewall:
         if not all(_id(v) for v in (p.tenant_id,p.user_id,p.role,r.request_id,r.tool,r.tenant_id,r.user_id)) or not _int(r.records) or not _int(r.amount_minor) or type(r.arguments_sha256) is not str or not HASH.fullmatch(r.arguments_sha256) or type(r.kind) is not str or r.kind not in {"tool","rag"}:return result("INVALID_CONTEXT")
         if p.tenant_id!=self._doc.scope.tenant_id or r.tenant_id!=p.tenant_id or r.user_id!=p.user_id:return result("TENANT_OR_SUBJECT_MISMATCH")
         if type(r.filters) is not tuple or len(r.filters)>2 or any(type(pair) is not tuple or len(pair)!=2 or not all(type(v) is str and len(v)<=96 for v in pair) for pair in r.filters):return result("INVALID_FILTER")
+        if (r.kind=="rag")!=(r.tool in self._rag_tools):return result("TOOL_KIND_MISMATCH")
         if r.kind=="rag":
             if len(r.filters)!=2 or dict(r.filters)!={"tenant_id":p.tenant_id,"user_id":p.user_id} or r.amount_minor!=0:return result("RAG_SCOPE_REQUIRED")
         elif r.filters:return result("UNEXPECTED_FILTER")
