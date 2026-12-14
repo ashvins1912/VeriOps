@@ -15,11 +15,12 @@ export default function UniversalLab({projects,projectId,canRun,running,onAuditC
  const [base,setBase]=useState('');
  const [healConsent,setHealConsent]=useState(false);
  const [busy,setBusy]=useState(false),[result,setResult]=useState(null),[error,setError]=useState('');
+ const [leadQuery,setLeadQuery]=useState(''),[leadRule,setLeadRule]=useState('');
  useEffect(()=>{let active=true;Promise.all([api('/workspaces'),api('/policies'),api('/ai/providers')]).then(([w,p,a])=>{if(active){setWorkspaces(w);setCatalog(p);setAI(a)}}).catch(e=>{if(active)setError(e.message)});return()=>{active=false}},[]);
  const change=(setter,value)=>{setter(value);setResult(null);setError('');setConsent(false);setHealConsent(false)};
  const active=['pentest','load-test','chaos-test'].includes(kind);
  async function execute(){
-  setBusy(true);setError('');setResult(null);
+  setBusy(true);setError('');setResult(null);setLeadQuery('');setLeadRule('');
   try{
    let body={project_id:projectId};
    if(['integration-gaps','declared-contracts'].includes(kind)&&workspace)body={workspace_id:workspace};
@@ -53,6 +54,8 @@ export default function UniversalLab({projects,projectId,canRun,running,onAuditC
  }
  const unavailable=busy||running||!canRun;
  const data=result?.data;
+ const allLeads=Array.isArray(data?.findings)?data.findings:[];
+ const visibleLeads=allLeads.filter(f=>(!leadRule||(f.rule_id||f.rule)===leadRule)&&[f.rule_id,f.rule,f.file,f.remediation_principle,f.description,f.summary].join(' ').toLowerCase().includes(leadQuery.trim().toLowerCase()));
  return <section className="panel universal-lab">
   <h2>Workspace &amp; QA Lab</h2><p className="muted">Committed-source analysis and bounded authorized local/staging HTTP checks. Results are review evidence, not compliance certification.</p>
   {error&&<p role="alert" className="alert">{error}</p>}
@@ -91,7 +94,8 @@ export default function UniversalLab({projects,projectId,canRun,running,onAuditC
     {data.requests!==undefined&&<div className="stats">{[['Requests',data.requests],['p50 ms',data.p50_ms],['p95 ms',data.p95_ms],['p99 ms',data.p99_ms],['RPS',data.rps],['SLA',data.sla_passed?'Passed':'Not passed']].map(([k,v])=><article className="stat" key={k}><span>{k}</span><strong>{v??'Not measured'}</strong></article>)}</div>}
     {result.kind==='auto-heal'&&<><p role="status">{data.status}: {data.reason||data.coverage}</p>{data.status==='verified_scoped'&&!data.ranking&&<button onClick={()=>download('scoped-candidate.patch',data.patch,'text/plain')}>Download scoped candidate patch</button>}</>}
     {result.kind==='runtime-shield'&&<><p>Review required: these restrictive scaffolds must not be deployed as-is.</p><div className="actions"><button onClick={()=>download('network-policy.yaml',JSON.stringify(data.network_policy,null,2),'application/yaml')}>NetworkPolicy template</button><button onClick={()=>download('seccomp-profile.json',JSON.stringify(data.seccomp_profile,null,2))}>Seccomp template</button><button onClick={()=>download('SECURITY_HARDENING_CHECKLIST.md','# Review required\n'+data.checklist.map(v=>'- '+v).join('\n'),'text/markdown')}>Security checklist</button></div></>}
-    {data.findings?.length>0&&<Paged items={data.findings} label="QA findings" resetKey={result.kind}>{(items,start)=>items.map((f,i)=><article className="finding" key={start+i}><strong>{f.rule_id} {f.severity}</strong><p>{f.remediation_principle||f.description}</p>{f.file&&<code>{f.file}:{f.line}</code>}{f.file&&onPlanFinding&&<button type="button" disabled={!canRun||!data.revision} onClick={()=>onPlanFinding(f,data.revision)}>Prepare reproduction proposal</button>}</article>)}</Paged>}
+    {data.coverage_details&&<section><h4>Analysis coverage</h4><p>{data.coverage_details.evaluated_files} evaluated files · {data.coverage_details.parse_errors.length} parse failures · {data.coverage_details.unsupported_files.length} unsupported files · {data.coverage_details.skipped_files} skipped</p>{!data.coverage_details.all_selected_sources_evaluated&&<p className="alert">Incomplete coverage: absence of findings is not proof of safety.</p>}</section>}
+    {Array.isArray(data.findings)&&<section><h4>Review leads</h4><div className="ux-filterbar"><label>Search QA findings<input type="search" value={leadQuery} onChange={e=>setLeadQuery(e.target.value)}/></label><label>Rule filter<select value={leadRule} onChange={e=>setLeadRule(e.target.value)}><option value="">All rules</option>{[...new Set(allLeads.map(f=>f.rule_id||f.rule).filter(Boolean))].sort().map(r=><option key={r}>{r}</option>)}</select></label></div><p role="status">{visibleLeads.length} of {allLeads.length} review leads</p><button onClick={()=>download('filtered-review-leads.json',JSON.stringify({revision:data.revision,findings:visibleLeads},null,2))}>Export filtered findings</button>{visibleLeads.length?<Paged items={visibleLeads} label="QA findings" resetKey={result.kind+':'+leadQuery+':'+leadRule}>{(items,start)=>items.map((f,i)=><article className="finding" key={start+i}><strong>{f.rule_id||f.rule} {f.severity}</strong><p>{f.remediation_principle||f.description||f.summary}</p>{f.file&&<code>{f.file}:{f.line}{f.column?':'+f.column:''}</code>}{f.file&&onPlanFinding&&<button type="button" disabled={!canRun||!data.revision} onClick={()=>onPlanFinding(f,data.revision)}>Prepare reproduction proposal</button>}</article>)}</Paged>:<p>No matching review leads. This is not a security certification.</p>}</section>}
     <EvidencePreview data={data} file={result.kind+'.json'} onDownload={download}/>
   </section>}
  </section>
