@@ -275,6 +275,21 @@ def evaluate(sources,rules):
                 elif kind=="internal_url" and frontend:
                     if re.search(r"https?://(?:localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|[a-z0-9.-]+\.(?:internal|local|svc|cluster\.local))(?=[:/'\"\s]|$)",s,re.I):
                         emit(no,"Internal endpoint literal [redacted]",s)
+    # The cross-module pass is independent of individual file parsing.
+    # Keep its bounded static review leads separate from runtime claims.
+    for rule in rules:
+        if rule["id"]!="PHI_LOG" or rule["kind"]!="phi_sink":continue
+        from .taint import trace_cross_module_phi
+        report=trace_cross_module_phi([(p,s) for p,s in sources if eligible(p)],token_pattern(rule["identifiers"]),set(rule["sinks"]))
+        existing={(h["file"],h["line"]):h for h in hits if h["rule_id"]==rule["id"]}
+        for flow in report["findings"]:
+            key=(flow["file"],flow["line"])
+            if key in existing:
+                existing[key].setdefault("taint_chain",flow["taint_chain"])
+                continue
+            fingerprint=hashlib.sha256(json.dumps([flow["file"],rule["id"],flow["signature"]],ensure_ascii=True).encode()).hexdigest()
+            row={"rule_id":rule["id"],"severity":rule["severity"],"file":flow["file"],"line":flow["line"],"evidence_snippet":flow["description"],"remediation_principle":rule["principle"],"fingerprint":fingerprint,"taint_chain":flow["taint_chain"]}
+            hits.append(row);existing[key]=row
     return sorted(hits,key=lambda h:(h["file"],h["line"],h["rule_id"]))
 
 def new_high(before,after):
