@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import json
 import re
+import subprocess
 from collections import defaultdict
 from hashlib import sha256
 from pathlib import Path
@@ -23,6 +24,7 @@ from .lineage_parsers import (
     ui_route,
 )
 from .production_acceptance import _decode, canonical
+from .projects import git
 from .security import redact_data
 from .semantic_index import _BindingWrites, _module_bindings, module_name
 
@@ -79,6 +81,7 @@ def _parse_manifest(source: str) -> list[dict]:
     # wire format. The new explicit service/ORM mapping is a separate manifest.
     _manifest(json.dumps({"version": 1, "links": legacy}))
     for row in links:
+        _require(redact_data(row["id"]) == row["id"], "sensitive_graph_metadata")
         _require(set(row["orm"]["fields"]) == set(row["db"]["fields"]), "mapping_scope_mismatch")
     return links
 
@@ -130,7 +133,12 @@ def _read(root: Path | str, revision: str, entries: dict, paths: set[str]) -> di
             try:
                 if b"\x00" in raw:
                     continue
-                sources[path] = raw.decode("utf-8", errors="strict")
+                decoded = raw.decode("utf-8", errors="strict")
+                # Existing lexical parsers count LF lines; reject other line
+                # separator conventions rather than invent coordinates.
+                if any(ch in decoded for ch in ("\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029")) or "\r" in decoded.replace("\r\n", ""):
+                    continue
+                sources[path] = decoded
             except UnicodeError:
                 continue
     return sources
@@ -180,7 +188,8 @@ def _call_site(tree: ast.Module, caller, caller_path: str, target_path: str,
     for stmt in caller.body:
         if isinstance(stmt, (ast.Expr, ast.Assign, ast.AnnAssign, ast.Return)):
             value = stmt.value
-            if isinstance(value, ast.Await):
+            awaited = isinstance(value, ast.Await)
+            if awaited:
                 value = value.value
             if isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id in names:
                 _require(not any(isinstance(a, ast.Starred) for a in value.args)
@@ -188,7 +197,11 @@ def _call_site(tree: ast.Module, caller, caller_path: str, target_path: str,
                          and len({kw.arg for kw in value.keywords}) == len(value.keywords),
                          "ambiguous_call_arguments")
                 if target_fn is not None:
+                    _require(awaited == isinstance(target_fn, ast.AsyncFunctionDef), "ambiguous_async_call")
                     args = target_fn.args
+                else:
+                    _require(not awaited, "ambiguous_async_call")
+                if target_fn is not None:
                     positional = [a.arg for a in args.posonlyargs + args.args]
                     keywords = {a.arg for a in args.args + args.kwonlyargs}
                     supplied = {kw.arg for kw in value.keywords}
@@ -395,6 +408,8 @@ def audit(root: Path | str, revision: str) -> dict:
     truncated = False
     with analysis_scope(root, revision):
         try:
+            _require(git(root, "rev-parse", "--verify", revision + "^{commit}").decode("ascii").strip() == revision,
+                     "immutable_commit_required")
             entries, modules = _tree(root, revision)
             manifest = _read(root, revision, entries, {MANIFEST})
             _require(MANIFEST in manifest, "manifest_missing_or_unreadable")
@@ -403,7 +418,7 @@ def audit(root: Path | str, revision: str) -> dict:
             # Read the selected sources in bounded batches; the manifest is
             # already read and reused by AnalysisContext, never from the worktree.
             sources = _read(root, revision, entries, _paths(declared) - {MANIFEST})
-        except (GraphInputError, ValueError, TypeError, KeyError, SyntaxError, RecursionError, OSError) as exc:
+        except (GraphInputError, ValueError, TypeError, KeyError, SyntaxError, RecursionError, OSError, subprocess.SubprocessError) as exc:
             reason = str(exc) if isinstance(exc, GraphInputError) else "invalid_or_unavailable_input"
             return _report(revision, nodes, edges, [{"reason": reason}], links, manifest_hash)
         for link in sorted(declared, key=lambda row: row["id"]):
