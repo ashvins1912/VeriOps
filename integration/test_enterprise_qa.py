@@ -981,3 +981,29 @@ def test_production_checkout_rejects_linked_git_object_directory(tmp_path,monkey
     objects.symlink_to(tmp_path/other/"repo/.git/objects",target_is_directory=True)
     with pytest.raises(ValueError,match="Linked Git metadata"):
         store.checked_root(tmp_path/tenant/"repo",tenant)
+
+
+def test_run_history_cursor_is_consistent_for_equal_timestamps(tmp_path):
+    from veriops.enterprise import Store
+    store=Store(DSN);store.initialize()
+    tenant=str(uuid4());store.provision(tenant,"operator",secrets.token_urlsafe(40))
+    root=tmp_path/"cursor-repo";root.mkdir()
+    subprocess.run(["git","init","-q",str(root)],check=True)
+    (root/"app.py").write_text("x=1\n")
+    subprocess.run(["git","-C",str(root),"add","."],check=True)
+    subprocess.run(["git","-C",str(root),"-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","fixture"],check=True)
+    ref=subprocess.check_output(["git","-C",str(root),"rev-parse","HEAD"],text=True).strip()
+    project=store.register(tenant,"Cursor fixture",root)
+    ids=[store.enqueue(tenant,project,ref,"cursor-"+uuid4().hex,"qa")["id"] for _ in range(5)]
+    with store.connect() as conn:
+        conn.execute("UPDATE runs SET created_at='2026-01-01T00:00:00Z' WHERE tenant_id=%s",(tenant,))
+    expected=sorted(ids,reverse=True)
+    assert [r["id"] for r in store.runs(tenant)]==expected
+    found=[];cursor=None
+    for _ in range(3):
+        page=store.runs_page(tenant,limit=2,before=cursor)
+        found.extend(r["id"] for r in page["items"])
+        cursor=page["next_cursor"]
+    assert found==expected and cursor is None
+    for ident in ids:
+        store.cancel_queued(tenant,ident,"qa")
