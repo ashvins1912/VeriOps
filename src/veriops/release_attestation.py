@@ -33,3 +33,25 @@ def verify_signature(manifest,signature,public_key):
         Ed25519PublicKey.from_public_bytes(public_key).verify(signature,canonical(manifest))
         return True
     except (InvalidSignature,ValueError,TypeError):return False
+
+
+def verify_bundle(manifest,manifest_sha256,reports,*,signature=None,public_key=None):
+    """Recompute report identity and optionally verify a trusted detached signature.
+
+    Integrity is not completeness, truth, or production approval. In particular,
+    an unsigned evidence manifest is never represented as a signed acceptance.
+    """
+    if not isinstance(manifest,dict) or not isinstance(manifest_sha256,str) or not re.fullmatch(r"[a-f0-9]{64}",manifest_sha256):
+        raise ValueError("Invalid manifest envelope.")
+    if not isinstance(reports,dict) or any(not isinstance(k,str) for k in reports):
+        raise ValueError("Invalid report collection.")
+    # Verify the exported objects as-is, not an altered object that merely
+    # redacts to the same bytes. This also refuses accidental raw secrets.
+    if redact_data(reports)!=reports:raise ValueError("Unredacted report refused.")
+    expected=build(manifest.get("revision"),manifest.get("observed_at"),reports)
+    if canonical(expected["manifest"])!=canonical(manifest) or expected["sha256"]!=manifest_sha256:
+        raise ValueError("Manifest or report integrity mismatch.")
+    signed=signature is not None or public_key is not None
+    if signed and not verify_signature(manifest,signature,public_key):
+        raise ValueError("Detached signature verification failed.")
+    return {"revision":manifest["revision"],"integrity_verified":True,"signature_verified":signed,"production_approved":False,"report_count":len(reports)}
