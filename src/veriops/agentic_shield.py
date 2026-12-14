@@ -71,11 +71,12 @@ class AgentFirewall:
     def _approval(self,approval,signature,p,r,now):
         fields={"version","issuer","approval_id","approver_id","policy_sha256","request_sha256","issued_at","expires_at"}
         if type(approval) is not dict or set(approval)!=fields or type(signature) is not bytes or len(signature)!=64:return None
-        if type(approval["version"]) is not int or approval["version"]!=1 or approval["issuer"]!=self._issuer:return None
+        approval=dict(approval)
+        if type(approval["version"]) is not int or approval["version"]!=1 or type(approval["issuer"]) is not str or approval["issuer"]!=self._issuer:return None
         if not _id(approval["approval_id"]) or not _id(approval["approver_id"]) or approval["approver_id"]==p.user_id:return None
         start,end=approval["issued_at"],approval["expires_at"]
         if not _int(start) or not _int(end) or not 0<end-start<=APPROVAL_LIFETIME or not start<=now<end:return None
-        if approval["policy_sha256"]!=self._policy_hash or approval["request_sha256"]!=request_digest(p,r):return None
+        if type(approval["policy_sha256"]) is not str or type(approval["request_sha256"]) is not str or approval["policy_sha256"]!=self._policy_hash or approval["request_sha256"]!=request_digest(p,r):return None
         try:self._approval_key.verify(signature,b"VeriOps/agent-approval/v1\x00"+canonical(approval))
         except (InvalidSignature,ValueError,TypeError):return None
         return approval["approval_id"]
@@ -91,9 +92,9 @@ class AgentFirewall:
             return {"allowed":allowed,"reason":reason,"policy_sha256":self._policy_hash,
                     "policy_generation":self._doc.generation,"production_approved":False}
         if type(p) is not Principal or type(r) is not Request or not _int(now):return result("INVALID_CONTEXT")
-        if not all(_id(v) for v in (p.tenant_id,p.user_id,p.role,r.request_id,r.tool,r.tenant_id,r.user_id)) or not _int(r.records) or not _int(r.amount_minor) or type(r.arguments_sha256) is not str or not HASH.fullmatch(r.arguments_sha256) or r.kind not in {"tool","rag"}:return result("INVALID_CONTEXT")
+        if not all(_id(v) for v in (p.tenant_id,p.user_id,p.role,r.request_id,r.tool,r.tenant_id,r.user_id)) or not _int(r.records) or not _int(r.amount_minor) or type(r.arguments_sha256) is not str or not HASH.fullmatch(r.arguments_sha256) or type(r.kind) is not str or r.kind not in {"tool","rag"}:return result("INVALID_CONTEXT")
         if p.tenant_id!=self._doc.scope.tenant_id or r.tenant_id!=p.tenant_id or r.user_id!=p.user_id:return result("TENANT_OR_SUBJECT_MISMATCH")
-        if type(r.filters) is not tuple or len(r.filters)>2 or any(type(pair) is not tuple or len(pair)!=2 or not all(type(v) is str for v in pair) for pair in r.filters):return result("INVALID_FILTER")
+        if type(r.filters) is not tuple or len(r.filters)>2 or any(type(pair) is not tuple or len(pair)!=2 or not all(type(v) is str and len(v)<=96 for v in pair) for pair in r.filters):return result("INVALID_FILTER")
         if r.kind=="rag":
             if len(r.filters)!=2 or dict(r.filters)!={"tenant_id":p.tenant_id,"user_id":p.user_id} or r.amount_minor!=0:return result("RAG_SCOPE_REQUIRED")
         elif r.filters:return result("UNEXPECTED_FILTER")
