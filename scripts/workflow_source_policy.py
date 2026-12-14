@@ -6,6 +6,33 @@ from pathlib import Path
 import yaml
 
 PIN=re.compile(r"[^@\s]+@[0-9a-f]{40}")
+IMAGE=re.compile(r"[^@\s]+@sha256:[0-9a-f]{64}")
+
+def require_image(value,location):
+    if not isinstance(value,str) or not IMAGE.fullmatch(value):
+        raise ValueError("Unpinned container image: "+location)
+
+def check_images(root):
+    root=Path(root)
+    count=0
+    for path in (root/"Dockerfile",root/"docker"/"sandbox-jvm.Dockerfile"):
+        stages=set()
+        for line in path.read_text(encoding="utf-8").splitlines():
+            parts=line.split()
+            if not parts or parts[0].upper()!="FROM":continue
+            parts=[part for part in parts[1:] if not part.startswith("--")]
+            if not parts:raise ValueError("Missing Dockerfile image")
+            if parts[0] not in stages and parts[0]!="scratch":
+                require_image(parts[0],path.name)
+                count+=1
+            if len(parts)==3 and parts[1].upper()=="AS":stages.add(parts[2])
+    compose=yaml.safe_load((root/"compose.qa.yml").read_text(encoding="utf-8"))
+    for name,service in compose["services"].items():
+        if "image" in service and "build" not in service:
+            require_image(service["image"],"compose.qa.yml/"+name)
+            count+=1
+    if not count:raise ValueError("No immutable container bases found.")
+    return count
 
 def check(root):
     root=Path(root)
@@ -27,6 +54,8 @@ def check(root):
                 allowed={"contents":"read","packages":"write"}
             if not isinstance(permissions,dict) or any(allowed.get(key)!=value for key,value in permissions.items()):
                 raise ValueError("Unapproved job permissions: "+path.name+"/"+name)
+            for service,value in job.get("services",{}).items():
+                require_image(value.get("image"),path.name+"/"+name+"/"+service)
             if job.get("uses"):
                 if not PIN.fullmatch(job["uses"]):
                     raise ValueError("Unpinned reusable workflow: "+name)
@@ -46,4 +75,4 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root",default=".")
     args=parser.parse_args()
-    print(f"Verified {check(args.root)} immutable workflow references.")
+    print(f"Verified {check(args.root)} immutable workflow references and {check_images(args.root)} pinned container bases.")
