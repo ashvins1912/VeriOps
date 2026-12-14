@@ -98,6 +98,11 @@ def compare(root, npm, tar, label, patched, *, bridge=False):
             raise ValueError("Bundled tar not found")
         shutil.rmtree(bundled)
         shutil.copytree(tar, bundled)
+    migration = None
+    if bridge == "callsite":
+        from npm_tar8_callsite_migration import migrate
+        migration = migrate(dist)
+        bridge = False
     installed = json.loads((dist / "node_modules/tar/package.json").read_text())
     pkg = case / "package"
     pkg.mkdir()
@@ -162,7 +167,7 @@ def compare(root, npm, tar, label, patched, *, bridge=False):
         if len(imports) > 128:
             raise ValueError("Import budget")
     return {"npm_version":json.loads((dist/"package.json").read_text())["version"],
-            "tar_version":installed["version"],"experimental_stream_bridge":bridge,"literal_tar_imports":sorted(imports), "public_dependency_call_sites":call_sites, "public_api_shape":api, "tar_create_return_shape":stream_api,
+            "tar_version":installed["version"],"experimental_stream_bridge":bridge,"callsite_migration":migration,"literal_tar_imports":sorted(imports), "public_dependency_call_sites":call_sites, "public_api_shape":api, "tar_create_return_shape":stream_api,
             "steps":steps,"synthetic_passed":len(steps)==5 and all(x["exit_code"]==0 for x in steps.values())}
 
 
@@ -182,7 +187,7 @@ def main():
         n11, n12, t8 = (unpack(a, root/n) for a,n in ((npm11,"v11"),(npm12,"v12"),(tar,"tar8")))
         result = {"revision":os.environ.get("GITHUB_SHA"),"scope":"Synthetic offline package fixture only; no full frontend compatibility, scan clearance or production approval.",
                   "cases":{},"production_approved":False}
-        for name, npm, patched, bridge in (("npm11_control",n11,False,False),("npm11_tar8",n11,True,False),("npm12_tar8",n12,True,False),("npm11_tar8_bridge",n11,True,True),("npm12_tar8_bridge",n12,True,True),("npm11_tar8_minipass",n11,True,"minipass"),("npm12_tar8_minipass",n12,True,"minipass")):
+        for name, npm, patched, bridge in (("npm11_control",n11,False,False),("npm11_tar8",n11,True,False),("npm12_tar8",n12,True,False),("npm11_tar8_bridge",n11,True,True),("npm12_tar8_bridge",n12,True,True),("npm11_tar8_minipass",n11,True,"minipass"),("npm12_tar8_minipass",n12,True,"minipass"),("npm11_tar8_callsite",n11,True,"callsite")):
             try:
                 result["cases"][name] = compare(root,npm,t8,name,patched,bridge=bridge)
             except (ValueError,OSError,subprocess.SubprocessError) as exc:
