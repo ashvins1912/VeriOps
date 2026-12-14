@@ -14,7 +14,7 @@ from .assurance_models import VeriOpsAnalyzer,digest,bind_findings
 from .security import redact_data
 from .tracked import tracked
 
-VERSION="1"
+VERSION="2"
 MAX_SOURCE=262144
 AUTH={"authorize","authenticate","require_auth","require_role","require_permission","require_admin","require_tenant","check_permission","check_access","check_tenant","verify_token","login_required","permission_required","roles_required","pre_authorize","Depends","Security"}
 AUTH_ANNOTATION=re.compile(r"(?m)^[ \t]*@(PreAuthorize|PostAuthorize|Secured|RolesAllowed|PermitAll|DenyAll)\b[^\r\n]*")
@@ -30,9 +30,22 @@ def _guard_nodes(source):
         return any(_name(n) in AUTH for n in ast.walk(node) if isinstance(n,(ast.Name,ast.Attribute)))
     def add(target,scope,node):
         target.append((scope,ast.dump(node,include_attributes=False),node.lineno))
-    def visit(node,scope):
+    def flow_context(node,field):
+        # Preserve the conditional/loop/exception branch containing a guard.
+        if isinstance(node,(ast.If,ast.IfExp,ast.While)):
+            return (type(node).__name__,field,ast.dump(node.test,include_attributes=False))
+        if isinstance(node,(ast.For,ast.AsyncFor)):
+            return (type(node).__name__,field,ast.dump(node.target,include_attributes=False),ast.dump(node.iter,include_attributes=False))
+        if isinstance(node,(ast.With,ast.AsyncWith)):
+            return (type(node).__name__,field,[ast.dump(x,include_attributes=False) for x in node.items])
+        if isinstance(node,(ast.Try,ast.TryStar,ast.ExceptHandler,ast.Match,ast.match_case,ast.BoolOp,ast.Lambda,ast.comprehension)):
+            return (type(node).__name__,field,ast.dump(node,include_attributes=False))
+        return None
+    def visit(node,lexical,context=()):
         if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)):
-            scope=scope+"."+node.name
+            lexical=lexical+"."+node.name
+        scope=lexical+("#flow:"+digest(context) if context else "")
+        if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)):
             for decorator in node.decorator_list:
                 if auth(decorator):add(guards,scope,decorator)
         if isinstance(node,ast.If) and auth(node.test):add(guards,scope,node.test)
@@ -43,7 +56,20 @@ def _guard_nodes(source):
         if isinstance(node,(ast.Assign,ast.AnnAssign)):
             targets=node.targets if isinstance(node,ast.Assign) else [node.target]
             if any(_name(x) in {"check_hostname","verify_ssl"} for x in targets) and isinstance(node.value,ast.Constant) and node.value.value is False:add(unsafe,scope,node)
-        for child in ast.iter_child_nodes(node):visit(child,scope)
+        for field,value in ast.iter_fields(node):
+            part=flow_context(node,field)
+            child_context=context+((part,) if part else ())
+            if isinstance(value,ast.AST):
+                visit(value,lexical,child_context)
+            elif isinstance(value,list):
+                # Any preceding syntactic exit in a statement list is relevant.
+                # Preserve its structure to detect new early-return bypasses.
+                prefix=[]
+                for child in value:
+                    if not isinstance(child,ast.AST):continue
+                    visit(child,lexical,child_context+(("prior_exit",tuple(prefix)),) if prefix else child_context)
+                    if isinstance(child,ast.stmt) and not isinstance(child,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)) and any(isinstance(x,(ast.Return,ast.Raise,ast.Break,ast.Continue)) for x in ast.walk(child)):
+                        prefix.append(digest(ast.dump(child,include_attributes=False)))
     visit(tree,"module")
     for token in tokenize.generate_tokens(io.StringIO(source).readline):
         if token.type==tokenize.COMMENT and UNSAFE_DIRECTIVE.search(token.string):unsafe.append(("comment",token.string,token.start[0]))
@@ -100,7 +126,7 @@ def audit_staged(root,paths):
             incomplete=True;findings=findings[:500];break
     from .projects import revision
     findings=bind_findings(findings,revision(root),"mcp_guardrail_server",VERSION)
-    return {"allowed":not incomplete and not any(row["policy_block"] for row in findings),"findings":findings,"complete_for_supported_scope":not incomplete,"coverage":"Exact protected Python AST syntax preservation and new unsafe directives. Non-Python annotations are lexical review leads. Does not establish runtime authorization."}
+    return {"allowed":not incomplete and not any(row["policy_block"] for row in findings),"findings":findings,"complete_for_supported_scope":not incomplete,"coverage":"Exact protected Python AST syntax and conservative enclosing control-context preservation, plus new unsafe directives. Non-Python annotations are lexical review leads. Does not establish runtime authorization."}
 
 def get_file_invariants(root,file_path,rules=None):
     from .guardrails import file_guardrails
@@ -138,6 +164,6 @@ class GuardrailAnalyzer(VeriOpsAnalyzer):
             protected_count+=len(guards)
             for scope,node,line in unsafe:
                 if len(findings)>=200:incomplete=True;break
-                body={"kind":"ASTNodeRef","file":path,"line":line,"scope":scope,"node_sha256":hashlib.sha256(node.encode()).hexdigest(),"probe_id":"mcp_guardrail_server:1:EXISTING_UNSAFE_DIRECTIVE"}
+                body={"kind":"ASTNodeRef","file":path,"line":line,"scope":scope,"node_sha256":hashlib.sha256(node.encode()).hexdigest(),"probe_id":"mcp_guardrail_server:2:EXISTING_UNSAFE_DIRECTIVE"}
                 findings.append({"rule_id":"EXISTING_UNSAFE_DIRECTIVE","severity":"HIGH","file":path,"line":line,"status":"DETECTED","confidence":"HEURISTIC_UNVERIFIED","automatic_candidate":False,"evidence":[body]})
         return {"revision":revision,"analyzer":self.name,"analyzer_version":VERSION,"findings":bind_findings(findings,revision,self.name,VERSION),"protected_node_count":protected_count,"skipped":skipped,"complete_for_supported_scope":not incomplete,"coverage":"Python AST syntax inventory only. Guardrail enforcement requires a proposed diff; use the local MCP tool.","production_approved":False}
