@@ -1,6 +1,8 @@
 """Bounded, committed configuration review. No network access or secret validation."""
 import re
 import hashlib
+import threading
+import time
 from pathlib import PurePosixPath
 from .tracked import tracked
 from .security import redact_data
@@ -73,6 +75,19 @@ def recheck(root,base,ref):
     return {"revision":new_ref,"base":old_ref,"rechecks":rows,"complete_for_supported_scope":complete,"production_approved":False,"coverage":"Same static rule set re-executed on both revisions; cleared textual match is not RESOLVED."}
 
 
+_probe_lock=threading.Lock()
+_probe_last={}
+def _admit_probe(target,rate):
+    # One-token burst per target, process-local; an isolated external worker
+    # must enforce its own cluster-wide job budget.
+    now=time.monotonic()
+    with _probe_lock:
+        if target not in _probe_last and len(_probe_last)>=64:return False
+        last=_probe_last.get(target)
+        if last is not None and now-last<60/rate:return False
+        _probe_last[target]=now
+        return True
+
 def inspect_local_tls(policy_path,policy_sha256):
     """One verified TLS handshake against a separately approved loopback fixture.
 
@@ -89,7 +104,8 @@ def inspect_local_tls(policy_path,policy_sha256):
     if not isinstance(policy_sha256,str) or hashlib.sha256(raw).hexdigest()!=policy_sha256:
         raise ValueError("Trusted target policy digest mismatch.")
     policy=_decode(raw)
-    if not isinstance(policy,dict) or set(policy)!={"scope","address","port","hostname"} or policy["scope"]!="approved_loopback_fixture":
+    required={"scope","address","port","hostname"}
+    if not isinstance(policy,dict) or not required<=set(policy) or set(policy)-required-{"timeout_seconds","requests_per_minute"} or policy["scope"]!="approved_loopback_fixture":
         raise ValueError("Explicit loopback fixture policy required.")
     address=policy["address"];port=policy["port"];hostname=policy["hostname"]
     if address not in ("127.0.0.1","::1") or type(port) is not int or not 1<=port<=65535:
@@ -100,23 +116,30 @@ def inspect_local_tls(policy_path,policy_sha256):
     allowed=os.environ.get("VERIOPS_ALLOWED_TARGETS","")
     if len(allowed)>4096 or target not in {part.strip() for part in allowed.split(",")}:
         raise ValueError("Target is not explicitly allowlisted.")
+    timeout=policy.get("timeout_seconds",5);rate=policy.get("requests_per_minute",6)
+    if type(timeout) is not int or not 1<=timeout<=10 or type(rate) is not int or not 1<=rate<=60:
+        raise ValueError("Invalid bounded probe policy.")
+    if not _admit_probe(target,rate):
+        return {"policy_sha256":policy_sha256,"status":"rate_limited","coverage":"Process-local one-token probe budget."}
     context=ssl.create_default_context()
     context.minimum_version=ssl.TLSVersion.TLSv1_2
     result={"policy_sha256":policy_sha256,"status":"unverified","coverage":"Single standard verified TLS handshake; no claim about other protocols, cipher support or application security."}
     try:
         family=socket.AF_INET6 if address=="::1" else socket.AF_INET
         with socket.socket(family,socket.SOCK_STREAM) as stream:
-            stream.settimeout(5)
+            stream.settimeout(timeout)
             stream.connect((address,port))
             with context.wrap_socket(stream,server_hostname=hostname) as tls:
                 cert=tls.getpeercert()
                 expires=ssl.cert_time_to_seconds(cert["notAfter"])
                 days=int((expires-time.time())//86400)
-                result.update(status="verified",protocol=tls.version(),cipher=tls.cipher()[0],certificate_sha256=hashlib.sha256(tls.getpeercert(binary_form=True)).hexdigest(),days_to_expiry=days,expires_within_30_days=days<30)
+                result.update(status="verified",protocol=tls.version(),cipher=tls.cipher()[0],certificate_sha256=hashlib.sha256(tls.getpeercert(binary_form=True)).hexdigest(),days_to_expiry=days,expires_within_30_days=days<30,expiry_severity="CRITICAL" if days<7 else "MEDIUM" if days<30 else "INFO")
     except ssl.SSLCertVerificationError as exc:
         result.update(status="certificate_verification_failed",verify_code=exc.verify_code)
     except (OSError,ValueError,KeyError):
         result["status"]="handshake_unavailable"
+    result["evidence_kind"]="TLSHandshakeTrace"
+    result["artifact_sha256"]=digest(result)
     return result
 
 def main():
