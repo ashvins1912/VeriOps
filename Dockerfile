@@ -15,11 +15,14 @@ RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
 RUN npm run build
 
-FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS runtime
+FROM ubuntu@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS runtime
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y && apt-get install -y --no-install-recommends git ca-certificates \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y && apt-get install -y --no-install-recommends git ca-certificates python3 python3-venv \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd -g 10001 veriops && useradd -m -u 10001 -g 10001 veriops
+RUN python3 -m venv /opt/veriops-venv
+ENV PATH="/opt/veriops-venv/bin:${PATH}"
+RUN python -c "import sys; assert sys.version_info[:2] == (3, 12)"
 WORKDIR /app
 COPY constraints/runtime-pip-hashed.txt /tmp/runtime-pip-hashed.txt
 RUN python -m pip --isolated install --no-cache-dir --index-url https://pypi.org/simple --only-binary=:all: --require-hashes --no-deps -r /tmp/runtime-pip-hashed.txt \
