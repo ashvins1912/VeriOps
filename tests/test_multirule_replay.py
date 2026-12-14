@@ -28,3 +28,13 @@ def test_exact_rule_replay(tmp_path,name,old,new,rule):
     assert replay(tmp_path,base,head,**{**args,"finding_id":"0"*64})["status"]=="ORIGINAL_EVIDENCE_UNAVAILABLE"
     (tmp_path/"extra.txt").write_text("not in scope");other=commit()
     assert replay(tmp_path,base,other,**args)["status"]=="PATCH_SCOPE_REJECTED"
+
+def test_inventory_ignores_commented_and_literal_routes(tmp_path):
+    def git(*args):return subprocess.check_output(["git","-C",str(tmp_path),*args])
+    git("init","-q");(tmp_path/"src").mkdir()
+    (tmp_path/"src/routes.ts").write_text('// app.get("/fake", handler)\nconst text = \'app.get("/fake2", handler)\';\napp.get("/real", handler);\n/* logger.info(patient_id) */\n')
+    (tmp_path/"src/Controller.java").write_text('// @GetMapping("/fake")\n@GetMapping("/real-java")\nclass Controller {}\n')
+    git("add",".");git("-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","fixture")
+    report=inventory(tmp_path)
+    assert {r["path"] for r in report["routes"]}=={"/real","/real-java"}
+    assert not report["findings"]

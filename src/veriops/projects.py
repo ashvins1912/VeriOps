@@ -47,29 +47,41 @@ def _inventory(root,ref,policy_rules,snapshot,policy_cache,cache_scope):
         if suffix == ".py":
             continue
         handlers = []
+        from .defect_analyzer import _lexical_code
+        masked=_lexical_code(source)
         if suffix != ".sql":
+            code_lines=masked.splitlines()
             for n,line in enumerate(source.splitlines(),1):
+                code=code_lines[n-1] if n<=len(code_lines) else ""
+                def executable(match):
+                    return match if match and code[match.start():match.start()+1].strip() else None
                 item = {"file":path,"line":n,"handler":"unresolved (static)"}
                 if suffix == ".java":
                     route = re.search(r'@(Get|Post|Put|Patch|Delete|Request)Mapping\s*\(\s*(?:(?:value|path)\s*=\s*)?["\']([^"\']+)["\']',line)
+                    route=executable(route)
                     if route:
                         out["routes"].append({**item,"method":route[1].upper() if route[1]!="Request" else "ANY","path":route[2]})
                     topic = re.search(r'@(?:KafkaListener|RabbitListener|JmsListener)\s*\(\s*(?:(?:topics|queues|destination)\s*=\s*)?["\']([^"\']+)["\']',line)
                     model = re.search(r'@Table\s*\(\s*name\s*=\s*["\']([^"\']+)["\']',line)
+                    model=executable(model)
                     if model:
                         out["database_models"].append({"file":path,"line":n,"table":model[1]})
                     declaration = re.search(r'\b(?:class|interface|record)\s+([A-Za-z_$][\w$]*)',line)
                 else:
                     route = re.search(r'\b(?:app|router|server|fastify)\.(get|post|put|patch|delete|all)\s*\(\s*["\']([^"\']+)["\']',line,re.I)
+                    route=executable(route)
                     if route:
                         out["routes"].append({**item,"method":route[1].upper(),"path":route[2]})
                     topic = re.search(r'\.(?:subscribe|consume)\s*\(\s*["\']([^"\']+)["\']',line)
                     declaration = re.search(r'\b(?:function|class)\s+([A-Za-z_$][\w$]*)',line)
+                topic=executable(topic)
+                declaration=executable(declaration)
                 if topic:
                     out["consumers"].append({**item,"topic":topic[1]})
                 if declaration:
                     handlers.append(declaration[1])
                 log = re.search(r'\b(?:log|logger|console)\.(?:info|debug|warn|warning|error|log|trace)\s*\((.*)',line)
+                log=executable(log)
                 if log:
                     args = re.sub(r'''["'][^"']*["']''', "",log[1])
                     names = sorted({w for w in re.findall(r'\b[A-Za-z_$][\w$]*\b',args) if SENSITIVE.search(w)})
@@ -78,7 +90,8 @@ def _inventory(root,ref,policy_rules,snapshot,policy_cache,cache_scope):
                         out["findings"].append({"rule":"LOG_SENSITIVE_CANDIDATE","file":path,"line":n,"status":"review_required","summary":"Sensitive-named identifier referenced in logging call; manually trace and verify."})
             out["services"].append({"file":path,"entry_points":sorted(set(handlers))})
         for m in re.finditer(r'\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z_][\w.]*)',source,re.I):
-            out["database_models"].append({"file":path,"line":source.count("\n",0,m.start())+1,"table":m[1]})
+            if masked[m.start():m.start()+1].strip():
+                out["database_models"].append({"file":path,"line":source.count("\n",0,m.start())+1,"table":m[1]})
     from .policy_engine import evaluate,load_packs
     rules=policy_rules if policy_rules is not None else load_packs()
     if policy_cache is not None:
