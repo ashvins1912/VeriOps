@@ -1,0 +1,55 @@
+name: Prepare reviewed JVM fixture
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install -e '.[test]'
+      - uses: docker/setup-buildx-action@v3
+      - name: Bind fixture to committed inputs
+        id: inputs
+        run: |
+          echo "digest=$(git ls-tree HEAD docker/sandbox-jvm.Dockerfile docker/sandbox-jvm-fixture | sha256sum | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/sandbox-jvm.Dockerfile
+          tags: ghcr.io/ashvins1912/veriops-jvm-fixture:${{ github.sha }}
+          labels: org.veriops.fixture-inputs=${{ steps.inputs.outputs.digest }}
+          load: true
+          cache-from: type=gha,scope=veriops-jvm-fixture
+          cache-to: type=gha,scope=veriops-jvm-fixture,mode=max
+      - name: Offline adapter acceptance before publication
+        run: |
+          export VERIOPS_JVM_SANDBOX_IMAGE=$(docker image inspect --format '{{.Id}}' "ghcr.io/ashvins1912/veriops-jvm-fixture:$GITHUB_SHA")
+          VERIOPS_EXECUTION_MODE=docker python -m pytest -q integration/test_native.py -k "maven or gradle"
+      - name: Publish QA fixture and record immutable reference
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/ashvins1912/veriops-jvm-fixture:$GITHUB_SHA"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          docker push "$image"
+          docker image inspect --format '{{join .RepoDigests "\n"}}' "$image" > fixture-digests.txt
+          test -s fixture-digests.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reviewed-jvm-fixture-digests
+          path: fixture-digests.txt
+          if-no-files-found: error
