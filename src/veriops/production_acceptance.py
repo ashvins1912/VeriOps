@@ -111,12 +111,17 @@ def _keys(raw):
 def _ci_report(raw,revision,security=False):
     """Machine-check the governance reviewer's normalized, signed CI export."""
     report=_decode(raw)
-    if not isinstance(report,dict) or set(report)!={"revision","candidate_sha","source_tree","push","pull_request","main"} or report["revision"]!=revision or not _hex(report["candidate_sha"],SHA) or not _hex(report["source_tree"],SHA):
+    fields={"revision","candidate_sha","source_tree","push","pull_request","main"}
+    # PR workflows may run on GitHub's generated merge commit, not the head.
+    # A separately signed PR revision must still have the same reviewed tree.
+    if not isinstance(report,dict) or set(report) not in (fields,fields|{"pull_request_sha"}) or report["revision"]!=revision or not _hex(report["candidate_sha"],SHA) or not _hex(report["source_tree"],SHA):
         raise ValueError("CI export scope invalid.")
+    pr_sha=report.get("pull_request_sha",report["candidate_sha"])
+    if not _hex(pr_sha,SHA):raise ValueError("Invalid PR workflow revision.")
     run_ids=set()
     for event in ("push","pull_request","main"):
         record=report[event]
-        expected=revision if event=="main" else report["candidate_sha"]
+        expected=revision if event=="main" else pr_sha if event=="pull_request" else report["candidate_sha"]
         if not isinstance(record,dict) or set(record)!={"sha","tree","run_ids","jobs"} or record["sha"]!=expected or record["tree"]!=report["source_tree"]:
             raise ValueError("CI export commit/tree mismatch.")
         ids=record["run_ids"]
