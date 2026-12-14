@@ -56,6 +56,8 @@ def run_step(cli, cwd, env, args):
     raw = b"\n".join(records).decode("utf-8", errors="replace")
     # Only allowlisted machine error categories; no arbitrary log lines.
     codes = sorted(set(re.findall(r"\b(?:ERR_PACKAGE_PATH_NOT_EXPORTED|ERR_REQUIRE_ESM|MODULE_NOT_FOUND|ENOTCACHED|EINTEGRITY|EBADENGINE|EUSAGE|ENOENT|EACCES|TypeError|ReferenceError|SyntaxError|RangeError)\b", raw)))
+    if "double-loading config" in raw.lower():
+        codes.append("DUPLICATE_CONFIG_PATH")
     return {"exit_code": completed.returncode, "diagnostic_codes": codes}
 
 
@@ -80,9 +82,12 @@ def compare(root, npm, tar, label, patched):
     app = case / "app"
     app.mkdir()
     (app / "package.json").write_text(json.dumps({"name":"fixture-app","version":"1.0.0","private":True}))
+    # npm requires separately loaded user and global config paths.
+    userconfig, globalconfig = home / "user.npmrc", home / "global.npmrc"
+    userconfig.touch(); globalconfig.touch()
     env = {"PATH":os.environ["PATH"],"HOME":str(home),"LANG":"C.UTF-8",
-           "npm_config_cache":str(case / "cache"),"npm_config_userconfig":"/dev/null",
-           "npm_config_globalconfig":"/dev/null","npm_config_offline":"true",
+           "npm_config_cache":str(case / "cache"),"npm_config_userconfig":str(userconfig),
+           "npm_config_globalconfig":str(globalconfig),"npm_config_offline":"true",
            "npm_config_ignore_scripts":"true","npm_config_audit":"false",
            "npm_config_fund":"false","npm_config_update_notifier":"false",
            "npm_config_loglevel":"verbose"}
