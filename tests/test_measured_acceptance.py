@@ -1,0 +1,40 @@
+import hashlib
+import json
+import runpy
+from pathlib import Path
+import pytest
+
+from veriops.performance_acceptance import evaluate
+
+def test_performance_gate_rejects_incomplete_and_slow_evidence(tmp_path):
+    report=tmp_path/"report.json";policy=tmp_path/"policy.json"
+    p={"revision":"a"*40,"platform":"Linux-x86_64","min_files":10,"min_warm_samples":2,
+       "max_cold_ms":200,"max_warm_p95_ms":100,"max_peak_rss_bytes":100000000,"max_cache_bytes":100000}
+    policy.write_text(json.dumps(p));digest=hashlib.sha256(policy.read_bytes()).hexdigest()
+    r={"revision":p["revision"],"platform":p["platform"],"process_lifetime_peak_rss_bytes":1000,
+       "cache_payload_bytes":100,"samples":[{"files":10,"skipped":0,"wall_ms":v} for v in (150,20,30)]}
+    def check():
+        report.write_text(json.dumps(r))
+        return evaluate(report,policy,digest)
+    assert check()["passed"]
+    r["samples"][2]["wall_ms"]=101
+    assert not check()["gates"]["warm_latency"]
+    r["samples"][2]["wall_ms"]=30;r["samples"][0]["skipped"]=1
+    assert not check()["gates"]["complete_coverage"]
+    r["samples"][0]["skipped"]=0;r["process_lifetime_peak_rss_bytes"]=None
+    assert not check()["gates"]["memory"]
+    r["samples"].pop()
+    assert not check()["gates"]["sample_count"]
+    with pytest.raises(ValueError,match="digest"):
+        evaluate(report,policy,"0"*64)
+
+def test_workflow_policy_blocks_escalation_and_yaml_extension(tmp_path):
+    check=runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts"/"workflow_source_policy.py"))["check"]
+    d=tmp_path/".github"/"workflows";d.mkdir(parents=True)
+    file=d/"extra.yaml"
+    file.write_text("permissions: {contents: read}\njobs:\n  test:\n    permissions: {contents: write}\n    steps: []\n")
+    with pytest.raises(ValueError,match="permissions"):
+        check(tmp_path)
+    file.write_text("permissions: {contents: read}\njobs:\n  test:\n    steps:\n      - uses: actions/checkout@v4\n")
+    with pytest.raises(ValueError,match="Unpinned"):
+        check(tmp_path)
