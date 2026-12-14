@@ -126,7 +126,9 @@ def audit_staged(root,paths):
             incomplete=True;findings=findings[:500];break
     from .projects import revision
     findings=bind_findings(findings,revision(root),"mcp_guardrail_server",VERSION)
-    return {"allowed":not incomplete and not any(row["policy_block"] for row in findings),"findings":findings,"complete_for_supported_scope":not incomplete,"coverage":"Exact protected Python AST syntax and conservative enclosing control-context preservation, plus new unsafe directives. Non-Python annotations are lexical review leads. Does not establish runtime authorization."}
+    from .mcp_lineage_guard import review_staged
+    lineage=review_staged(root,paths)
+    return {"lineage_review":lineage,"allowed":lineage["allowed"] and not incomplete and not any(row["policy_block"] for row in findings),"findings":findings,"complete_for_supported_scope":not incomplete,"coverage":"Exact protected Python AST syntax and conservative enclosing control-context preservation, plus new unsafe directives. Non-Python annotations are lexical review leads. Does not establish runtime authorization."}
 
 def get_file_invariants(root,file_path,rules=None):
     from .guardrails import file_guardrails
@@ -143,7 +145,9 @@ def get_file_invariants(root,file_path,rules=None):
             incomplete=len(guards)>200
         except (ValueError,SyntaxError,RecursionError,tokenize.TokenError):incomplete=True
     else:incomplete=True
-    return {**report,"protected_nodes":protected,"protected_nodes_incomplete":incomplete,"schema_version":1,"kind":"FileInvariantSpec","required_checks":["static_policy","protected_syntax","declared_contract_review","full_regression"],"runtime_proven":False}
+    from .mcp_lineage_guard import file_context
+    lineage=file_context(root,report["revision"],file_path)
+    return {**report,"entity_lineage":lineage,"protected_nodes":protected,"protected_nodes_incomplete":incomplete,"schema_version":1,"kind":"FileInvariantSpec","required_checks":["static_policy","protected_syntax","declared_contract_review","full_regression"],"runtime_proven":False}
 
 def verify_proposed_diff(root,diff_patch,rules=None):
     from .guardrails import audit_diff
