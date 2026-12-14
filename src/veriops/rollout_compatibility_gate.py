@@ -9,44 +9,75 @@ from .fullstack_lineage_auditor import MANIFEST,_manifest
 from .contract_drift import compare_event
 from .security import redact_data
 
-VERSION="2"
+VERSION="3"
 IDENT=r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?"
 # Deliberately small SQL subset. Mask comments and single-quoted literals
 # without changing line offsets; refuse dialect quoting and procedure bodies.
 TOKEN=re.compile(r"--[^\r\n]*|/\*[\s\S]*?\*/|'(?:''|[^'])*'")
 ALTER=re.compile(r"^\s*ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?"+IDENT+r"\s+(.*)\s*$",re.I|re.S)
+def _alter_actions(body):
+    """Split only top-level actions, preserving offsets inside the statement."""
+    depth=0;start=0;actions=[]
+    for i,ch in enumerate(body):
+        if ch=="(":depth+=1
+        elif ch==")":
+            depth-=1
+            if depth<0:raise ValueError("Unbalanced ALTER expression.")
+        elif ch=="," and depth==0:
+            actions.append((start,body[start:i]))
+            start=i+1
+            if len(actions)>=64:raise ValueError("ALTER action budget exceeded.")
+    if depth:raise ValueError("Unbalanced ALTER expression.")
+    actions.append((start,body[start:]))
+    if any(not action.strip() for _,action in actions):raise ValueError("Empty ALTER action.")
+    return actions
+
+def _alter_rule(body):
+    rule=None
+    # PostgreSQL permits omission of COLUMN. Exclude other ALTER
+    # actions from the unqualified column-name branch.
+    column=r"(?!CONSTRAINT\b|COLUMN\b|TO\b|PARTITION\b)"+IDENT
+    if re.fullmatch(r"DROP\s+(?:COLUMN\s+)?(?:IF\s+EXISTS\s+)?"+column+r"(?:\s+(?:CASCADE|RESTRICT))?",body,re.I):rule="ROLLOUT_DROP_COLUMN"
+    elif re.fullmatch(r"RENAME\s+(?:COLUMN\s+)?"+column+r"\s+TO\s+"+IDENT,body,re.I):rule="ROLLOUT_RENAME_COLUMN"
+    elif re.fullmatch(r"RENAME\s+TO\s+"+IDENT,body,re.I):rule="ROLLOUT_RENAME_TABLE"
+    elif re.fullmatch(r"ALTER\s+(?:COLUMN\s+)?"+column+r"\s+SET\s+NOT\s+NULL",body,re.I):rule="ROLLOUT_SET_NOT_NULL"
+    elif re.fullmatch(r"ALTER\s+(?:COLUMN\s+)?"+column+r"\s+DROP\s+DEFAULT",body,re.I):rule="ROLLOUT_DROP_DEFAULT"
+    elif re.match(r"ALTER\s+(?:COLUMN\s+)?"+column+r"\s+(?:TYPE|SET\s+DATA\s+TYPE)\b",body,re.I):rule="ROLLOUT_TYPE_CHANGE"
+    elif re.match(r"ADD\s+(?:COLUMN\s+)?"+IDENT+r"\s+",body,re.I) and re.search(r"\bNOT\s+NULL\b",body,re.I) and not re.search(r"\bDEFAULT\b",body,re.I):rule="ROLLOUT_REQUIRED_COLUMN"
+    elif not re.fullmatch(r"ADD\s+(?:COLUMN\s+)?"+IDENT+r"\s+(?:TEXT|INTEGER|BIGINT|BOOLEAN|VARCHAR\(\d+\)|NUMERIC\(\d+,\d+\))",body,re.I):return None,True
+    return rule,False
+
 def sql_changes(path,source):
-    masked=TOKEN.sub(lambda m:"".join("\n" if c=="\n" else " " for c in m[0]),source)
-    if re.search(r"""['"\x60]|\$\$|/\*|\$[A-Za-z_]+\$""",masked):
+    def mask(m):
+        token=m[0]
+        if token.startswith("/*") and "/*" in token[2:]:raise ValueError("Nested SQL comment unsupported.")
+        if token.startswith("'") and "\\" in token:raise ValueError("Ambiguous SQL string escape.")
+        return "".join("\n" if c=="\n" else " " for c in token)
+    masked=TOKEN.sub(mask,source)
+    if re.search(r"""['"\x60]|\$\$|/\*|\*/|\$[A-Za-z_]+\$""",masked):
         raise ValueError("Unsupported SQL quoting or procedural syntax.")
     statements=masked.split(";")
     if len(statements)>1001:raise ValueError("SQL statement budget exceeded.")
     rows=[];offset=0;unknown=False
+    def emit(rule,line):
+        if len(rows)>=500:raise ValueError("SQL finding budget exceeded.")
+        evidence={"kind":"MigrationDiff","probe_id":"rollout_compatibility_gate:"+VERSION+":"+rule,"location":source_ref("DB",path,source,line)}
+        rows.append({"rule_id":rule,"severity":"HIGH","confidence":"DETERMINISTIC","policy_block":True,"description":"Direct migration syntax violates the conservative expand-only deployment policy. Use a separately reviewed phased migration.","file":path,"line":line,"status":"DETECTED","automatic_candidate":False,"evidence":[{**evidence,"artifact_sha256":digest(evidence)}]})
     for statement in statements:
         leading=len(statement)-len(statement.lstrip())
         line=masked.count("\n",0,offset+leading)+1
-        offset+=len(statement)+1
+        start=offset;offset+=len(statement)+1
         if not statement.strip():continue
         match=ALTER.fullmatch(statement)
-        rule=None
         if match:
-            body=match[1].strip()
-            # PostgreSQL permits omission of COLUMN. Exclude other ALTER
-            # actions from the unqualified column-name branch.
-            column=r"(?!CONSTRAINT\b|COLUMN\b|TO\b|PARTITION\b)"+IDENT
-            if re.fullmatch(r"DROP\s+(?:COLUMN\s+)?(?:IF\s+EXISTS\s+)?"+column+r"(?:\s+(?:CASCADE|RESTRICT))?",body,re.I):rule="ROLLOUT_DROP_COLUMN"
-            elif re.fullmatch(r"RENAME\s+(?:COLUMN\s+)?"+column+r"\s+TO\s+"+IDENT,body,re.I):rule="ROLLOUT_RENAME_COLUMN"
-            elif re.fullmatch(r"RENAME\s+TO\s+"+IDENT,body,re.I):rule="ROLLOUT_RENAME_TABLE"
-            elif re.fullmatch(r"ALTER\s+(?:COLUMN\s+)?"+column+r"\s+SET\s+NOT\s+NULL",body,re.I):rule="ROLLOUT_SET_NOT_NULL"
-            elif re.fullmatch(r"ALTER\s+(?:COLUMN\s+)?"+column+r"\s+DROP\s+DEFAULT",body,re.I):rule="ROLLOUT_DROP_DEFAULT"
-            elif re.match(r"ALTER\s+(?:COLUMN\s+)?"+column+r"\s+(?:TYPE|SET\s+DATA\s+TYPE)\b",body,re.I):rule="ROLLOUT_TYPE_CHANGE"
-            elif re.match(r"ADD\s+(?:COLUMN\s+)?"+IDENT+r"\s+",body,re.I) and re.search(r"\bNOT\s+NULL\b",body,re.I) and not re.search(r"\bDEFAULT\b",body,re.I):rule="ROLLOUT_REQUIRED_COLUMN"
-            elif not re.fullmatch(r"ADD\s+(?:COLUMN\s+)?"+IDENT+r"\s+(?:TEXT|INTEGER|BIGINT|BOOLEAN|VARCHAR\(\d+\)|NUMERIC\(\d+,\d+\))",body,re.I):unknown=True
-        elif re.fullmatch(r"\s*DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?"+IDENT+r"(?:\s+(?:CASCADE|RESTRICT))?\s*",statement,re.I):rule="ROLLOUT_DROP_TABLE"
+            for relative,action in _alter_actions(match[1]):
+                action_start=start+match.start(1)+relative+len(action)-len(action.lstrip())
+                rule,unsupported=_alter_rule(action.strip())
+                unknown|=unsupported
+                if rule:emit(rule,masked.count("\n",0,action_start)+1)
+        elif re.fullmatch(r"\s*DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?"+IDENT+r"(?:\s+(?:CASCADE|RESTRICT))?\s*",statement,re.I):
+            emit("ROLLOUT_DROP_TABLE",line)
         else:unknown=True
-        if rule:
-            evidence={"kind":"MigrationDiff","probe_id":"rollout_compatibility_gate:"+VERSION+":"+rule,"location":source_ref("DB",path,source,line)}
-            rows.append({"rule_id":rule,"severity":"HIGH","confidence":"DETERMINISTIC","policy_block":True,"description":"Direct migration syntax violates the conservative expand-only deployment policy. Use a separately reviewed phased migration.","file":path,"line":line,"status":"DETECTED","automatic_candidate":False,"evidence":[{**evidence,"artifact_sha256":digest(evidence)}]})
     return rows,unknown
 
 def compare(root,base,ref):
@@ -57,7 +88,7 @@ def compare(root,base,ref):
         if path in old and old[path]==new.get(path):continue
         if len(findings)>=500:unresolved.append("migration_budget");break
         if path in old:
-            evidence={"kind":"MigrationDiff","probe_id":"rollout_compatibility_gate:2:ROLLOUT_EXISTING_MIGRATION_CHANGED","location":source_ref("DB",path,old[path],1)}
+            evidence={"kind":"MigrationDiff","probe_id":"rollout_compatibility_gate:3:ROLLOUT_EXISTING_MIGRATION_CHANGED","location":source_ref("DB",path,old[path],1)}
             findings.append({"rule_id":"ROLLOUT_EXISTING_MIGRATION_CHANGED","severity":"HIGH","confidence":"DETERMINISTIC","policy_block":True,"file":path,"line":1,"description":"Previously committed migration changed or disappeared; review immutable migration history.","status":"DETECTED","automatic_candidate":False,"evidence":[{**evidence,"artifact_sha256":digest(evidence)}]})
             continue
         if not path.endswith(".sql"):
@@ -92,7 +123,7 @@ def compare(root,base,ref):
                         if len(event_findings)>=500:
                             if "event_budget" not in unresolved:unresolved.append("event_budget")
                             return
-                        evidence={"kind":"CrossLayerLink","probe_id":"rollout_compatibility_gate:2:"+rule,"direction":direction,"link_id":link["id"],"coordinates":coordinates,"field":field}
+                        evidence={"kind":"CrossLayerLink","probe_id":"rollout_compatibility_gate:3:"+rule,"direction":direction,"link_id":link["id"],"coordinates":coordinates,"field":field}
                         event_findings.append({"rule_id":rule,"severity":severity,"confidence":"HEURISTIC_UNVERIFIED","policy_block":False,"description":message,"file":coordinates[0]["file"],"line":coordinates[0]["line"],"automatic_candidate":False,"status":"DETECTED","evidence":[{**evidence,"artifact_sha256":digest(evidence)}]})
                     compare_event(provider,consumer,emit)
         except (ValueError,KeyError,TypeError,RecursionError):unresolved.append("event_contract_coverage")
