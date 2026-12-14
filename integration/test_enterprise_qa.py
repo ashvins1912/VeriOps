@@ -895,6 +895,24 @@ def test_production_mode_requires_tenant_dsn_and_actual_rls(tmp_path,monkeypatch
         with store.connect() as conn:
             conn.execute(sql.SQL("REVOKE SELECT ON projects FROM {}").format(sql.Identifier(auth_role)))
         restricted.validate_production()
+        # An apparently restricted login must not have a SET ROLE escape.
+        with store.connect() as conn:
+            conn.execute(sql.SQL("GRANT {} TO {}").format(sql.Identifier(role),sql.Identifier(auth_role)))
+        try:
+            with pytest.raises(RuntimeError,match="without role memberships"):
+                restricted.validate_production()
+        finally:
+            with store.connect() as conn:
+                conn.execute(sql.SQL("REVOKE {} FROM {}").format(sql.Identifier(role),sql.Identifier(auth_role)))
+        with store.connect() as conn:
+            conn.execute(sql.SQL("GRANT SELECT (digest) ON api_keys TO {}").format(sql.Identifier(role)))
+        try:
+            with pytest.raises(RuntimeError,match="must not access authentication tables"):
+                restricted.validate_production()
+        finally:
+            with store.connect() as conn:
+                conn.execute(sql.SQL("REVOKE SELECT (digest) ON api_keys FROM {}").format(sql.Identifier(role)))
+        restricted.validate_production()
         with store.connect() as conn:
             conn.execute("INSERT INTO audit_events(tenant_id,actor,action,subject) VALUES (%s,'qa','test','a'),(%s,'qa','test','b')",(tenant,other))
         with restricted.tenant_connection(tenant) as conn:
@@ -928,3 +946,18 @@ def test_production_checkout_cannot_cross_tenant_directory(tmp_path,monkeypatch)
     alt=tmp_path/tenant/"repo/.git/objects/info/alternates"
     alt.write_text(str(tmp_path/other/"repo/.git/objects")+"\n")
     with pytest.raises(ValueError):store.checked_root(tmp_path/tenant/"repo",tenant)
+
+
+def test_production_checkout_rejects_linked_git_object_directory(tmp_path,monkeypatch):
+    from veriops.enterprise import Store
+    tenant,other=str(uuid4()),str(uuid4())
+    for t in (tenant,other):
+        root=tmp_path/t/"repo";root.mkdir(parents=True)
+        subprocess.run(["git","init","-q",str(root)],check=True)
+    monkeypatch.setenv("VERIOPS_PRODUCTION_MODE","1")
+    store=Store(DSN,repository_root=tmp_path)
+    objects=tmp_path/tenant/"repo/.git/objects"
+    objects.rename(objects.with_name("original-objects"))
+    objects.symlink_to(tmp_path/other/"repo/.git/objects",target_is_directory=True)
+    with pytest.raises(ValueError,match="Linked Git metadata"):
+        store.checked_root(tmp_path/tenant/"repo",tenant)
