@@ -91,7 +91,13 @@ def defect_audit(root,ref=None):
                 parse_errors.append({"file":path,"reason":"Python source could not be parsed"})
                 continue
         evaluated.append((path,source))
-    return {"revision":ref,"findings":analyze_sources(evaluated),"skipped":skipped,
+    from .unified_findings import defect_target
+    findings=analyze_sources(evaluated)
+    by_path=dict(evaluated)
+    for row in findings:
+        if row["automatic_candidate"] and row["file"] in by_path:
+            row["remediation_target"]=defect_target(ref,row,by_path[row["file"]])
+    return {"revision":ref,"findings":findings,"skipped":skipped,
             "coverage_details":{"evaluated_files":len(evaluated),"parse_errors":parse_errors,
                 "unsupported_files":unsupported,"skipped_files":skipped,
                 "all_selected_sources_evaluated":not bool(skipped or parse_errors or unsupported)},

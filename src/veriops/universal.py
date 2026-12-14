@@ -40,7 +40,7 @@ def audit(registry,kind,body):
     fields={"project_id"}
     if kind in {"impact-analysis","contract-diff"}:fields|={"base"}
     if kind=="performance-profile":fields|={"iterations"}
-    if kind=="auto-heal":fields|={"confirm_trusted_code"}
+    if kind=="auto-heal":fields|={"confirm_trusted_code","expected_revision","remediation_target"}
     if kind=="jira-verify":fields|={"spec","issue"}
     if kind=="incident-guard":fields|={"incident"}
     if kind=="supply-chain":fields|={"base","verify_registries"}
@@ -72,7 +72,15 @@ def audit(registry,kind,body):
         if not project["trusted"] or body.get("confirm_trusted_code") is not True:
             raise ValueError("Authorize trusted execution and confirm the current revision.")
         from .autonomous_healer import auto_heal
-        return auto_heal(root,True,project.get("policy_packs"))
+        from .projects import revision
+        import re
+        ref=revision(root)
+        target=body.get("remediation_target")
+        expected=body.get("expected_revision")
+        if "remediation_target" in body or "expected_revision" in body:
+            if type(target) is not str or not re.fullmatch(r"[a-f0-9]{64}",target) or expected!=ref:
+                raise ValueError("Selected finding or revision is stale or invalid; rescan.")
+        return auto_heal(root,True,project.get("policy_packs"),ref=ref,target=target)
     if kind=="compliance":
         from .projects import inventory
         from .policy_engine import load_packs,DEFAULT_PACKS,OPTIONAL_PACKS

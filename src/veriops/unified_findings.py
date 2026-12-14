@@ -20,6 +20,7 @@ def build(revision,sources,inventory,policy_digest):
     if not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}",revision):
         raise ValueError("Immutable revision required")
     by_path=dict(sources)
+    lines={p:s.count('\n')+1 for p,s in sources}
     hashes={p:hashlib.sha256(s.encode()).hexdigest() for p,s in sources}
     defects=analyze_sources([(p,s) for p,s in sources if PurePosixPath(p).suffix.lower() in DEFECT_SUFFIXES])
     rows=[];seen=set();rejected=0
@@ -28,7 +29,7 @@ def build(revision,sources,inventory,policy_digest):
             path=raw.get("file");line=raw.get("line");rule=raw.get("rule_id",raw.get("rule"))
             if (path not in hashes or type(line) is not int or line<1 or
                 not isinstance(rule,str) or redact_data(path)!=path or
-                line>by_path[path].count("\n")+1):
+                line>lines[path]):
                 rejected+=1;continue
             severity=raw.get("severity","UNKNOWN")
             if severity not in SEVERITY:severity="UNKNOWN"
@@ -63,7 +64,7 @@ def build(revision,sources,inventory,policy_digest):
         "not_run":["compiler_semantics","runtime_verification","supply_chain_registry","specialized_assurance"]}
     body={"schema_version":1,"revision":revision,"policy_sha256":policy_digest,
           "findings":out,"total_observations":count,"coverage_details":coverage,
-          "complete_for_core_scope":not any(coverage[k] for k in ("skipped_files","parse_errors","invalid_observations","omitted_findings")),
+          "complete_for_core_scope":not any(coverage[k] for k in ("skipped_files","parse_errors","invalid_observations","omitted_findings","defect_unsupported_files")),
           "production_approved":False,
           "coverage":"Core committed-source inventory, policy and defect leads. Correlation is not equivalence. Unrun engines, unsupported language/rule pairs and runtime behavior remain unresolved."}
     return {**body,"artifact_sha256":digest(body)}
