@@ -10,7 +10,7 @@ import io
 import re
 import subprocess
 import tokenize
-from .assurance_models import VeriOpsAnalyzer,digest
+from .assurance_models import VeriOpsAnalyzer,digest,bind_findings
 from .security import redact_data
 from .tracked import tracked
 
@@ -72,30 +72,52 @@ def compare_file(path,before,after):
     missing(new_bad,old_bad,"UNSAFE_DIRECTIVE_ADDED")
     return rows
 
-def _blob(root,spec):
-    # Paths are already validated by the patch footprint. Missing objects are
-    # handled by explicit existence checks; read neither worktree nor symlinks.
+def _blob(root,path,staged=False):
+    """Resolve an exact regular blob, refusing corrupt or ambiguous objects."""
     from .projects import git
-    try:size=int(git(root,"cat-file","-s",spec).strip())
-    except subprocess.CalledProcessError:return ""
+    listing=git(root,"ls-files","--stage","-z","--",path) if staged else git(root,"ls-tree","-z","HEAD","--",path)
+    entries=[x for x in listing.split(b"\0") if x]
+    if not entries:return ""
+    if len(entries)!=1:raise ValueError("Ambiguous source entry.")
+    metadata,actual=entries[0].split(b"\t",1)
+    parts=metadata.split()
+    if actual.decode("utf-8")!=path or len(parts)!=3 or parts[0] not in {b"100644",b"100755"} or (parts[2]!=b"0" if staged else parts[1]!=b"blob"):
+        raise ValueError("Non-regular source entry.")
+    sha=(parts[1] if staged else parts[2]).decode("ascii")
+    if not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}",sha):raise ValueError("Invalid source object.")
+    size=int(git(root,"cat-file","-s",sha).strip())
     if size>MAX_SOURCE:raise ValueError("Source exceeds guard budget.")
-    raw=git(root,"show",spec)
+    raw=git(root,"cat-file","blob",sha)
     if len(raw)!=size:raise ValueError("Unexpected blob length.")
     return raw.decode("utf-8",errors="strict")
 
 def audit_staged(root,paths):
     findings=[];incomplete=False
     for path in paths:
-        try:findings.extend(compare_file(path,_blob(root,"HEAD:"+path),_blob(root,":"+path)))
+        try:findings.extend(compare_file(path,_blob(root,path),_blob(root,path,True)))
         except (ValueError,SyntaxError,RecursionError,tokenize.TokenError,subprocess.SubprocessError):incomplete=True
         if len(findings)>500:
             incomplete=True;findings=findings[:500];break
+    from .projects import revision
+    findings=bind_findings(findings,revision(root),"mcp_guardrail_server",VERSION)
     return {"allowed":not incomplete and not any(row["policy_block"] for row in findings),"findings":findings,"complete_for_supported_scope":not incomplete,"coverage":"Exact protected Python AST syntax preservation and new unsafe directives. Non-Python annotations are lexical review leads. Does not establish runtime authorization."}
 
 def get_file_invariants(root,file_path,rules=None):
     from .guardrails import file_guardrails
     report=file_guardrails(root,file_path,rules)
-    return {**report,"schema_version":1,"kind":"FileInvariantSpec","required_checks":["static_policy","protected_syntax","declared_contract_review","full_regression"],"runtime_proven":False}
+    protected=[];incomplete=False
+    if file_path.endswith(".py"):
+        _,items,skipped=tracked(root,report["revision"],lambda p:p==file_path)
+        try:
+            if skipped or len(items)!=1:raise ValueError("Source unavailable.")
+            guards,_=_guard_nodes(items[0][1])
+            for scope,node,line in guards[:200]:
+                body={"kind":"ASTNodeRef","file":file_path,"line":line,"scope":scope,"node_sha256":hashlib.sha256(node.encode()).hexdigest()}
+                body=redact_data(body);protected.append({**body,"artifact_sha256":digest(body)})
+            incomplete=len(guards)>200
+        except (ValueError,SyntaxError,RecursionError,tokenize.TokenError):incomplete=True
+    else:incomplete=True
+    return {**report,"protected_nodes":protected,"protected_nodes_incomplete":incomplete,"schema_version":1,"kind":"FileInvariantSpec","required_checks":["static_policy","protected_syntax","declared_contract_review","full_regression"],"runtime_proven":False}
 
 def verify_proposed_diff(root,diff_patch,rules=None):
     from .guardrails import audit_diff
@@ -108,4 +130,14 @@ class GuardrailAnalyzer(VeriOpsAnalyzer):
     targets=("*.py","*.java","*.kt","*.ts","*.js")
     def analyze(self,root,revision):
         _,items,skipped=tracked(root,revision,lambda p:p.endswith(".py"))
-        return {"revision":revision,"analyzer":self.name,"analyzer_version":VERSION,"findings":[],"skipped":skipped,"complete_for_supported_scope":False,"coverage":"Guardrail enforcement requires a proposed diff; use the local MCP tool.","production_approved":False}
+        findings=[];incomplete=bool(skipped);protected_count=0
+        for path,source in items:
+            try:guards,unsafe=_guard_nodes(source)
+            except (ValueError,SyntaxError,RecursionError,tokenize.TokenError):
+                incomplete=True;continue
+            protected_count+=len(guards)
+            for scope,node,line in unsafe:
+                if len(findings)>=200:incomplete=True;break
+                body={"kind":"ASTNodeRef","file":path,"line":line,"scope":scope,"node_sha256":hashlib.sha256(node.encode()).hexdigest(),"probe_id":"mcp_guardrail_server:1:EXISTING_UNSAFE_DIRECTIVE"}
+                findings.append({"rule_id":"EXISTING_UNSAFE_DIRECTIVE","severity":"HIGH","file":path,"line":line,"status":"DETECTED","confidence":"HEURISTIC_UNVERIFIED","automatic_candidate":False,"evidence":[body]})
+        return {"revision":revision,"analyzer":self.name,"analyzer_version":VERSION,"findings":bind_findings(findings,revision,self.name,VERSION),"protected_node_count":protected_count,"skipped":skipped,"complete_for_supported_scope":not incomplete,"coverage":"Python AST syntax inventory only. Guardrail enforcement requires a proposed diff; use the local MCP tool.","production_approved":False}
