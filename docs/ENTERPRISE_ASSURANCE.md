@@ -52,7 +52,7 @@ sequenceDiagram
 | security-perimeter | Explicit TLS, HSTS, CSP and cookie configuration review leads |
 | reachability-triage | Conservative Python direct call paths; UNKNOWN retained |
 | perimeter-recheck | Same static rules across two committed revisions |
-| assurance-report | Unsigned canonical manifest for perimeter, reachability and lineage reports |
+| assurance-report | Unsigned canonical manifest for perimeter, reachability, lineage and compliance; optional baseline enables combined replay and rollout comparison |
 | fullstack-lineage | Explicit TypeScript, FastAPI, selected SQL and flat event contracts |
 | lineage-recheck | Same lineage manifest and same rule set across revisions |
 | compliance-verifier | Declared sensitive SQL storage, direct Python purge calls and optional storage region/encryption metadata |
@@ -138,3 +138,14 @@ python -m pytest tests/test_assurance_extensions.py tests/test_fullstack_lineage
 ```
 
 The synthetic regression fixtures cover the protected Python authorization call, secondary SQL erasure inventory, generated KeyError test RED/GREEN and sibling match, destructive migration policy, cross-layer schema/privacy leads and source-level replay. The enterprise integration loop covers new operations and existing role boundaries. Actual CI and independent production acceptance remain mandatory. No generalized automatic cross-service patching, active OWASP scanner, multi-language taint engine, production telemetry ingestion or legal compliance certification is provided by these changes.
+
+
+## Combined original-probe replay
+
+In QA Lab, choose **Assurance evidence manifest (unsigned)** and enter the optional immutable baseline SHA. The report contains the candidate's static analyzer reports, a rollout compatibility comparison and a combined before/after replay of the existing Python defect rules, perimeter patterns, declared lineage rules and declared erasure observations.
+
+The replay requires bounded, parseable Python inputs, unchanged declared policies and observation identities, retained baseline perimeter inputs and complete supported lineage coverage. An omitted sensitive field, removed policy, unparseable source or exhausted coverage cannot count as a clean replay. A cleared static verdict requires at least one original match cleared and no remaining matches across all four supported scopes. Erasure references after an unconditional return, subject reassignment or uncertain control flow are not counted as unconditional direct calls.
+
+Report identities and the before/after summaries are digest-bound. A static verdict is neither a runtime test result nor production approval. Actual erasure, application behavior, all other regression suites, runtime N/N-1 deployment, active security checks and independent production acceptance remain required.
+
+The combined fixture in `tests/test_fullstack_lineage.py` covers a seven-match synthetic baseline, reviewed source changes, manifest integrity, deleted sensitive-schema evidence, newly introduced weak TLS configuration and Python syntax-error abstention. Do not treat synthetic tests as independent accuracy measurements.
