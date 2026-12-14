@@ -1,7 +1,7 @@
 """Executable organization-defined erasure inventory checks, not legal certification."""
 import ast
 import re
-from .assurance_models import VeriOpsAnalyzer,digest
+from .assurance_models import VeriOpsAnalyzer,digest,bind_findings
 from .analysis_context import analysis_scope
 from .production_acceptance import _decode
 from .tracked import tracked
@@ -68,7 +68,7 @@ def audit(root,ref):
                 observations.append(proof)
                 if not seen:
                     findings.append({"rule_id":"ERASURE_DECLARED_COVERAGE_GAP","severity":"HIGH","confidence":"HEURISTIC_UNVERIFIED","status":"DETECTED","automatic_candidate":False,"file":config["file"],"line":fn.lineno,"description":"Selected sensitive storage has no matching direct subject-scoped purge call in the declared orchestrator. Indirect flows, retention duties and actual deletion require review.","evidence":[proof]})
-            return {"revision":ref,"analyzer":"compliance_verifier","analyzer_version":VERSION,"schema_version":1,"kind":"ComplianceProof","findings":findings,"observations":observations,"unresolved":[],"production_approved":False,"certification":False,"coverage":"Organization-declared SQL inventory and direct Python call references only. No proof of complete storage discovery, erasure execution, retention exceptions, residency, encryption or legal compliance."}
+            return {"revision":ref,"analyzer":"compliance_verifier","analyzer_version":VERSION,"schema_version":1,"kind":"ComplianceProof","findings":bind_findings(findings,ref,"compliance_verifier",VERSION),"observations":observations,"unresolved":[],"production_approved":False,"certification":False,"coverage":"Organization-declared SQL inventory and direct Python call references only. No proof of complete storage discovery, erasure execution, retention exceptions, residency, encryption or legal compliance."}
         except (KeyError,ValueError,TypeError,SyntaxError,RecursionError):return incomplete("unsupported_or_unavailable_source")
 
 class ComplianceAnalyzer(VeriOpsAnalyzer):
