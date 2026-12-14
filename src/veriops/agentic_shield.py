@@ -105,6 +105,12 @@ class AgentFirewall:
         elif r.filters:return result("UNEXPECTED_FILTER")
         permission=self._permissions.get((p.role,r.tool))
         if permission is None:return result("TOOL_DENIED")
+        # Observe authenticated adapter time even when a request is expired,
+        # denied by a hard limit, or lacks approval. A later rollback must
+        # never reopen a policy already observed to be expired.
+        with self._lock:
+            if now<self._last_now:return result("CLOCK_ROLLBACK")
+            self._last_now=now
         if not self._doc.issued_at<=now<self._doc.expires_at:return result("POLICY_EXPIRED")
         if r.records>permission.max_records or r.amount_minor>permission.max_amount_minor:return result("HARD_LIMIT")
         needs=r.records>permission.approval_over_records or r.amount_minor>permission.approval_over_amount_minor
