@@ -2,6 +2,304 @@
 
 Verification-first software engineering audit and remediation. Real repositories only: no preloaded projects, findings or audit results. Historical demonstrations are retained exclusively as test fixtures and historical engineering evidence.
 
+## Product guide: functionality, roles and use cases
+
+VeriOps is a verification-first engineering platform for real committed repositories. It produces architecture and review evidence, helps reproduce failures, and verifies reviewed fixes. Static findings are **review leads**, not confirmed vulnerabilities or compliance certification. No sample accounts, projects, findings, default passwords or live integrations are bundled.
+
+### Start here
+
+| Goal | Mode / location |
+|---|---|
+| First audit, individual developer or QA workstation | [Local Docker quick start](#quick-start--docker-recommended), http://127.0.0.1:8000 |
+| Develop locally with Python and Node | [Native start](#native-start-without-docker) |
+| Team roles, durable scans, admin project import | [Enterprise QA deployment](#enterprise-qa-deployment-postgresql--separate-from-local-mode), http://127.0.0.1:8080/enterprise |
+| Shared or externally accessible production system | [Production deployment and acceptance](#production-deployment-and-acceptance), only after the required gates |
+| CI / coding agent / IDE integration | [Integration clients](#integration-clients) |
+| Detailed policy and controlled verification recipes | [VeriOps 2.0](#veriops-20--policy-web-qa-and-coding-guardrails) and [offline adapters](docs/OFFLINE_ADAPTERS.md) |
+
+### Local versus enterprise
+
+| Capability | Local workstation | Enterprise |
+|---|---|---|
+| Runtime | Python loopback server, React/Vite | FastAPI, React/Vite, PostgreSQL-backed workers |
+| State | SQLite, managed Git clones, evidence files | PostgreSQL tenants, projects, runs, approvals, events; approved checkout storage |
+| Identity | Optional operator/viewer tokens, trusted single-user access if absent | Tenant admin, QA, operator, viewer; optional pinned JWT and SSO |
+| Repository import | Local checkout; HTTPS branch/tag/SHA; shallow/full; sync and managed removal | Admin-only approved server checkout; opt-in HTTPS shallow explicit-branch remote import |
+| Scanning | Read-only source audit, local history and milestones | Durable exact-revision scan jobs, fenced workers, cancellation |
+| QA Lab | Universal local workspace, profiles and bounded authorized active QA | Sixteen committed-source operations; synchronous exportable QA evidence |
+| Candidate verification | Reviewed RED/PATCH/GREEN recipe, native or offline Docker adapters, narrow scoped repair | Opt-in scoped repair on independently approved commit/image |
+| AI and Jira | Optional configured providers, explicit source-disclosure consent, offline or configured Jira | Offline requirements review; no live tenant AI/Jira credentials |
+| Workspaces | Multi-repository grouping and declared contracts | Single-project QA analysis; enterprise grouping not implemented |
+| Reports | JSON, Markdown, XLSX, SARIF, verified patch and run evidence | JSON inventory, run evidence, QA report, audit trail |
+| Deployment | Trusted workstation only | Isolated QA; production requires reviewed infrastructure and external acceptance |
+
+### Architecture and request flow
+
+```mermaid
+flowchart LR
+  UI["React dashboards"] --> L["Local API /api"]
+  UI --> E["Enterprise API /v1"]
+  Clients["CLI / MCP / IDE / CI"] --> E
+  Clients --> L
+  L --> SQLite["SQLite + evidence"]
+  E --> Auth["Tenant RBAC / JWT"]
+  Auth --> PG["PostgreSQL queue / audit"]
+  PG --> W["Fenced worker"]
+  L --> Git["Approved Git checkout"]
+  E --> Git
+  W --> Git
+  Git --> C["Revision-bound AnalysisContext"]
+  C --> A["Inventory / policies / semantic / QA"]
+  A --> R["Reports and review evidence"]
+  W --> S["Separately approved candidate sandbox"]
+  S --> R
+```
+
+Local and enterprise modes have different databases, routes and account systems. They share bounded committed-blob analysis, AST and semantic analysis, policy evaluation and evidence conventions. The enterprise API authenticates and resolves projects within the tenant. Workers claim durable jobs with leases, retries and limits. Static analysis never grants code-execution permission. Cancellation fences a result; it does not guarantee immediate termination of a running worker. QA Lab responses are not yet a durable asynchronous QA history.
+
+### Feature catalog and application use cases
+
+| Feature | Functionality | Example use case / limit |
+|---|---|---|
+| Git onboarding | Validate HTTPS origin, authenticate read-only, select commit/history | Connect a Java service or React application without executing it |
+| Git lifecycle | Local sync, ref switching, history upgrade, removal | Re-audit a release; new revision revokes local execution trust |
+| System map | Routes, services, persistence models, consumers, file coverage | Map an unfamiliar service; skipped files are explicit |
+| Repository progress | Actual recorded milestones and readiness | Track scan and verification stages without invented ETA |
+| Compliance | YAML policies: PHI, tenant isolation, guardrails, AI, privacy, crypto | Identify engineering review leads; not regulatory certification |
+| Static defects | Bounded AST/pattern checks | Review supported bug patterns and source locations |
+| Semantic index | Bounded Python import/call graph; optional Java/TS compiler syntax | Understand dependencies; not whole-program type or dataflow proof |
+| Impact analysis | Old/new graph comparison and suggested tests | Plan regression for a PR; cannot skip full suite |
+| Contracts | OpenAPI comparison; explicit service declarations | Review endpoint changes, producer/consumer mismatches |
+| Integration gaps | Literal relative HTTP and event references | Inspect frontend/backend or event integration issues |
+| Topology | Heuristic architecture classification, local workspace grouping | Understand multi-service architecture; not live runtime discovery |
+| Supply chain | Manifest/identity review, duplicates, optional public registry lookup locally | Review dependencies; not a complete CVE scan |
+| AIBOM | Observable model, library, vector store, MCP references | Inventory AI components; not a complete runtime SBOM |
+| Migration audit | Static migration patterns | Review destructive or incompatible DB changes before staging |
+| Requirements | Offline AC traceability; optional local live Jira | Map a story to source and tests; matching IDs are partial evidence |
+| Incident guard | Source candidates and reproduction guidance | Turn a redacted incident into a regression plan |
+| Runtime shield | Restrictive NetworkPolicy/seccomp scaffolds, checklist | Start review, never deploy unreviewed deny-all templates |
+| Performance profiling | Observed cold/warm timings, cache behavior, synthetic scale | Compare analyzer cost; no production SLA claim |
+| Accuracy | Labeled benchmark, detector and ranking holdout acceptance | Evaluate precision, recall, abstention, ranking and safe rejection |
+| Diff guardrails | Bounded proposed diff and policy checks | Review a patch before running tests |
+| Verified remediation | Committed RED test, scoped patch, full GREEN, integrity and policy gates | Verify a reviewed bug fix in a temporary worktree |
+| Adapters | Native pytest, Node, Maven, Gradle, Playwright | Trusted reviewed test commands only |
+| Offline adapters | Approved local Docker images and offline dependencies | Isolated supported verification with no automatic native fallback |
+| Scoped repair | Narrow supported Python mutable-list default defect and fixed harness | Verify eligible candidates; not arbitrary autonomous repair |
+| Active QA (local) | Bounded HTTP posture, load, simulated chaos | Authorized disposable test endpoint only; not production testing |
+| AI planning (local) | Optional configured provider, source consent, reviewed reproduction/patch proposals | Generate a candidate test or plan; no model needed for static scan |
+| Evidence and export | Structural leads, integrity/provenance manifests, reports, patch hash | Attach audit evidence to a review; protect sensitive exports |
+| Integration clients | MCP, VS Code, PR review CLI, signed GitHub webhook, guarded publication CLI | Developer and CI workflow integration; no automatic App checkout/publish |
+| Operational controls | Queue limits, metrics, tracing, recovery drills, acceptance verifier | Validate controlled environments; external review still required |
+
+### User experience
+
+The local and enterprise dashboards share a responsive dark design system, grouped task navigation, keyboard-visible focus, search/status filters for loaded run history, and explicitly labeled repository, revision and operation fields. On phones use Navigation to expand the menu; selecting a destination closes it and moves focus to the page heading. The enterprise sign-in form is prioritized on mobile and offers explicit token visibility control. Local Ctrl/Command+K opens the command palette. QA Lab analysis choices are grouped by task; local workspace and AI settings are optional expandable sections. Browser tests exercise desktop/mobile navigation, focus restoration, role restrictions, filters and QA entry fields. A responsive design is not an independent accessibility audit; see [UX design and acceptance](docs/UX_DESIGN.md).
+
+### User roles and access
+
+Local mode: operator can run allowed operations, viewer can read only. If no local role tokens are configured, the trusted loopback server grants operator access. Configure distinct ASCII tokens of at least 32 characters for shared workstation usage. Local roles are not tenant accounts.
+
+| Enterprise capability | Admin | QA | Operator | Viewer |
+|---|---|---|---|---|
+| Sign in, view own tenant projects/runs/evidence/events, export | Yes | Yes | Yes | Yes |
+| Import approved local checkout / opt-in remote branch | Yes | No | No | No |
+| Queue repository scan | Yes | Yes | Yes | No |
+| Execute static QA Lab | Yes | Yes | Yes | No |
+| Request separately approved candidate verification | Yes | Yes | Yes | No |
+| Cancel tenant runs | Yes | Yes | Yes | No |
+| List, issue and revoke QA/operator/viewer keys | Yes | No | No | No |
+| Create or revoke admin through UI | No | No | No | No |
+| Authorize candidate image/revision through UI | No | No | No | No |
+| Cross-tenant access | No | No | No | No |
+
+Admin is tenant-scoped, not an infrastructure administrator. QA and operator have the same current API permissions; QA concentrates on regression and evidence, operator on repository and run operations. A trusted host administrator bootstraps admin keys, provisions checkout directories, and grants/revokes candidate approval via CLI. OIDC identities map to preexisting tenants and roles on the server, never from self-asserted browser claims.
+
+**Administrator workflow:** provision tenant directory and admin token; sign in at /enterprise; open Projects; import a standalone checkout or configured remote branch; issue QA/operator/viewer tokens in Access management; share credentials securely; revoke non-admin keys when access ends. Tokens are shown once. Admin-key management remains a host operation.
+
+**QA workflow:** sign in with QA token; choose project and exact revision; queue scan; inspect Audit runs and Evidence; open QA Lab; select an analysis, provide base SHA or text when required; export evidence; request candidate verification only if approved. QA cannot import repositories or manage access.
+
+**Operator workflow:** scan and monitor approved projects, inspect results, cancel eligible runs, request approved verification. **Viewer workflow:** sign in, read/export tenant evidence, no mutation or execution. **Sign-out:** enterprise bearer tokens live in browser memory and are cleared on sign-out or refresh; this is not remote IdP logout. Local access tokens use browser-tab session storage when configured.
+
+### Enterprise QA Lab: all sixteen operations
+
+Open QA Lab, select repository and full 40-character commit SHA, select operation, supply additional inputs below, run and export JSON. All require admin/QA/operator. The built-in benchmark uses authored fixtures, not customer data.
+
+| Operation API value | Required additional input | Result |
+|---|---|---|
+| defects | — | Static defect leads |
+| compliance | — | Default committed-source inventory and policy leads |
+| semantic-index | — | Symbols, direct-call and dependency candidates |
+| impact-analysis | Base commit SHA | Changed/affected paths, suggested tests |
+| contract-diff | Base commit SHA | API compatibility leads |
+| supply-chain | Optional base via API | Offline dependency/duplicate leads |
+| aibom | — | Observable AI component inventory |
+| migrations | — | Static migration risks |
+| topology | — | Heuristic architecture |
+| benchmark | — | Authored benchmark metrics |
+| integration-gaps | — | Single-project integration leads |
+| declared-contracts | — | Declared contracts in selected repository |
+| performance-profile | — | Bounded static scan timing, not live SLA |
+| runtime-shield | — | Review-only security templates |
+| jira-verify | Offline acceptance criteria text | Requirement traceability, not live Jira |
+| incident-guard | Redacted incident text | Regression planning |
+
+Example: compare a Spring Boot service's API before and after a release using contract-diff, then review affected consumers; analyze database migrations; create a deterministic failing test and verify a reviewed fix locally. A React/TypeScript project can use static inventory, semantic syntax and Playwright verification; prepare the exact dependencies in an approved image. An AI service can use AIBOM and AI policies without configuring a model provider.
+
+### Enterprise API and operational contract
+
+All protected requests use Authorization: Bearer TOKEN. API docs are available at /docs in the enterprise server. Use full immutable SHA for scans and QA operations, with a unique Idempotency-Key on submission. Never pass secrets in query strings or commit them.
+
+| Method and route | Access / purpose |
+|---|---|
+| GET /v1/health | DB health; no credentials |
+| GET /v1/sso/config | Public SSO configuration; no private keys |
+| GET /v1/me | Authenticated role and feature flags |
+| GET /v1/projects | Tenant project listing |
+| POST /v1/projects/import | Admin; name, checkout relative to tenant root |
+| POST /v1/projects/import-remote | Admin; name, url, branch, optional access_token |
+| GET /v1/projects/{id}/approval?revision=SHA | Authenticated exact-revision approval status |
+| POST /v1/runs | Admin/QA/operator; project_id, revision; idempotency key |
+| GET /v1/runs and /v1/runs/{id} | Tenant run listing/detail |
+| POST /v1/runs/{id}/cancel | Admin/QA/operator |
+| POST /v1/candidate-runs | Admin/QA/operator; same body and key; independent approval |
+| POST /v1/qa-lab | Admin/QA/operator; project_id, revision, operation, optional base/spec |
+| GET /v1/admin/keys | Admin; public credential IDs, roles, timestamps |
+| POST /v1/admin/keys | Admin; role qa/operator/viewer; token returned once |
+| DELETE /v1/admin/keys/{id} | Admin; same-tenant non-admin credentials |
+| GET /v1/events | Tenant audit history |
+| GET /v1/telemetry and /v1/queue-telemetry | Authenticated metrics; restrict scraper access |
+| POST /v1/webhooks/github | Signed GitHub event; configured secret/registration required |
+
+Handle 401 by reauthenticating; 403 is a role denial; 404 can mean an inaccessible or absent tenant resource; 409 is a conflict or disabled operation; 422 is invalid request input; 202 means queued, not completed. Inspect run status and evidence before declaring success. A retry with the same idempotency key and payload returns the existing scan rather than creating another job.
+
+### Enterprise setup, first administrator and remote import
+
+For the supplied QA Compose profile, create a dedicated approved repository directory with a tenant subdirectory such as qa-tenant/service (a real standalone Git checkout). Give UID/GID 10001 appropriate read/traverse permission. Follow the [QA Compose startup](#enterprise-qa-deployment-postgresql--separate-from-local-mode), then provision an admin:
+
+~~~bash
+docker compose -f compose.qa.yml exec api python -m veriops.enterprise key-create qa-tenant --role admin
+# Optionally register an existing checkout directly, instead of using Projects > Import:
+docker compose -f compose.qa.yml exec api python -m veriops.enterprise project-add qa-tenant service /repositories/qa-tenant/service
+~~~
+
+Open /enterprise on the configured loopback host, sign in, and use Access management to issue other roles. The generated key is printed once; transfer it securely. For CLI-only provisioning replace admin with qa, operator or viewer. Never use a shared token across roles.
+
+**Remote import is disabled by default.** The supplied Compose mount is read-only and does not pass VERIOPS_ENTERPRISE_REMOTE_IMPORT. Do not expect it to clone remote repositories. Use a dedicated native QA repository root or a separately reviewed deployment with API-write and worker-read access to tenant-specific storage. Require disk quotas, restricted ownership, monitored egress and safe credentials. No arbitrary shared path or private-network clone through enterprise.
+
+~~~bash
+# Native isolated QA, after installing enterprise extras and configuring a dedicated QA DSN.
+# Create the tenant directory under an operator-owned approved repository root.
+export VERIOPS_REPOSITORY_ROOT=/absolute/path/to/approved-repositories
+mkdir -p "$VERIOPS_REPOSITORY_ROOT/qa-tenant"
+export VERIOPS_ENTERPRISE_REMOTE_IMPORT=1
+python -m veriops.enterprise init
+python -m veriops.enterprise key-create qa-tenant --role admin
+python -m veriops.enterprise serve --host 127.0.0.1 --port 8080
+# Separate terminal with the same approved repository root and database:
+# python -m veriops.enterprise worker
+~~~
+
+In Projects > Import remote Git repository, enter name, canonical HTTPS URL on github.com, gitlab.com or bitbucket.org, explicit branch, and optional short-lived read-only credential. No SSH, custom enterprise host, arbitrary IP, tag/SHA import or auto-sync is supported by this enterprise flow. The local Git connector offers a broader separately configured workflow. Private provider authentication and network access must be tested against authorized disposable accounts.
+
+### Optional enterprise SSO
+
+Opaque keys work without SSO. For browser SSO, configure an approved HTTPS IdP public client supporting authorization code with S256 PKCE and browser token-endpoint CORS. No client secret belongs in the browser. Set VERIOPS_OIDC_CONFIG_FILE to an absolute protected JSON file with issuer, audience, allowed client IDs, public RSA JWKs and static subject-to-tenant/role mappings (see [OIDC details](docs/OIDC_AUTH.md)). Issue compatible short-lived RS256 JWT API access tokens; ID tokens are rejected. Configure the optional browser settings, substituting approved real values:
+
+~~~json
+{
+  "authorization_endpoint": "https://id.example.invalid/authorize",
+  "token_endpoint": "https://id.example.invalid/token",
+  "client_id": "approved-browser-client",
+  "redirect_uri": "https://veriops.example.invalid/enterprise",
+  "scope": "openid veriops"
+}
+~~~
+
+Set VERIOPS_ENTERPRISE_SSO_CONFIG to this JSON string in the API environment. Endpoints must be same HTTPS origin as the configured issuer, client allowed by the verifier, callback must exactly match deployed /enterprise. The browser stores only short-lived state and PKCE verifier during redirect, validates state, exchanges code and validates access through /v1/me. Tokens remain in memory. No automatic discovery, dynamic JWKS refresh, refresh-token persistence, IdP provisioning, remote logout or live provider certification. Rotate keys and mappings through reviewed config/restart.
+
+### Configuration reference
+
+| Variable | Scope and purpose |
+|---|---|
+| VERIOPS_OPERATOR_TOKEN / VERIOPS_VIEWER_TOKEN | Local role authentication |
+| VERIOPS_LOCAL_PORT | Local browser port |
+| VERIOPS_ALLOWED_GIT_HOSTS / VERIOPS_PRIVATE_GIT_CIDRS | Local exact additional Git hosts/private CIDRs |
+| VERIOPS_DATABASE_URL | Enterprise privileged service DSN; secret |
+| VERIOPS_TENANT_DATABASE_URL | Restricted tenant-facing DB DSN for RLS |
+| VERIOPS_REPOSITORY_ROOT | Approved repository directory |
+| VERIOPS_ENTERPRISE_REMOTE_IMPORT | 1 explicitly enables remote branch import; default disabled |
+| VERIOPS_OIDC_CONFIG_FILE / VERIOPS_ENTERPRISE_SSO_CONFIG | Optional issuer-pinned JWT and PKCE login |
+| VERIOPS_TENANT_PENDING_SCANS / VERIOPS_TENANT_ACTIVE_SCANS | Defaults 200 pending / 2 active |
+| VERIOPS_CLUSTER_ACTIVE_SCANS / VERIOPS_CLUSTER_ACTIVE_CANDIDATES | Defaults 32 scans / 2 candidates; consistent across workers |
+| VERIOPS_ENABLE_DISTRIBUTED_CANDIDATES / VERIOPS_HEAL_SANDBOX_IMAGE | Opt-in narrow candidate execution; immutable local image ID |
+| VERIOPS_EXECUTION_MODE / VERIOPS_TEST_SANDBOX_IMAGE / VERIOPS_JVM_SANDBOX_IMAGE | Trusted host offline verification adapter configuration |
+| VERIOPS_GITHUB_WEBHOOK_SECRET | Verify signed webhook events |
+| VERIOPS_AI_PROVIDER / VERIOPS_AI_BASE_URL / VERIOPS_AI_MODEL / VERIOPS_AI_API_KEY | Optional local model integration |
+| JIRA_BASE_URL / JIRA_EMAIL / JIRA_API_TOKEN | Optional local Jira integration |
+| VERIOPS_ALLOWED_TARGET_HOSTS | Authorized local/private QA targets, never public production |
+| VERIOPS_OTLP_HTTP_ENDPOINT | Optional approved collector; install observability extra |
+| VERIOPS_PROVENANCE_HMAC_KEY | Optional local authenticated manifest, not public-key release signature |
+
+### Production deployment and acceptance
+
+The repository ships a local image and an enterprise **QA** Compose profile, not a ready-made public production stack. Do not expose the local server, publish the QA database, mount a Docker socket in an API/dashboard, or deploy a known failing release. Use an isolated staging environment first.
+
+| Layer | Required production design |
+|---|---|
+| Ingress | Reviewed TLS reverse proxy, approved domain/SSO callback, request/body/concurrency limits, access log redaction |
+| API | Reviewed immutable enterprise image, non-root/read-only root FS, private network, health/readiness, secret injection |
+| Database | Private managed PostgreSQL, TLS and at-rest encryption, access control, monitored backups, tested restoration |
+| Tenants | Separate restricted non-owner, non-superuser, non-BYPASSRLS DB login; initialize RLS and validate actual denied access |
+| Repositories | Tenant storage quotas, encrypted storage, operator provisioning, read-only worker mount, explicitly enabled restricted importer |
+| Workers | Dedicated scan workers, consistent caps, lease/retry and cancellation tests; separately isolated candidate execution hosts |
+| Credentials | Secret manager, short-lived read-only tokens, verified IdP, reviewed key rotation and offboarding |
+| Observability | Restricted authenticated metrics, Prometheus/Grafana/Alertmanager, optional OTLP, alert delivery tests |
+| Release | Exact candidate CI, clean dependency/image scans, reviewed pinned dependencies, signed provenance, protected main, independent reviews |
+
+**Staging installation sequence:** select and review the exact candidate commit; build and scan immutable images; provision private DB and approved repo root; run schema initialization in a dedicated migration job; provision a restricted DB role through the DBA, run `python -m veriops.enterprise init-rls --role ROLE`; configure VERIOPS_TENANT_DATABASE_URL; start API and worker with the same schema, limits and root; bootstrap tenant admin; configure TLS/SSO; verify all four roles, import, scan, export, recovery and alerts. The service currently uses the privileged DSN for auth/provisioning/worker operations; RLS is defense in depth, not separation of a compromised API. See [production foundation](docs/PRODUCTION_FOUNDATION.md) and [production acceptance](docs/PRODUCTION_ACCEPTANCE.md).
+
+Build commands (on a trusted build host; **not** a release approval):
+
+~~~bash
+docker build -t veriops:local .
+docker build --target enterprise -t veriops:enterprise .
+docker build -f docker/sandbox-jvm.Dockerfile -t veriops:jvm-fixture .
+# Inspect immutable image IDs and run the security and QA gates before publishing.
+docker image inspect --format '{{.Id}}' veriops:enterprise
+~~~
+
+The JVM image is a synthetic QA fixture, not a universal customer dependency image. Review the actual application-specific dependency cache. On a separately approved candidate worker host, opt in to VERIOPS_ENABLE_DISTRIBUTED_CANDIDATES=1 and configure VERIOPS_HEAL_SANDBOX_IMAGE to the reviewed local image ID. The trusted host administrator grants `python -m veriops.enterprise candidate-approve TENANT PROJECT_ID FULL_SHA` or revokes with candidate-revoke; this is not a browser admin action. Configure the same exact image identity on participating services. No broad autonomous execution or deployment.
+
+**Acceptance:** run unit tests, real native adapters, frontend build/browser tests, isolated PostgreSQL API/worker QA, Docker smoke, restore drill, dependency advisory and image security gates. Verify exact SHA, required branch checks, independent reviews, operational SLOs, recovery objectives, frozen independent detector/candidate holdouts and signed evidence. The v4 production verifier checks external trusted reports rather than performing all those tests:
+
+~~~bash
+python -m veriops.production_acceptance --help
+~~~
+
+Refer to [production acceptance v4](docs/PRODUCTION_ACCEPTANCE.md) for the required bundle, policy digest, revision, image SHA-256 and environment. No self-signed synthetic fixture substitutes for independent acceptance. A mergeable PR is not production clearance. If any critical gate fails, stop promotion; restore the previous reviewed image and compatible backup only after rehearsed rollback. Back up before migrations; do not reverse destructive schema changes blindly.
+
+### Operations, troubleshooting and support
+
+| Symptom | What to check |
+|---|---|
+| Blank local dashboard | Local health/logs, registered repository, configured role token |
+| Enterprise login denied | Correct token or compatible mapped JWT, tenant exists, API logs without secrets |
+| Import button disabled | Admin role, approved root, tenant directory, remote flag and write quota |
+| Scan remains queued | Worker running, same DSN/root, commit exists, lease/capacity limits |
+| Candidate verification disabled | Exact commit/image approval, candidate flag, dedicated trusted worker |
+| Contract diff requires base | Full base SHA present in checkout; shallow import may lack history |
+| QA results unavailable | Correct selected project/revision, required inputs, API error, admission limits |
+| Browser tests blocked | Reviewed target recipe, actual browser and offline dependencies |
+| SSO callback fails | Exact HTTPS origin/callback/client, CORS, state expiry, pinned JWT configuration |
+| Security gate fails | Inspect exact image scan artifact; remediate findings, don't suppress them |
+| PostgreSQL migration/recovery | Stop promotion, protect backup, verify restore in disposable QA first |
+
+Run `veriops doctor --json`, `veriops --help`, `python -m veriops.enterprise --help`, `python -m veriops.projects --help` and consult the [QA runbook](docs/QA_RUNBOOK.md), [offline adapters](docs/OFFLINE_ADAPTERS.md), [recovery](docs/STATE_RECOVERY.md), [tracing](docs/TRACING.md), [index operations](docs/INDEX_OPERATIONS.md) and [holdout acceptance](docs/HOLDOUT_ACCEPTANCE.md).
+
+Outstanding scope: enterprise multi-project grouping, durable QA Lab job history, enterprise active target QA, live tenant AI/Jira configuration, enterprise sync/removal, and live external identity/provider validation. These are not claimed as complete. Production readiness depends on actual security clearance, governance and independently verified operational evidence.
+
+---
+
 ## Quick start — Docker (recommended)
 
 **Only Docker is required to run the local application.** On macOS or Windows, install and start Docker Desktop; on Linux, use Docker Engine. Git is convenient to obtain the source (or download the repository ZIP). No local Python, Node.js, PostgreSQL, AI key, Git token, or manual frontend build is required to launch the dashboard.
@@ -102,7 +400,7 @@ If starting manually, install Python dependencies before running the server:
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e '.[test,mcp]'
-npm --prefix frontend install
+npm --prefix frontend ci
 npm --prefix frontend run build
 python -m veriops.server
 ~~~
@@ -125,7 +423,7 @@ See [architecture audit](docs/ARCHITECTURE_AND_GAP_AUDIT.md), [enterprise roadma
 - [QA and deployment runbook](docs/QA_RUNBOOK.md)
 - Local trusted verification supports pytest, Node native test, Maven and Gradle.
 - Enterprise foundation supports tenant-scoped read-only committed-source scanning, durable PostgreSQL jobs, signed GitHub PR ingestion and REST/MCP/IDE/CI clients.
-- The enterprise execution sandbox, fully autonomous remediation orchestration, browser-native OAuth/SSO and live GitHub App publication are release gates, not implemented production features.
+- Enterprise has opt-in narrow scoped candidate execution and public-client browser SSO with explicit configuration. General autonomous remediation, independently validated production isolation, live IdP/provider integration and automatic GitHub App publication remain release boundaries.
 
 ## Register a native checkout and reviewed recipe
 
@@ -156,7 +454,7 @@ export VERIOPS_QA_DATABASE_URL="postgresql://veriops:$VERIOPS_QA_DB_PASSWORD@db:
 export VERIOPS_QA_REPOSITORIES="/absolute/path/to/approved-repositories"
 docker compose -f compose.qa.yml up -d --build
 docker compose -f compose.qa.yml ps
-docker compose -f compose.qa.yml exec api python -m veriops.enterprise key-create qa-tenant --role operator
+docker compose -f compose.qa.yml exec api python -m veriops.enterprise key-create qa-tenant --role admin
 docker compose -f compose.qa.yml exec api python -m veriops.enterprise project-add qa-tenant my-project /repositories/your-repo
 ~~~
 
@@ -171,9 +469,9 @@ python -m pip install -e '.[enterprise,mcp,test]'
 export VERIOPS_DATABASE_URL='YOUR_POSTGRES_DSN'
 export VERIOPS_REPOSITORY_ROOT='/absolute/path/to/approved/repositories'
 python -m veriops.enterprise init
-python -m veriops.enterprise key-create my-tenant --role operator
+python -m veriops.enterprise key-create my-tenant --role admin
 python -m veriops.enterprise project-add my-tenant my-project /absolute/path/to/approved/repositories/my-repo
-npm --prefix frontend install
+npm --prefix frontend ci
 npm --prefix frontend run build
 python -m veriops.enterprise serve --port 8080
 ~~~
@@ -184,7 +482,7 @@ In another terminal with the same database and repository-root configuration:
 python -m veriops.enterprise worker
 ~~~
 
-Open http://127.0.0.1:8080/enterprise, enter the generated key, select a registered revision and queue a scan. API documentation: /docs. The API uses no default account or token; keep operator tokens confidential. Do not expose this QA foundation publicly.
+Open http://127.0.0.1:8080/enterprise, enter the generated key, select a registered revision and queue a scan. API documentation: /docs. The API uses no default account or token; keep issued tokens confidential. Do not expose this QA foundation publicly.
 
 ## Integration clients
 
@@ -661,9 +959,9 @@ export VERIOPS_TEST_SANDBOX_IMAGE="$(docker image inspect --format '{{.Id}}' ver
 veriops heal --recipe /path/to/reviewed/recipe.json --output evidence
 ```
 
-Pytest and dependency-free Node are supported offline; other adapters fail closed. Native execution remains trusted-development-only. No Docker socket should be mounted in the dashboard container.
+Pytest, Node, Maven, Gradle and Playwright have offline support subject to reviewed image and dependency preparation; unsupported configurations fail closed. See [offline adapters](docs/OFFLINE_ADAPTERS.md). Native execution remains trusted-development-only. No Docker socket should be mounted in the dashboard container.
 
-Enterprise RLS is opt-in: initialize the schema with the administrative DSN, create a dedicated restricted database login through your database administrator, run `python -m veriops.enterprise init-rls --role <restricted_role>`, and configure `VERIOPS_TENANT_DATABASE_URL` for the tenant API. Keep administrative and tenant credentials separate and out of source control. The existing read-only scan queue renews fenced leases; queued jobs can be cancelled via POST /v1/runs/{id}/cancel. Configure the same VERIOPS_TENANT_ACTIVE_SCANS (default 2) on every worker.
+Enterprise RLS is opt-in: initialize the schema with the administrative DSN, create a dedicated restricted database login through your database administrator, run `python -m veriops.enterprise init-rls --role <restricted_role>`, and configure `VERIOPS_TENANT_DATABASE_URL` for the tenant API. Keep administrative and tenant credentials separate and out of source control. The existing read-only scan queue renews fenced leases; queued jobs can be cancelled via POST /v1/runs/{id}/cancel. Running cancellation marks the job for fenced result discard; it is not immediate process termination. Configure the same VERIOPS_TENANT_ACTIVE_SCANS (default 2) on every worker.
 
 Authenticated /api/telemetry (local) and /v1/telemetry (enterprise) expose aggregate Prometheus request metrics. Existing startup requires no collector. Audit history supports pages of 100; the UI loads older pages on demand.
 

@@ -1,0 +1,138 @@
+import {test,expect} from './fixtures.js';
+import {createHash} from 'node:crypto';
+import {writeFileSync,mkdirSync} from 'node:fs';
+import {join} from 'node:path';
+
+const SHA='a'.repeat(40),TOKEN='synthetic-browser-token-not-a-real-credential';
+const project={id:'fixture-project',name:'Synthetic order service',revision:SHA};
+const runs=Array.from({length:200},(_,i)=>({id:'fixture-run-'+String(i).padStart(3,'0'),project_id:project.id,revision:SHA,kind:'scan',status:'scanned',created_at:'2026-01-01T00:00:00Z'}));
+const findings=Array.from({length:5000},(_,i)=>({rule:'SYNTHETIC',summary:'Synthetic review lead '+String(i).padStart(4,'0')+' — generated browser workload only',file:'src/synthetic_'+i+'.py',line:i+1}));
+const result={revision:SHA,scanned_files:5000,coverage:'Synthetic browser response; not an actual scan.',findings,routes:[],database_models:[]};
+const role={tenant_id:'synthetic-ux',role:'qa',permissions:['read','scan','candidate','cancel','qa_lab'],import_enabled:false,remote_import_enabled:false};
+
+async function fixture(page,base,{sso=false}={}){
+ const origin=new URL(base).origin,index=await (await page.request.get(base)).text();
+ const state={revoked:false,unavailable:false,exchange:0,challenge:null};
+ const reply=(route,body,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(body)});
+ await page.route(url=>url.origin===origin&&url.pathname==='/enterprise',route=>route.fulfill({status:200,contentType:'text/html',body:index}));
+ await page.route(origin+'/v1/**',async route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path==='/v1/sso/config')return reply(route,sso?{enabled:true,authorization_endpoint:origin+'/synthetic-idp/authorize',token_endpoint:origin+'/synthetic-idp/token',client_id:'synthetic-public',redirect_uri:origin+'/enterprise',scope:'openid veriops'}:{enabled:false});
+  if(state.revoked||route.request().headers().authorization!=='Bearer '+TOKEN)return reply(route,{detail:'Invalid credential.'},401);
+  if(state.unavailable)return reply(route,{detail:'Synthetic service interruption.'},503);
+  if(path==='/v1/me')return reply(route,role);
+  if(path==='/v1/projects')return reply(route,[project]);
+  if(path==='/v1/runs')return reply(route,runs);
+  if(path==='/v1/events')return reply(route,[]);
+  if(path.endsWith('/approval'))return reply(route,{enabled:false,approved:false});
+  if(path.startsWith('/v1/runs/')){const run=runs.find(r=>path.endsWith('/'+r.id));return run?reply(route,{...run,result}):reply(route,{detail:'Not found.'},404)}
+  return reply(route,{detail:'Unexpected synthetic endpoint.'},404);
+ });
+ await page.route(origin+'/synthetic-idp/**',async route=>{
+  const u=new URL(route.request().url());
+  if(u.pathname.endsWith('/authorize')){
+   expect(u.searchParams.get('code_challenge_method')).toBe('S256');
+   expect(u.searchParams.get('response_type')).toBe('code');
+   state.challenge=u.searchParams.get('code_challenge');
+   return route.fulfill({status:302,headers:{location:origin+'/enterprise?'+new URLSearchParams({code:'synthetic-code',state:u.searchParams.get('state')})}});
+  }
+  const params=new URLSearchParams(route.request().postData());
+  expect(params.get('grant_type')).toBe('authorization_code');
+  expect(params.get('code')).toBe('synthetic-code');
+  expect(createHash('sha256').update(params.get('code_verifier')).digest('base64url')).toBe(state.challenge);
+  state.exchange++;
+  return reply(route,{access_token:TOKEN,token_type:'Bearer'});
+ });
+ return {origin,state};
+}
+async function login(page,origin){
+ await page.goto(origin+'/enterprise');
+ await page.getByLabel('Access token',{exact:true}).fill(TOKEN);
+ await page.getByRole('button',{name:'Sign in',exact:true}).click();
+ await expect(page.getByRole('heading',{name:'Overview',exact:true})).toBeVisible();
+}
+const nav=(page,name)=>page.getByRole('navigation',{name:'Workspace navigation'}).getByRole('button',{name,exact:true}).click();
+async function reflow(page){const widths=await page.evaluate(()=>({doc:document.documentElement.scrollWidth,view:innerWidth}));expect(widths.doc).toBeLessThanOrEqual(widths.view+1)}
+async function contrast(page,locator){
+ const ratio=await locator.evaluate(el=>{const s=getComputedStyle(el);const lum=v=>{const a=v.match(/[\d.]+/g).slice(0,3).map(Number).map(x=>x/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4);return .2126*a[0]+.7152*a[1]+.0722*a[2]};const a=lum(s.color),b=lum(s.backgroundColor);return (Math.max(a,b)+.05)/(Math.min(a,b)+.05)});
+ expect(ratio).toBeGreaterThanOrEqual(4.5);return ratio
+}
+
+test('large enterprise evidence: bounded DOM, complete export, stale recovery and device evidence',async({page,repositoryServer},testInfo)=>{
+ const {origin,state}=await fixture(page,repositoryServer.base);
+ const evidence=process.env.VERIOPS_UX_EVIDENCE||testInfo.outputPath('ux-evidence');
+ mkdirSync(evidence,{recursive:true});
+ const errors=[];page.on('pageerror',e=>errors.push(e.message));
+ await page.setViewportSize({width:1280,height:800});
+ await page.goto(origin+'/enterprise');
+ await page.screenshot({path:join(evidence,'enterprise-login-desktop.png')});
+ const ratio=await contrast(page,page.getByRole('button',{name:'Sign in',exact:true}));
+ await login(page,origin);
+ await nav(page,'Audit runs');
+ await expect(page.getByRole('row')).toHaveCount(26);
+ await expect(page.getByRole('group',{name:'runs pagination'})).toContainText('1–25 of 200 runs');
+ await page.getByRole('button',{name:'Next runs page'}).click();
+ await expect(page.getByRole('group',{name:'runs pagination'})).toContainText('26–50');
+ await page.getByLabel('Search runs',{exact:true}).fill('fixture-run-199');
+ await expect(page.getByRole('row')).toHaveCount(2);
+ const start=Date.now();
+ await page.getByRole('button',{name:'Inspect',exact:true}).click();
+ await expect(page.locator('.finding')).toHaveCount(25);
+ const firstRenderMs=Date.now()-start;
+ expect(firstRenderMs).toBeLessThan(10000);
+ await expect(page.getByRole('group',{name:'review leads pagination'})).toContainText('1–25 of 5000');
+ await page.getByRole('button',{name:'Next review leads page'}).click();
+ await expect(page.getByRole('group',{name:'review leads pagination'})).toContainText('26–50');
+ await expect(page.getByText('Synthetic review lead 0025',{exact:false})).toBeVisible();
+ const filterStart=Date.now();
+ await page.getByLabel('Search review leads',{exact:true}).fill('4999');
+ await expect(page.locator('.finding')).toHaveCount(1);
+ await expect(page.getByText('Synthetic review lead 4999',{exact:false})).toBeVisible();
+ const filterMs=Date.now()-filterStart;expect(filterMs).toBeLessThan(5000);
+ await expect(page.getByLabel('Evidence preview')).toHaveCount(0);
+ await page.getByText('Full source inventory and policy evidence',{exact:true}).click();
+ await expect(page.getByText('Preview limited to 100,000 characters.',{exact:false})).toBeVisible();
+ expect((await page.getByLabel('Evidence preview').textContent()).length).toBeLessThanOrEqual(100000);
+ const [download]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Download full JSON',exact:true}).click()]);
+ const stream=await download.createReadStream();const chunks=[];for await(const chunk of stream)chunks.push(chunk);
+ assertExport(JSON.parse(Buffer.concat(chunks).toString()));
+ await page.getByText('Full source inventory and policy evidence',{exact:true}).click();
+ await page.getByLabel('Search review leads',{exact:true}).fill('');
+ await expect(page.locator('.finding')).toHaveCount(25);
+ await page.screenshot({path:join(evidence,'enterprise-evidence-desktop.png')});
+ for(const width of [1024,768,390,320]){
+  await page.setViewportSize({width,height:844});await reflow(page);
+  if(width===390)await page.screenshot({path:join(evidence,'enterprise-evidence-mobile.png')});
+ }
+ state.unavailable=true;
+ await page.getByRole('button',{name:'Refresh workspace'}).click();
+ await expect(page.getByText('Connection interrupted.',{exact:false})).toBeVisible();
+ await expect(page.getByText('Evidence refresh failed.',{exact:false})).toBeVisible();
+ state.unavailable=false;
+ await page.getByRole('button',{name:'Refresh workspace'}).click();
+ await expect(page.getByText('Connection interrupted.',{exact:false})).toHaveCount(0);
+ await expect(page.getByText('Evidence refresh failed.',{exact:false})).toHaveCount(0);
+ state.revoked=true;await page.getByRole('button',{name:'Refresh workspace'}).click();
+ await expect(page.getByRole('heading',{name:'Sign in to VeriOps'})).toBeVisible();
+ await expect(page.getByText('Session expired or revoked.',{exact:false})).toBeVisible();
+ expect(errors).toEqual([]);
+ writeFileSync(join(evidence,'large-evidence-metrics.json'),JSON.stringify({scope:'Synthetic intercepted enterprise UI responses; not backend throughput or user study',runs:200,findings:5000,maxRenderedFindings:25,firstRenderMs,filterMs,signInContrastRatio:ratio,viewportWidths:[1280,1024,768,390,320],fullExportFindings:5000,staleRecovery:true,revocation:true},null,2));
+});
+function assertExport(data){expect(data.findings).toHaveLength(5000);expect(data.findings[4999].file).toBe('src/synthetic_4999.py')}
+
+test('synthetic browser PKCE round trip and mismatched state rejection',async({page,repositoryServer})=>{
+ const {origin,state}=await fixture(page,repositoryServer.base,{sso:true});
+ await page.goto(origin+'/enterprise');
+ await page.getByRole('button',{name:'Continue with single sign-on'}).click();
+ await expect(page.getByRole('heading',{name:'Overview',exact:true})).toBeVisible();
+ expect(state.exchange).toBe(1);
+ expect(new URL(page.url()).search).toBe('');
+ expect(await page.evaluate(()=>sessionStorage.getItem('veriops-pkce-request'))).toBeNull();
+ expect(await page.evaluate(()=>JSON.stringify({...sessionStorage,...localStorage}))).not.toContain(TOKEN);
+ await page.getByRole('button',{name:'Sign out',exact:true}).click();
+ await page.evaluate(()=>sessionStorage.setItem('veriops-pkce-request',JSON.stringify({state:'correct',verifier:'a'.repeat(43),created:Date.now(),client:'synthetic-public',redirect:location.origin+'/enterprise'})));
+ await page.goto(origin+'/enterprise?code=synthetic-code&state=wrong');
+ await expect(page.getByRole('alert')).toContainText('Single sign-on failed');
+ expect(state.exchange).toBe(1);expect(new URL(page.url()).search).toBe('');
+ expect(await page.evaluate(()=>sessionStorage.getItem('veriops-pkce-request'))).toBeNull();
+});

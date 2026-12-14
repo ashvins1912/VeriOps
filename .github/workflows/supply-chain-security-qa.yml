@@ -2,7 +2,7 @@ name: Supply chain security QA
 on:
   workflow_dispatch:
   push:
-    branches: [main, hardening/security-evidence-closure, feature/enterprise-role-workspace]
+    branches: [main, hardening/security-evidence-closure, feature/enterprise-role-workspace, feature/ux-and-product-guide]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 permissions:

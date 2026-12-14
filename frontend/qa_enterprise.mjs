@@ -14,6 +14,10 @@ try {
   const logout=async()=>{await page.getByRole('button',{name:'Sign out',exact:true}).click();await page.getByRole('heading',{name:'Sign in to VeriOps'}).waitFor()};
   await page.goto(process.env.VERIOPS_API_URL+'/enterprise');
   await page.getByLabel('Access token',{exact:true}).fill('invalid');
+  await page.getByRole('button',{name:'Show access token'}).click();
+  assert.equal(await page.getByLabel('Access token',{exact:true}).getAttribute('type'),'text');
+  await page.getByRole('button',{name:'Hide access token'}).click();
+  assert.equal(await page.getByLabel('Access token',{exact:true}).getAttribute('type'),'password');
   await page.getByRole('button',{name:'Sign in',exact:true}).click();
   await page.getByRole('alert').waitFor();
   await login(process.env.VERIOPS_QA_ADMIN_TOKEN);
@@ -63,7 +67,21 @@ try {
   assert.equal(await page.getByRole('navigation',{name:'Workspace navigation'}).getByRole('button',{name:/QA Lab$/}).count(),0);
   await nav('Audit runs');
   assert.equal(await page.getByRole('button',{name:'Cancel',exact:true}).count(),0);
+  await page.getByLabel('Search runs',{exact:true}).fill('no-match-synthetic');
+  await page.getByText('No runs match the filters.',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'Clear filters',exact:true}).click();
+  await page.setViewportSize({width:390,height:844});
+  const menu=page.getByRole('button',{name:'Navigation',exact:true});
+  await menu.waitFor();assert.equal(await menu.getAttribute('aria-expanded'),'false');
+  await menu.click();
+  assert.equal(await menu.getAttribute('aria-expanded'),'true');
+  assert.equal(await page.getByRole('navigation',{name:'Workspace navigation'}).getByRole('button',{name:/Access management$/}).count(),0);
+  await nav('Projects');
+  assert.equal(await menu.getAttribute('aria-expanded'),'false');
+  const widths=await page.evaluate(()=>({doc:document.documentElement.scrollWidth,view:innerWidth}));
+  assert.ok(widths.doc<=widths.view+1,'Mobile workspace should not overflow');
   await logout();
+  await page.getByRole('heading',{name:'Sign in to VeriOps'}).waitFor();
   assert.deepEqual(errors,[]);
   console.log('Enterprise four-role dashboard QA passed (live PostgreSQL-backed API).');
 } finally {await browser.close()}

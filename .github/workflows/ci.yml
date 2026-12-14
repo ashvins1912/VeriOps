@@ -97,6 +97,8 @@ jobs:
         working-directory: frontend
       - run: npm run test:e2e
         working-directory: frontend
+        env:
+          VERIOPS_UX_EVIDENCE: ${{ github.workspace }}/.veriops/frontend-evidence/ux
       - run: python -m pytest -q integration/test_playwright_real.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
