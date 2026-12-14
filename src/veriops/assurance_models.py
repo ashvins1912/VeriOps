@@ -7,7 +7,7 @@ from .security import redact_data
 
 SCHEMA_VERSION=1
 SEVERITIES={"CRITICAL","HIGH","MEDIUM","LOW","INFO"}
-KINDS={"ASTNodeRef","TLSHandshakeTrace","HTTPExchangeTrace","CallPathProof","TestRunArtifact","ConfigurationReviewLead"}
+KINDS={"ASTNodeRef","TLSHandshakeTrace","HTTPExchangeTrace","CallPathProof","TestRunArtifact","ConfigurationReviewLead","CrossLayerLink","LineageTrace","MigrationDiff","SanitizedTraceArtifact","TestExecutionResult"}
 MAX_FINDINGS=1000
 
 def digest(value):
@@ -50,3 +50,20 @@ def normalize_report(report,items,analyzer,version,kind):
             incomplete=True;break
         seen.add(result["finding_id"]);rows.append(result)
     return {**report,"schema_version":SCHEMA_VERSION,"analyzer":analyzer,"analyzer_version":version,"findings":rows,"complete_for_supported_scope":not incomplete,"production_approved":False}
+
+
+def bind_findings(rows,revision,analyzer,version):
+    """Bind specialized findings to the common identity and evidence envelope."""
+    bound=[]
+    for row in rows:
+        clean=redact_data(row)
+        artifacts=clean.get("evidence",[])
+        if isinstance(artifacts,dict):artifacts=[artifacts]
+        evidence=[]
+        for item in artifacts:
+            body={k:v for k,v in item.items() if k!="artifact_sha256"}
+            evidence.append({**body,"artifact_sha256":digest(body)})
+        item={**clean,"schema_version":SCHEMA_VERSION,"revision":revision,"analyzer":analyzer,"analyzer_version":version,"evidence":evidence}
+        item["finding_id"]=digest({"revision":revision,"analyzer":analyzer,"rule_id":item["rule_id"],"evidence":evidence})
+        bound.append(item)
+    return bound
