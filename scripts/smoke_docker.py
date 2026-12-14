@@ -78,6 +78,7 @@ try:
         docker("exec",NAME,"python","-c","import importlib.util; assert importlib.util.find_spec('pip') is None")
     docker("exec",NAME,"node","--version")
     assert docker("exec",NAME,"npm","--version",capture=True).stdout.strip()=="11.21.3"
+    docker("exec",NAME,"node","-e","if(require(\'/usr/local/lib/node_modules/npm/node_modules/tar/package.json\').version!==\'7.5.24\')process.exit(1)")
     assert docker("exec",NAME,"npx","--version",capture=True).stdout.strip()=="11.21.3"
     # Exercise the actual bundled npm tar implementation, not just --version.
     # Only disposable, dependency-free synthetic packages; no registry access.
