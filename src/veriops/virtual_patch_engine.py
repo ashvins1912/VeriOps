@@ -10,6 +10,7 @@ from typing import Literal
 
 from .runtime_contracts import (
     ContractError, PolicyDocument, RuntimeFinding, RuntimeScope,
+    MAX_WIRE_BYTES,
     TrustedSigner, VirtualPatchRule, verify_signed_policy,
 )
 
@@ -57,9 +58,20 @@ def activate(
     rule = doc.payload
     if not isinstance(rule, VirtualPatchRule):
         raise ContractError("Expected exact-route patch")
+    # Frozen Pydantic models can still be constructed or copied without
+    # validation. Reparse bounded wire bytes before trusting the finding ID,
+    # nested evidence revisions, or severity/confidence fields.
+    if type(reviewed_finding) is not RuntimeFinding:
+        raise ContractError("Reviewed finding model required")
+    try:
+        finding_bytes = reviewed_finding.model_dump_json(warnings="error").encode("utf-8")
+        if not 0 < len(finding_bytes) <= MAX_WIRE_BYTES:
+            raise ValueError("Finding exceeds budget")
+        reviewed_finding = RuntimeFinding.model_validate_json(finding_bytes)
+    except (ValueError, TypeError, AttributeError, RecursionError, UnicodeError) as exc:
+        raise ContractError("Invalid reviewed finding") from exc
     if (
-        not isinstance(reviewed_finding, RuntimeFinding)
-        or reviewed_finding.scope != state.scope
+        reviewed_finding.scope != state.scope
         or reviewed_finding.confidence != "DETERMINISTIC"
         or reviewed_finding.severity not in ("HIGH", "CRITICAL")
         or reviewed_finding.finding_id != rule.finding_id
