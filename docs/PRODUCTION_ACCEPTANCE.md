@@ -10,7 +10,7 @@ private operator-controlled directory. Freeze the policy SHA-256 out of band.
 Use `python -m veriops.production_acceptance --bundle /private/evidence
 --policy /private/reviewers.json --policy-sha256 POLICY_DIGEST --revision
 COMMIT_SHA --image-sha256 IMAGE_DIGEST --environment APPROVED_ENVIRONMENT`.
-It exits nonzero unless every gate is accepted. It performs no external tests,
+The CLI defaults to `--minimum-policy-version 4` and exits nonzero unless every gate is accepted under at least that policy version. Versions 1–3 are historical compatibility formats; explicitly lowering the minimum is for legacy evidence inspection only, not 9.5+ acceptance. The Python `verify()` API retains its historical compatibility default; production callers must explicitly pass `minimum_policy_version=4`. It performs no external tests,
 deployments, key generation, signing, or production actions.
 
 Reviewer policy: version 1, max_age_days (1–30), reviewers array of {id, role,
