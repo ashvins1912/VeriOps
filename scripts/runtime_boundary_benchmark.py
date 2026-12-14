@@ -123,6 +123,7 @@ async def benchmark(revision, *, samples_per_path=1000, concurrency=8, executor=
     sem=asyncio.Semaphore(concurrency)
     rows={p:[] for p in PATHS}
     in_flight=peak_in_flight=0
+    run_start=perf_counter_ns()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                  base_url="http://synthetic.invalid",trust_env=False) as client:
         async def sample(case):
@@ -141,8 +142,16 @@ async def benchmark(revision, *, samples_per_path=1000, concurrency=8, executor=
                                  "observed_reason":observed,"status":response.status_code}
                 finally:
                     in_flight-=1
-        for path,row in await asyncio.gather(*(sample(case) for case in cases)):
-            rows[path].append(row)
+        # Closed-loop workload: exactly the configured number of request
+        # producers, without thousands of pending asyncio tasks competing
+        # with actual HTTP response processing. Both executors use it.
+        pending=iter(cases)
+        async def worker():
+            for case in pending:
+                path,row=await sample(case)
+                rows[path].append(row)
+        await asyncio.gather(*(worker() for _ in range(concurrency)))
+    wall_ns=perf_counter_ns()-run_start
     stats={}
     for path,items in rows.items():
         times=sorted(r["elapsed_ns"] for r in items)
@@ -151,6 +160,8 @@ async def benchmark(revision, *, samples_per_path=1000, concurrency=8, executor=
                      "observed_reasons":dict(Counter(r["observed_reason"] for r in items))}
     result={"revision":revision,"boundary":"in_process_asgi_synthetic_http",
             "concurrency_limit":concurrency,"peak_in_flight":peak_in_flight,
+            "load_model":"closed_loop_fixed_workers","wall_ns":wall_ns,
+            "requests_per_second":len(cases)*1e9/wall_ns,
             "executor":"dedicated_thread_pool" if executor is not None else "starlette_thread_pool",
             "samples":rows,"stats":stats,
             "functional_gate":all(v["unexpected_outcomes"]==0 for v in stats.values()),
@@ -169,7 +180,7 @@ def main():
     baseline=asyncio.run(benchmark(revision))
     with ThreadPoolExecutor(max_workers=8,thread_name_prefix="veriops-fixture") as pool:
         candidate=asyncio.run(benchmark(revision,executor=pool))
-    result={**candidate,"baseline":baseline,"comparison_scope":"Same request workload and concurrency limit; separate synthetic runs, not statistical production proof.",
+    result={**candidate,"baseline":baseline,"comparison_scope":"Same closed-loop workload and concurrency limit; separate synthetic runs, not comparable to the prior queued-task load generator or statistical production proof.",
             "functional_gate":baseline["functional_gate"] and candidate["functional_gate"]}
     # Bind the exact source tree, not an invented image identity.
     result.pop("artifact_sha256")
