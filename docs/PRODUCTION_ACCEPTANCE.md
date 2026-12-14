@@ -89,7 +89,7 @@ This change extends the existing revision-scoped AnalysisContext, incremental po
 
 | Priority | Implementation / evidence | Exit criteria |
 |---|---|---|
-| P0 release | CI PR event types, credential cleanup, bounded jobs | Exact-head push + PR 10/10 each, actual main ruleset, post-merge main CI |
+| P0 release | CI PR event types, credential cleanup, bounded jobs | Exact-head push + PR 11/11 each, actual main ruleset, post-merge main CI |
 | P0 dependency | Main-only manual fixture preparation; approved registry digest and committed-input binding; existing offline tests | Trusted package access, approved immutable digest, cold/warm and rate-limit failure drills, approved upstream proxy |
 | P0 supply chain | Read-only candidate workflow except manual package preparation; approved fixture digest | Resolve reviewed Python/npm/transitive locks, pin actions/base images, verify SBOM, scans and signed provenance |
 | P0 isolation | Existing non-root/offline verification retained; no new live execution | Independent sandbox and tenant isolation assessment, egress denial and resource limit tests |
@@ -108,6 +108,22 @@ Collect distinct actual gate artifacts in an isolated review directory. The mani
 
     python scripts/architecture_acceptance.py /path/to/review-bundle --revision FULL_COMMIT_SHA
 
-The validator rejects missing, stale, malformed, duplicate-path, traversing or tampered evidence. Its successful result is **structural integrity only**, not independent assurance, signed attestation or approval to deploy. Reviewers must validate actual evidence contents and signatures/identity separately. A generated manifest cannot certify itself. No maturity score should be promoted to 10/10 without all ten independently reviewed gates, exact-SHA CI, and operational evidence.
+The validator rejects missing, stale, malformed, duplicate-path, traversing or tampered evidence. Its successful result is **structural integrity only**, not independent assurance, signed attestation or approval to deploy. Reviewers must validate actual evidence contents and signatures/identity separately. A generated manifest cannot certify itself. No maturity score should be promoted to 10/10 without all twelve independently reviewed signed gates, exact-SHA CI, and operational evidence.
 
 The structural evidence-bundle check is supplementary, not a substitute for the independent signed twelve-gate verifier. Each required CI workflow must pass all eleven engineering jobs including PostgreSQL recovery.
+
+## Final consolidation and remaining acceptance
+
+This candidate incorporates the PR #27 tree into a branch from main. The eleven engineering gates remain mandatory, including PostgreSQL recovery. The source policy check rejects mutable action references and persisted checkout credentials. It does not attest that pinned code is safe. Upstream action tag resolutions were checked before pinning. Frontend CycloneDX SBOM and Python installed-package inventory are CI evidence, not transitive locks or vulnerability clearance. The fixture-release environment must be configured with independent reviewer approval and main-only deployment restrictions before dispatching fixture publication.
+
+### Administrative governance (requires repository administrator)
+
+Configure an active main ruleset with pull request review (at least one independent approver, stale approval dismissal and latest push approval), strict up-to-date required status checks for release-acceptance and postgres-recovery-qa, no force pushes, no deletion, no routine bypass. Verify the effective rules using repository settings, not merely this document. Do not change settings from a CI token. Require environment approval for fixture-release. Existing evidence gates must not be weakened to force green CI.
+
+### Remaining measurable exit criteria
+
+- Supply chain: generate and review actual platform-compatible Python and npm locks from approved registries, require frozen installs, verify container base digests, scan the resolved dependency and image SBOMs and record signed provenance. An unreachable registry is a blocker, not grounds for invented locks.
+- Context: concurrent cache budget accounting, unscoped Git object digest verification and graph invalidation on source pipeline changes are covered by implementation and regression tests. Real workload latency, memory and dependency-aware incremental graph equivalence still require measurement.
+- Ranking: independent frozen detector/candidate holdouts and operator-approved statistical thresholds; do not infer calibration from synthetic tests. Preserve abstention and negative controls.
+- Enterprise: run isolated tenant boundary, identity, sandbox, worker failure, backup restore and peak-load drills; collect telemetry, alert delivery and owner-approved SLO/RPO/RTO evidence. Synthetic PostgreSQL restore is not production disaster recovery.
+- Acceptance: obtain actual independent signed reviews for the twelve authoritative gates, exact candidate and merged tree CI, and an approved immutable release image. No self-certification, deployment or numeric maturity promotion solely for source changes.
