@@ -77,7 +77,13 @@ class SemanticCache:
         if os.environ.get("VERIOPS_JAVA_PARSER")=="1" or os.environ.get("VERIOPS_TYPESCRIPT_MODULE"):
             self.misses+=1
             return semantic_index.index(root,ref,compiler_cache=self)
-        version=hashlib.sha256(Path(semantic_index.__file__).read_bytes()).hexdigest()
+        # Graphs depend on the analyzer and its committed-source inputs.
+        modules=("semantic_index.py","tracked.py","blob_reader.py","analysis_context.py","projects.py","security.py")
+        version=hashlib.sha256()
+        for name in modules:
+            version.update(name.encode("ascii")+b"\0")
+            version.update(hashlib.sha256(Path(__file__).with_name(name).read_bytes()).digest())
+        version=version.hexdigest()
         key=hashlib.sha256(json.dumps([str(root),ref,version,sys.version_info[:3]],separators=(",",":")).encode()).hexdigest()
         try:
             with closing(self._connect()) as conn,conn:
@@ -91,7 +97,7 @@ class SemanticCache:
                             self.hits+=1
                             return redact_data(result)
                 conn.execute("DELETE FROM graphs WHERE key=?",(key,))
-        except (sqlite3.Error,ValueError,TypeError):
+        except (sqlite3.Error,ValueError,TypeError,OSError):
             # Advisory cache failures never replace a fresh analysis.
             self.misses+=1
             return semantic_index.index(root,ref)
@@ -104,5 +110,5 @@ class SemanticCache:
                     conn.execute("BEGIN IMMEDIATE")
                     conn.execute("INSERT OR REPLACE INTO graphs(key,payload,digest,accessed) VALUES(?,?,?,COALESCE((SELECT max(accessed)+1 FROM graphs),1))",(key,raw,hashlib.sha256(raw).hexdigest()))
                     conn.execute("DELETE FROM graphs WHERE key IN (SELECT key FROM graphs ORDER BY accessed DESC,key LIMIT -1 OFFSET ?)",(MAX_ENTRIES,))
-            except (sqlite3.Error,ValueError,TypeError):pass
+            except (sqlite3.Error,ValueError,TypeError,OSError):pass
         return result
