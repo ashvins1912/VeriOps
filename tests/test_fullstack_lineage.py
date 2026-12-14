@@ -121,3 +121,59 @@ def test_local_privacy_alias_chain_and_overwrite():
     assert scan("    value = payload.email\n    if payload.flag:\n        value = 'public fixture'\n    logger.info(value)\n")==[]
     assert scan("    value = payload.email\n    value = mask(value)\n    logger.info(value)\n")==[]
     assert scan("    value = payload.email\n    unknown()\n    logger.info(value)\n")==[]
+
+
+def test_combined_original_rule_replay_and_missing_coverage(repo):
+    from veriops.release_attestation import verify_bundle
+    root,write,commit=repo
+    write("nginx.conf","ssl_protocols TLSv1.0 TLSv1.2;\n")
+    write("src/fixture.py","def f(items=[]):\n    items.append(1)\n    return items\n")
+    write("db/users.sql","CREATE TABLE users (\n    id TEXT PRIMARY KEY,\n    email TEXT NOT NULL\n);\n")
+    write("db/analytics.sql","CREATE TABLE analytics (\n    id TEXT PRIMARY KEY,\n    phone TEXT\n);\n")
+    policy={"version":1,"orchestrator":{"file":"src/purge.py","function":"purge","subject_parameter":"user_id"},"stores":[{"file":"db/users.sql","table":"users","purge_call":"users.delete_by_user"},{"file":"db/analytics.sql","table":"analytics","purge_call":"analytics.delete_by_user"}]}
+    write("veriops-compliance.json",json.dumps(policy))
+    write("src/purge.py","def purge(user_id):\n    users.delete_by_user(user_id)\n    return\n    analytics.delete_by_user(user_id)\n")
+    before=commit()
+    baseline=run(root,before,"compliance-verifier")
+    assert len(baseline["findings"])==1 and baseline["findings"][0]["evidence"][0]["table"]=="analytics"
+    write("nginx.conf","ssl_protocols TLSv1.2 TLSv1.3;\n")
+    write("src/fixture.py","def f(items=None):\n    if items is None:\n        items=[]\n    items.append(1)\n    return items\n")
+    write("src/purge.py","def purge(user_id):\n    users.delete_by_user(user_id)\n    analytics.delete_by_user(user_id)\n")
+    write("frontend/order.ts",UI.replace("name: number","name: string"))
+    write("backend/order.py",API.replace("    email: str\n","").replace("repo.find_by_id(payload.name)","repo.find_by_id_and_tenant(payload.name, tenant.id)"))
+    write("events/producer.json",event("string"))
+    after=commit()
+    bundle=run(root,after,"assurance-report",before)
+    replay=bundle["reports"]["closed_loop"]
+    assert replay["status"]=="STATIC_REPLAY_CLEARED",replay["summaries"]
+    assert {k:v["cleared"] for k,v in replay["summaries"].items()}=={"python_defects":1,"perimeter":1,"lineage":4,"compliance":1}
+    assert all(v["remaining"]==0 for v in replay["summaries"].values())
+    assert replay["production_approved"] is False and bundle["production_approved"] is False
+    assert verify_bundle(bundle["manifest"],bundle["sha256"],bundle["reports"])["integrity_verified"]
+    for key,report in replay["reports"].items():
+        assert replay["report_sha256"][key]==digest(report)
+    # A removed sensitive schema cannot be counted as successful erasure.
+    write("db/analytics.sql","CREATE TABLE analytics (\n    id TEXT PRIMARY KEY,\n    public_label TEXT\n);\n")
+    invalid=commit()
+    replay=run(root,invalid,"assurance-report",before)["reports"]["closed_loop"]
+    assert replay["status"]=="INCOMPLETE_EVIDENCE" and not replay["summaries"]["compliance"]["complete"]
+    # A newly introduced weak configuration blocks a clean static verdict.
+    write("db/analytics.sql","CREATE TABLE analytics (\n    id TEXT PRIMARY KEY,\n    phone TEXT\n);\n")
+    write("extra.conf","ssl_protocols TLSv1.0;\n")
+    residual=commit()
+    replay=run(root,residual,"assurance-report",before)["reports"]["closed_loop"]
+    assert replay["status"]=="REVIEW_REQUIRED" and replay["summaries"]["perimeter"]["remaining"]==1
+    # A syntax error cannot masquerade as a detector pass.
+    write("src/fixture.py","def broken(:\n")
+    broken=commit()
+    replay=run(root,broken,"assurance-report",before)["reports"]["closed_loop"]
+    assert replay["status"]=="INCOMPLETE_EVIDENCE" and not replay["summaries"]["python_defects"]["complete"]
+
+def test_erasure_subject_reassignment_and_conditional_calls_not_counted():
+    import ast
+    from veriops.compliance_verifier import direct_calls
+    def scan(body):
+        return direct_calls(ast.parse("def purge(user_id):\n"+body).body[0],"user_id")
+    assert scan("    users.delete_by_user(user_id)\n    return\n    analytics.delete_by_user(user_id)\n")=={"users.delete_by_user":2}
+    assert scan("    user_id = 'other'\n    users.delete_by_user(user_id)\n")=={}
+    assert scan("    if flag:\n        users.delete_by_user(user_id)\n    analytics.delete_by_user(user_id)\n")=={}
