@@ -8,15 +8,13 @@ from __future__ import annotations
 import ast
 import base64
 import hashlib
-import json
 import re
-import subprocess
 from pathlib import PurePosixPath
-from typing import Any
 
 from .analysis_context import analysis_scope
 from .assurance_models import digest
-from .production_acceptance import _decode
+from .production_acceptance import _decode, canonical
+from .security import redact_data
 from .projects import git
 from .tracked import tracked
 
@@ -75,6 +73,8 @@ def npm_inventory(manifest,lock,*,directory="frontend"):
         for name,spec in declared.items():
             require(_name(name) and type(spec) is str and 0<len(spec)<=128 and re.fullmatch(r"[0-9A-Za-z.*^~<>=| +_-]+",spec) is not None,"unsupported_dependency_spec")
             require("node_modules/"+name in packages,"missing_direct_lock_entry")
+            if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",spec):
+                require(type(packages["node_modules/"+name]) is dict and packages["node_modules/"+name].get("version")==spec,"direct_version_mismatch")
     rows=[]
     for path,row in sorted(packages.items()):
         if path=="":continue
@@ -213,4 +213,35 @@ def audit(root,base,revision,*,npm_dirs=("frontend",),python_locks=("constraints
             "complete_for_supported_scope":not(old_gaps or new_gaps),
             "publisher_provenance_verified":False,"production_approved":False,
             "coverage":"Selected committed npm v3 and exact hashed Python locks; declared lifecycle metadata and setup cmdclass only. No publisher trust, transitive script inspection, vulnerability clearance or target execution."}
+    require(redact_data(result)==result,"sensitive_review_metadata")
+    require(len(canonical(result))<=4*1024*1024,"report_budget")
     return {**result,"artifact_sha256":digest(result)}
+
+
+def verify_reviewed_provenance(statement, signature: bytes, trusted_key: bytes, *,
+                               expected_revision: str, expected_issuer: str,
+                               entry: dict, artifact: bytes) -> dict:
+    """Verify a detached review signature and exact artifact bytes.
+
+    The public key and issuer must come from the independent trust store.
+    This is a local review attestation, not upstream registry or SLSA provenance.
+    """
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    from cryptography.exceptions import InvalidSignature
+    require(type(expected_revision) is str and REVISION.fullmatch(expected_revision) is not None,"immutable_commit_required")
+    require(type(expected_issuer) is str and re.fullmatch(r"[A-Za-z0-9_.:-]{1,96}",expected_issuer) is not None,"invalid_issuer")
+    require(type(trusted_key) is bytes and len(trusted_key)==32 and type(signature) is bytes and len(signature)==64,"invalid_signature_material")
+    observed=verify_artifact_bytes(entry,artifact)
+    require(observed["integrity_verified"],"artifact_integrity_mismatch")
+    expected={"schema_version":1,"revision":expected_revision,"issuer":expected_issuer,
+              "ecosystem":entry.get("ecosystem"),"name":entry["name"],"version":entry["version"],
+              "algorithm":entry["algorithm"],"artifact_digest":observed["artifact_digest"]}
+    require(expected["ecosystem"] in {"npm","pypi"} and type(statement) is dict
+            and type(statement.get("schema_version")) is int and statement==expected,"provenance_subject_mismatch")
+    message=b"VeriOps/dependency-review/v1\x00"+canonical(expected)
+    try:
+        Ed25519PublicKey.from_public_bytes(trusted_key).verify(signature,message)
+    except (InvalidSignature,ValueError) as exc:
+        raise ValueError("invalid_review_signature") from exc
+    body={**expected,"review_signature_verified":True,"publisher_verified":False,"production_approved":False}
+    return {**body,"evidence_sha256":digest(body)}
