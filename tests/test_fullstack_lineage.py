@@ -99,3 +99,25 @@ def test_lineage_requires_base(repo):
     root,_,commit=repo;ref=commit()
     with pytest.raises(ValueError,match="Base commit required"):
         run(root,ref,"lineage-recheck")
+
+
+def test_local_privacy_alias_chain_and_overwrite():
+    import ast
+    from veriops.privacy_leak_guard import inspect_handler
+    from veriops.assurance_models import digest
+    def scan(body):
+        source="def handler(payload):\n"+body
+        rows=[]
+        def emit(rule,severity,message,coordinates,field,**tags):
+            rows.append((rule,coordinates,tags))
+        inspect_handler("backend/service.py",source,ast.parse(source).body[0],{},emit)
+        return rows
+    rows=scan("    value = payload.email\n    alias = value\n    logger.info(alias)\n")
+    assert len(rows)==1 and rows[0][0]=="LOG_ALIAS_EXPOSURE"
+    assert rows[0][2]=={"classification":"PII","sink":"LOG_EXPOSURE"}
+    assert [node["line"] for node in rows[0][1]]==[4,2,2,3]
+    assert all(node["file"]=="backend/service.py" and len(node["source_text_sha256"])==64 for node in rows[0][1])
+    assert scan("    value = payload.email\n    value = 'public fixture'\n    logger.info(value)\n")==[]
+    assert scan("    value = payload.email\n    if payload.flag:\n        value = 'public fixture'\n    logger.info(value)\n")==[]
+    assert scan("    value = payload.email\n    value = mask(value)\n    logger.info(value)\n")==[]
+    assert scan("    value = payload.email\n    unknown()\n    logger.info(value)\n")==[]
