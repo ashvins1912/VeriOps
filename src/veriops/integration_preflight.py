@@ -10,7 +10,7 @@ import subprocess
 from .assurance_models import digest
 from .projects import git
 
-REQUIRED_TRACKS = tuple(f"T-{i:02}" for i in (*range(1, 13), *range(16, 31)))
+REQUIRED_TRACKS = tuple(f"T-{i:02}" for i in (*range(1, 13), *range(16, 32)))
 REVISION = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})")
 
 
