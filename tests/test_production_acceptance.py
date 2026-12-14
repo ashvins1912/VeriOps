@@ -188,3 +188,20 @@ def test_v4_requires_frozen_recomputed_holdouts_and_security_checks(tmp_path):
     assert check()["candidate_holdout"]=="invalid_evidence"
     (bundle/"detector_holdout.dataset.json").write_bytes(b"[]")
     assert check()["detector_holdout"]=="invalid_evidence"
+
+
+def test_production_cli_defaults_to_current_assurance_policy(tmp_path,monkeypatch,capsys):
+    from veriops.production_acceptance import main
+    bundle,_,_,_,_,path,digest=fixture(tmp_path)
+    args=["veriops.production_acceptance","--bundle",str(bundle),"--policy",str(path),
+          "--policy-sha256",digest,"--revision",REV,"--image-sha256",IMAGE,"--environment","synthetic"]
+    monkeypatch.setattr("sys.argv",args)
+    assert main()==1
+    assert json.loads(capsys.readouterr().out)["passed"] is False
+    # Legacy verification requires an explicit, visible compatibility decision.
+    monkeypatch.setattr("sys.argv",args+["--minimum-policy-version","1"])
+    # The test fixture's signatures have a historical validity window, so check
+    # compatibility by supplying its deterministic clock to the library API.
+    assert verify(bundle,path,digest,REV,IMAGE,"synthetic",NOW,minimum_policy_version=1)["passed"]
+    with pytest.raises(ValueError,match="required assurance version"):
+        verify(bundle,path,digest,REV,IMAGE,"synthetic",NOW,minimum_policy_version=4)
