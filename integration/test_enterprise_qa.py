@@ -1074,3 +1074,58 @@ def test_postgres_expand_contract_synthetic_version_skew():
                 conn.execute("SELECT legacy FROM pg_temp.veriops_skew_fixture WHERE id=1")
         assert conn.execute("SELECT legacy FROM pg_temp.veriops_skew_fixture WHERE id=1").fetchone()==("old",)
         assert conn.execute("SELECT count(*) FROM pg_temp.veriops_skew_fixture").fetchone()==(3,)
+
+
+def test_postgres_expand_lock_timeout_backfill_and_recovery():
+    """Separate QA connections, real PostgreSQL locks, isolated random schema.
+
+    No production DSN or user tables. Reviewed query shapes model version skew;
+    this is not a deployed N/N-1 service or capacity benchmark.
+    """
+    import psycopg
+    from psycopg import errors,sql
+    schema="veriops_rollout_"+uuid4().hex
+    namespace=sql.Identifier(schema)
+    table=sql.Identifier(schema,"orders")
+    def statement(template):
+        return sql.SQL(template).format(table)
+    with psycopg.connect(DSN,autocommit=True) as owner:
+        owner.execute(sql.SQL("CREATE SCHEMA {}").format(namespace))
+        try:
+            owner.execute(statement("CREATE TABLE {} (id integer PRIMARY KEY, legacy text NOT NULL)"))
+            owner.execute(statement("INSERT INTO {} (id,legacy) VALUES (%s,%s)"),(1,"original"))
+            with psycopg.connect(DSN) as old, psycopg.connect(DSN) as migrator:
+                old.execute("SET LOCAL statement_timeout='5s'")
+                old.execute(statement("SELECT legacy FROM {} WHERE id=1")).fetchone()
+                # AccessShare held by the old transaction conflicts with DDL.
+                with pytest.raises(errors.LockNotAvailable):
+                    with migrator.transaction():
+                        migrator.execute("SET LOCAL statement_timeout='5s'")
+                        migrator.execute("SET LOCAL lock_timeout='250ms'")
+                        migrator.execute(statement("ALTER TABLE {} ADD COLUMN note text"))
+                # The blocked attempt must not leave half-applied DDL.
+                assert owner.execute("SELECT count(*) FROM information_schema.columns WHERE table_schema=%s AND table_name='orders' AND column_name='note'",(schema,)).fetchone()==(0,)
+                old.rollback()
+                with migrator.transaction():
+                    migrator.execute("SET LOCAL statement_timeout='5s'")
+                    migrator.execute("SET LOCAL lock_timeout='2s'")
+                    migrator.execute(statement("ALTER TABLE {} ADD COLUMN note text"))
+                # Old and new writer shapes continue to work after expansion.
+                old.execute(statement("INSERT INTO {} (id,legacy) VALUES (%s,%s)"),(2,"legacy-only"))
+                old.commit()
+                with migrator.transaction():
+                    migrator.execute(statement("INSERT INTO {} (id,legacy,note) VALUES (%s,%s,%s)"),(3,"dual","new"))
+                    migrator.execute(statement("UPDATE {} SET note=legacy WHERE note IS NULL"))
+                assert old.execute(statement("SELECT id,legacy FROM {} ORDER BY id")).fetchall()==[(1,"original"),(2,"legacy-only"),(3,"dual")]
+                old.commit()
+                assert owner.execute(statement("SELECT id,note FROM {} ORDER BY id")).fetchall()==[(1,"original"),(2,"legacy-only"),(3,"new")]
+                # An interrupted backfill transaction must preserve prior state.
+                with pytest.raises(RuntimeError,match="synthetic interruption"):
+                    with migrator.transaction():
+                        migrator.execute(statement("UPDATE {} SET note='interrupted' WHERE id=1"))
+                        raise RuntimeError("synthetic interruption")
+                assert owner.execute(statement("SELECT note FROM {} WHERE id=1")).fetchone()==("original",)
+                # Idempotent retry changes zero rows, preserving dual-write.
+                assert owner.execute(statement("UPDATE {} SET note=legacy WHERE note IS NULL")).rowcount==0
+        finally:
+            owner.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(namespace))
