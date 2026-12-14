@@ -25,7 +25,7 @@ def test_real_qa_lifecycle(tmp_path):
     subprocess.run(["git","-C",str(root),"add","."],check=True)
     subprocess.run(["git","-C",str(root),"-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","qa source"],check=True)
     sha=subprocess.check_output(["git","-C",str(root),"rev-parse","HEAD"],text=True).strip()
-    store=Store(DSN)
+    store=Store(DSN,repository_root=tmp_path)
     store.initialize()
     tenant_a,tenant_b=str(uuid4()),str(uuid4())
     operator,viewer,other=(secrets.token_urlsafe(40) for _ in range(3))
@@ -138,6 +138,8 @@ def test_real_qa_lifecycle(tmp_path):
                     assert sha in json.dumps(evidence.model_dump())
         asyncio.run(exercise_mcp())
         if os.environ.get("VERIOPS_QA_BROWSER")=="1":
+            (tmp_path/tenant_a).mkdir()
+            subprocess.run(["git","clone","--no-local","-q",str(root),str(tmp_path/tenant_a/"browser-import")],check=True)
             subprocess.run(["node","frontend/qa_enterprise.mjs"],env={**os.environ,"VERIOPS_API_URL":api_url,"VERIOPS_API_TOKEN":operator,"VERIOPS_QA_ADMIN_TOKEN":browser_admin,"VERIOPS_QA_QA_TOKEN":browser_qa,"VERIOPS_QA_VIEWER_TOKEN":viewer,"VERIOPS_QA_PROJECT":project,"VERIOPS_QA_REVISION":sha},check=True,timeout=90)
     finally:
         server.should_exit=True

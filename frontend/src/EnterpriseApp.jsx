@@ -5,7 +5,7 @@ const pretty=v=>JSON.stringify(v,null,2);
 const roles={admin:'Administrator',qa:'QA engineer',operator:'Operator',viewer:'Viewer'};
 function Status({value}){return <span className={'status '+value}><i/>{value}</span>}
 async function request(token,path,options={}){
-  const r=await fetch('/v1'+path,{...options,signal:options.signal||AbortSignal.timeout(30000),cache:'no-store',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token,...options.headers}});
+  const r=await fetch('/v1'+path,{...options,signal:options.signal?AbortSignal.any([options.signal,AbortSignal.timeout(30000)]):AbortSignal.timeout(30000),cache:'no-store',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token,...options.headers}});
   const body=await r.json().catch(()=>null);
   if(!r.ok){const e=new Error(typeof body?.detail==='string'?body.detail:'Request failed ('+r.status+')');e.status=r.status;throw e}
   if(body===null)throw Error('Invalid API response');return body;
@@ -19,7 +19,7 @@ export default function EnterpriseApp(){
     catch(err){if(epoch===loginEpoch.current)setLoginError(err.message)}
     finally{if(epoch===loginEpoch.current)setBusy(false)}
   }
-  if(session)return <Workspace key={session.token} session={session} signOut={message=>{loginEpoch.current++;setSession(null);setInput('');setLoginError(typeof message==='string'?message:'')}}/>;
+  if(session)return <Workspace session={session} signOut={message=>{loginEpoch.current++;setSession(null);setInput('');setLoginError(typeof message==='string'?message:'')}}/>;
   return <div className="enterprise-login"><section className="enterprise-intro"><div className="brand"><div className="mark">V</div><div>VeriOps<small>ENTERPRISE CONTROL PLANE</small></div></div><div><p className="eyebrow">SECURE SOFTWARE OPERATIONS</p><h1>From repository to verified evidence.</h1><p>Import approved projects, analyze committed source, review findings and track scoped QA verification in one tenant workspace.</p><div className="enterprise-role-grid">{Object.entries(roles).map(([k,v])=><div key={k}><strong>{v}</strong><small>{{admin:'Projects and access',qa:'Scan and verification',operator:'Repository operations',viewer:'Read and export'}[k]}</small></div>)}</div></div><small>Immutable revisions · Tenant boundaries · No automatic production mutations</small></section><main className="enterprise-signin"><section className="panel"><p className="eyebrow">WORKSPACE ACCESS</p><h2>Sign in to VeriOps</h2><p className="muted">Use an issued API token or configured OIDC access token. Your role is determined by the server.</p><form className="proposal-form" onSubmit={login}><label htmlFor="enterprise-token">Access token<input id="enterprise-token" type="password" required autoComplete="off" value={input} onChange={e=>setInput(e.target.value)}/></label><button className="primary" disabled={busy||!input.trim()}>{busy?'Signing in…':'Sign in'}</button></form>{loginError&&<div role="alert" className="alert">{loginError}</div>}<small>Tokens stay in memory; refreshing or signing out clears the session. Ask your administrator for access.</small></section></main></div>
 }
 function Workspace({session,signOut}){

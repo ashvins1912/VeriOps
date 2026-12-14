@@ -25,6 +25,16 @@ try {
   await page.getByRole('button',{name:'Hide token permanently'}).click();
   await nav('Projects');
   await page.getByRole('heading',{name:'Import project'}).waitFor();
+  await page.getByLabel('Project name',{exact:true}).fill('Browser imported project');
+  await page.getByLabel('Relative checkout path',{exact:true}).fill('browser-import');
+  await page.getByRole('button',{name:'Import project',exact:true}).click();
+  await page.getByText('Project imported. Select an operation to begin.').waitFor();
+  await page.getByRole('option',{name:'Browser imported project',exact:true}).waitFor({state:'attached'});
+  await page.getByRole('button',{name:'Queue repository scan'}).click();
+  await page.getByText('Run queued. A configured worker will process it.').waitFor();
+  const row=page.getByRole('row').filter({hasText:'Browser imported project'});
+  await row.getByRole('button',{name:'Cancel',exact:true}).click();
+  await row.getByText('blocked',{exact:true}).waitFor();
   await logout();
   for(const token of [process.env.VERIOPS_API_TOKEN,process.env.VERIOPS_QA_QA_TOKEN]){
     await login(token);await nav('Projects');
