@@ -162,3 +162,7 @@ All three 1,000-file synthetic fixtures matched full scans, with 999 reused file
 The manual Dependency advisory QA workflow checks exact PyPI/npm versions against the fixed public OSV API, refuses unsupported registry origins and malformed or incomplete responses, and fails on any returned advisory. It sends only public dependency names and versions; no source or credentials. It is opt-in and does not increase the eleven engineering job count. Its actual result, image/JVM scans, SBOM/provenance, wheel hashes and independent security review remain required before production approval. The workflow has not been dispatched by this change.
 
 Administrator enforcement, protected fixture-release environment, trusted registry/proxy setup, independent detector and repair labels, representative load/failure/restore tests and twelve signed external reviews remain outside repository-only completion. Do not represent this checklist or a synthetic pass as independent certification.
+
+### Frontend dependency freeze
+
+The actual artifact-derived frontend lock is now committed byte-for-byte (SHA-256 9645b3c8cb6f65cd4e4eb6d9f6323d84759fdaf93e77f6d88b9f849b8f8efb82). Its manifest matches package.json and all package entries use public npm registry HTTPS URLs and SHA-512 integrity. CI and Docker require npm ci; the advisory workflow requires the committed lock and no longer resolves a floating graph. This does not establish vulnerability clearance or Python wheel hashes.
