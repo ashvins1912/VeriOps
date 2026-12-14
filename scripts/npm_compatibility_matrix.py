@@ -43,9 +43,10 @@ def unpack(archive, destination):
     return destination / "package"
 
 
-def run_step(cli, cwd, env, args):
+def run_step(cli, cwd, env, args, *, bridge=False):
     # A reviewed synthetic fixture only; suppress raw command output and paths.
-    completed = subprocess.run(["node", str(cli), *args], cwd=cwd, env=env,
+    preload = ["--require", str(ROOT / "scripts/npm_tar8_fixture_bridge.cjs")] if bridge else []
+    completed = subprocess.run(["node", *preload, str(cli), *args], cwd=cwd, env=env,
                                capture_output=True, timeout=60)
     log = Path(env["npm_config_cache"]) / "_logs"
     records = [completed.stdout[:65536], completed.stderr[:65536]]
@@ -69,7 +70,7 @@ def run_step(cli, cwd, env, args):
             "missing_api_symbols": sorted(symbols)[:20]}
 
 
-def compare(root, npm, tar, label, patched):
+def compare(root, npm, tar, label, patched, *, bridge=False):
     case = root / label
     case.mkdir()
     home = case / "home"
@@ -110,12 +111,12 @@ def compare(root, npm, tar, label, patched):
     api = json.loads(shape.stdout) if shape.returncode == 0 and len(shape.stdout)<=16384 else {}
     cli = dist / "bin/npm-cli.js"
     flags = ["--offline","--ignore-scripts","--no-audit","--no-fund"]
-    steps = {"version": run_step(cli, app, env, ["--version"])}
-    steps["pack"] = run_step(cli, pkg, env, ["pack", *flags, "--pack-destination", str(app)])
+    steps = {"version": run_step(cli, app, env, ["--version"], bridge=bridge)}
+    steps["pack"] = run_step(cli, pkg, env, ["pack", *flags, "--pack-destination", str(app)], bridge=bridge)
     if steps["pack"]["exit_code"] == 0:
-        steps["install"] = run_step(cli, app, env, ["install", *flags, "./veriops-offline-fixture-1.0.0.tgz"])
+        steps["install"] = run_step(cli, app, env, ["install", *flags, "./veriops-offline-fixture-1.0.0.tgz"], bridge=bridge)
         if steps["install"]["exit_code"] == 0:
-            steps["ci"] = run_step(cli, app, env, ["ci", *flags])
+            steps["ci"] = run_step(cli, app, env, ["ci", *flags], bridge=bridge)
             if steps["ci"]["exit_code"] == 0:
                 proc = subprocess.run(["node","-e","if(require('veriops-offline-fixture')!==42)process.exit(1)"],
                                       cwd=app, env=env, capture_output=True, timeout=20)
@@ -128,7 +129,7 @@ def compare(root, npm, tar, label, patched):
         if len(imports) > 128:
             raise ValueError("Import budget")
     return {"npm_version":json.loads((dist/"package.json").read_text())["version"],
-            "tar_version":installed["version"],"literal_tar_imports":sorted(imports), "public_api_shape":api,
+            "tar_version":installed["version"],"experimental_stream_bridge":bridge,"literal_tar_imports":sorted(imports), "public_api_shape":api,
             "steps":steps,"synthetic_passed":len(steps)==5 and all(x["exit_code"]==0 for x in steps.values())}
 
 
@@ -148,9 +149,9 @@ def main():
         n11, n12, t8 = (unpack(a, root/n) for a,n in ((npm11,"v11"),(npm12,"v12"),(tar,"tar8")))
         result = {"revision":os.environ.get("GITHUB_SHA"),"scope":"Synthetic offline package fixture only; no full frontend compatibility, scan clearance or production approval.",
                   "cases":{},"production_approved":False}
-        for name, npm, patched in (("npm11_control",n11,False),("npm11_tar8",n11,True),("npm12_tar8",n12,True)):
+        for name, npm, patched, bridge in (("npm11_control",n11,False,False),("npm11_tar8",n11,True,False),("npm12_tar8",n12,True,False),("npm11_tar8_bridge",n11,True,True),("npm12_tar8_bridge",n12,True,True)):
             try:
-                result["cases"][name] = compare(root,npm,t8,name,patched)
+                result["cases"][name] = compare(root,npm,t8,name,patched,bridge=bridge)
             except (ValueError,OSError,subprocess.SubprocessError) as exc:
                 result["cases"][name] = {"error_type":type(exc).__name__,"synthetic_passed":False}
         print(json.dumps(result,sort_keys=True,indent=2))
