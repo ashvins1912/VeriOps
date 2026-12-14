@@ -1,7 +1,7 @@
 name: Scan relevance and candidate UI validation
 on:
   push:
-    branches: [enhancement/scan-accuracy-candidate-operations]
+    branches: [enhancement/scan-accuracy-candidate-operations, enhancement/unified-scan-remediation]
   workflow_dispatch:
 permissions:
   contents: read
@@ -27,7 +27,7 @@ jobs:
       - name: Validate detector and replay regression
         run: |
           mkdir -p scan-validation
-          python -m pytest -q tests/test_scan_relevance.py tests/test_exact_replay.py tests/test_replayed_candidate_ranking.py tests/test_guardrail_diff.py --junitxml=scan-validation/tests.xml
+          python -m pytest -q tests/test_unified_scan_remediation.py tests/test_scan_relevance.py tests/test_exact_replay.py tests/test_replayed_candidate_ranking.py tests/test_guardrail_diff.py --junitxml=scan-validation/tests.xml
           veriops benchmark --output scan-validation/synthetic-accuracy.json
       - name: Build and test candidate selection and scan filters
         working-directory: frontend
