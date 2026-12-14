@@ -316,3 +316,28 @@ def test_optional_resource_budgets_fail_closed():
         compare_profiles(before,{**head,"samples":[{"files":10,"skipped":0,"wall_ms":100} for _ in range(5)]},**kwargs)
     with pytest.raises(ValueError,match="Incomplete cache"):
         compare_profiles(before,{**head,"cache_payload_bytes":None},**kwargs)
+
+
+def test_phi_direct_call_binding_and_argument_negative_controls():
+    import ast,re
+    from veriops.taint import trace_phi
+    def scan(source):
+        return trace_phi(ast.parse(source),"src/service.py",re.compile(r"^patient_id$"),{"info"},set())
+    base="def helper(value):\n    logger.info(value)\n"
+    positive=base+"@app.get('/fixture')\ndef route(patient_id):\n    helper(patient_id)\n"
+    rows=scan(positive)
+    assert len(rows)==1 and rows[0]["line"]==2
+    assert [node["line"] for node in rows[0]["taint_chain"]]==[4,5,2]
+    assert len(scan("def helper(*, value):\n    logger.info(value)\ndef route(patient_id):\n    helper(value=patient_id)\n"))==1
+    for body in (
+        "def route(patient_id, helper):\n    helper(patient_id)\n",
+        "def route(patient_id):\n    helper = other\n    helper(patient_id)\n",
+        "def route(patient_id):\n    helper(*patient_id)\n",
+        "def route(patient_id):\n    helper(value=patient_id, **extra)\n",
+        "def route(patient_id):\n    helper(patient_id, value=patient_id)\n",
+        "def route(patient_id):\n    helper(unknown=patient_id)\n",
+        "def route(patient_id):\n    helper(patient_id)\nhelper = replacement\n",
+        "def route(patient_id):\n    helper(patient_id)\nfrom other import *\n",
+    ):
+        assert scan(base+body)==[],body
+    assert scan("def helper(value, /):\n    logger.info(value)\ndef route(patient_id):\n    helper(value=patient_id)\n")==[]
