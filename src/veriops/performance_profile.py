@@ -5,10 +5,10 @@ from .projects import inventory,revision
 from .policy_cache import PolicyCache
 from .policy_engine import load_packs
 
-def profile(root,iterations=3):
+def profile(root,iterations=3,ref=None):
     if type(iterations) is not int or not 1<=iterations<=5:raise ValueError("Iterations must be 1–5.")
     import platform
-    ref=revision(root);rules=load_packs();cache=PolicyCache()
+    ref=ref or revision(root);rules=load_packs();cache=PolicyCache()
     results=[]
     for i in range(iterations):
         start=time.perf_counter();cpu=time.process_time()

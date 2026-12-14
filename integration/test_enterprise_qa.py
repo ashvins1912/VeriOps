@@ -25,13 +25,16 @@ def test_real_qa_lifecycle(tmp_path):
     subprocess.run(["git","-C",str(root),"add","."],check=True)
     subprocess.run(["git","-C",str(root),"-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","qa source"],check=True)
     sha=subprocess.check_output(["git","-C",str(root),"rev-parse","HEAD"],text=True).strip()
-    store=Store(DSN)
+    store=Store(DSN,repository_root=tmp_path)
     store.initialize()
     tenant_a,tenant_b=str(uuid4()),str(uuid4())
     operator,viewer,other=(secrets.token_urlsafe(40) for _ in range(3))
     store.provision(tenant_a,"operator",operator)
     store.provision(tenant_a,"viewer",viewer)
     store.provision(tenant_b,"operator",other)
+    browser_admin,browser_qa=(secrets.token_urlsafe(40) for _ in range(2))
+    store.provision(tenant_a,"admin",browser_admin)
+    store.provision(tenant_a,"qa",browser_qa)
     project=store.register(tenant_a,"QA source",root,repo_name="example/qa",installation_id=12345)
     secret=secrets.token_hex(32)
     app=create_app(store,secret)
@@ -135,7 +138,9 @@ def test_real_qa_lifecycle(tmp_path):
                     assert sha in json.dumps(evidence.model_dump())
         asyncio.run(exercise_mcp())
         if os.environ.get("VERIOPS_QA_BROWSER")=="1":
-            subprocess.run(["node","frontend/qa_enterprise.mjs"],env={**os.environ,"VERIOPS_API_URL":api_url,"VERIOPS_API_TOKEN":operator,"VERIOPS_QA_PROJECT":project,"VERIOPS_QA_REVISION":sha},check=True,timeout=90)
+            (tmp_path/tenant_a).mkdir()
+            subprocess.run(["git","clone","--no-local","-q",str(root),str(tmp_path/tenant_a/"browser-import")],check=True)
+            subprocess.run(["node","frontend/qa_enterprise.mjs"],env={**os.environ,"VERIOPS_API_URL":api_url,"VERIOPS_API_TOKEN":operator,"VERIOPS_QA_ADMIN_TOKEN":browser_admin,"VERIOPS_QA_QA_TOKEN":browser_qa,"VERIOPS_QA_VIEWER_TOKEN":viewer,"VERIOPS_QA_PROJECT":project,"VERIOPS_QA_REVISION":sha},check=True,timeout=90)
     finally:
         server.should_exit=True
         thread.join(timeout=10)
@@ -308,7 +313,7 @@ def test_oidc_mapped_principal_is_scoped_and_revocable_by_configuration(tmp_path
     token=jwt.encode(claims,key,algorithm="RS256",headers={"kid":"qa","typ":"at+jwt"})
     with TestClient(create_app(store)) as client:
         headers={"Authorization":"Bearer "+token}
-        assert client.get("/v1/me",headers=headers).json()=={"tenant_id":tenant,"role":"viewer"}
+        assert client.get("/v1/me",headers=headers).json()=={"tenant_id":tenant,"role":"viewer","permissions":["read"],"import_enabled":False,"remote_import_enabled":False}
         response=client.post("/v1/runs",headers={**headers,"Idempotency-Key":"qa"},json={"project_id":"other","revision":"a"*40})
         assert response.status_code==403
     store.oidc=OidcVerifier({**config,"principals":[]})
@@ -644,3 +649,119 @@ def test_actual_concurrent_scan_workload(tmp_path,monkeypatch):
     if path:
         output=Path(path);output.parent.mkdir(parents=True,exist_ok=True)
         output.write_text(json.dumps(report,indent=2,sort_keys=True)+"\n")
+
+
+def test_enterprise_role_import_and_access_lifecycle(tmp_path,monkeypatch):
+    from fastapi.testclient import TestClient
+    from veriops.enterprise import Store,create_app,work_once
+    tenant,other=str(uuid4()),str(uuid4())
+    store=Store(DSN,repository_root=tmp_path);store.initialize()
+    tokens={role:secrets.token_urlsafe(40) for role in ("admin","qa","operator","viewer")}
+    for role,token in tokens.items():store.provision(tenant,role,token)
+    outside=secrets.token_urlsafe(40);store.provision(other,"admin",outside)
+    root=tmp_path/tenant/"service";root.mkdir(parents=True)
+    subprocess.run(["git","init","-q",str(root)],check=True)
+    (root/"app.py").write_text("def answer():\n    return 42\n")
+    subprocess.run(["git","-C",str(root),"add","."],check=True)
+    subprocess.run(["git","-C",str(root),"-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","fixture"],check=True)
+    ref=subprocess.check_output(["git","-C",str(root),"rev-parse","HEAD"],text=True).strip()
+    (tmp_path/other).mkdir()
+    (tmp_path/other/"linked").symlink_to(root,target_is_directory=True)
+    headers=lambda token:{"Authorization":"Bearer "+token,"Idempotency-Key":"role-"+uuid4().hex}
+    body={"name":"Role fixture","checkout":"service"}
+    with TestClient(create_app(store)) as client:
+        assert client.get("/v1/me",headers=headers("invalid")).status_code==401
+        for role,token in tokens.items():
+            me=client.get("/v1/me",headers=headers(token)).json()
+            assert me["role"]==role and me["tenant_id"]==tenant
+            assert ("manage_keys" in me["permissions"])==(role=="admin")
+            assert ("scan" in me["permissions"])==(role!="viewer")
+        for role in ("qa","operator","viewer"):
+            assert client.post("/v1/projects/import",json=body,headers=headers(tokens[role])).status_code==403
+            assert client.get("/v1/admin/keys",headers=headers(tokens[role])).status_code==403
+        for path in ("../"+tenant+"/service","linked",str(root)):
+            assert client.post("/v1/projects/import",json={"name":"Refused","checkout":path},headers=headers(outside)).status_code==400
+        admin=headers(tokens["admin"])
+        imported=client.post("/v1/projects/import",json=body,headers=admin)
+        assert imported.status_code==201,imported.text
+        project=imported.json()["id"]
+        assert imported.json()["revision"]==ref and "root" not in imported.json()
+        assert client.post("/v1/projects/import",json=body,headers=admin).status_code==409
+        assert client.get("/v1/projects",headers=headers(outside)).json()==[]
+        payload={"project_id":project,"revision":ref}
+        assert client.post("/v1/runs",json=payload,headers=headers(tokens["viewer"])).status_code==403
+        assert client.post("/v1/runs",json=payload,headers=headers(outside)).status_code==404
+        qa=headers(tokens["qa"])
+        scan=client.post("/v1/runs",json=payload,headers=qa);assert scan.status_code==202
+        ident=scan.json()["id"]
+        assert client.post("/v1/runs",json=payload,headers=qa).json()["id"]==ident
+        assert work_once(store)
+        assert client.get("/v1/runs/"+ident,headers=headers(tokens["viewer"])).json()["status"]=="scanned"
+        assert client.get("/v1/runs/"+ident,headers=headers(outside)).status_code==404
+        for role in ("admin","operator"):
+            r=client.post("/v1/runs",json=payload,headers=headers(tokens[role]));assert r.status_code==202
+            run=r.json()["id"]
+            assert client.post("/v1/runs/"+run+"/cancel",headers=headers(tokens["viewer"])).status_code==403
+            assert client.post("/v1/runs/"+run+"/cancel",headers=qa).json()["status"]=="blocked"
+        assert client.get("/v1/projects/"+project+"/approval",params={"revision":ref},headers=headers(outside)).status_code==404
+        assert not client.get("/v1/projects/"+project+"/approval",params={"revision":ref},headers=qa).json()["approved"]
+        assert client.post("/v1/candidate-runs",json=payload,headers=qa).status_code==409
+        assert client.post("/v1/admin/keys",json={"role":"admin"},headers=admin).status_code==400
+        before=client.get("/v1/admin/keys",headers=admin).json()
+        issued=client.post("/v1/admin/keys",json={"role":"qa"},headers=admin);assert issued.status_code==201
+        new_token=issued.json()["token"]
+        assert client.get("/v1/me",headers=headers(new_token)).json()["role"]=="qa"
+        after=client.get("/v1/admin/keys",headers=admin).json()
+        assert all(set(k)=={"key_id","role","created_at"} for k in after)
+        new_id=next(k["key_id"] for k in after if k["key_id"] not in {v["key_id"] for v in before})
+        assert client.delete("/v1/admin/keys/"+new_id,headers=headers(outside)).status_code==404
+        assert client.delete("/v1/admin/keys/"+new_id,headers=qa).status_code==403
+        assert client.delete("/v1/admin/keys/"+new_id,headers=admin).status_code==200
+        assert client.get("/v1/me",headers=headers(new_token)).status_code==401
+        admin_id=next(k["key_id"] for k in before if k["role"]=="admin")
+        assert client.delete("/v1/admin/keys/"+admin_id,headers=admin).status_code==404
+        from veriops.enterprise_lab import OPERATIONS
+        for operation in OPERATIONS:
+            lab={**payload,"operation":operation}
+            if operation in ("impact-analysis","contract-diff"):lab["base"]=ref
+            if operation=="jira-verify":lab["spec"]="AC-1: verify answer"
+            if operation=="incident-guard":lab["spec"]="app.py:1"
+            result=client.post("/v1/qa-lab",json=lab,headers=qa)
+            assert result.status_code==200,(operation,result.status_code,result.text[:1000])
+            assert result.json()["operation"]==operation and result.json()["revision"]==ref
+            assert "result" in result.json()
+        lab={**payload,"operation":"defects"}
+        assert client.post("/v1/qa-lab",json=lab,headers=headers(tokens["viewer"])).status_code==403
+        assert client.post("/v1/qa-lab",json=lab,headers=headers(outside)).status_code==404
+        assert client.post("/v1/qa-lab",json={**lab,"revision":"0"*40},headers=qa).status_code==400
+        assert client.post("/v1/qa-lab",json={**lab,"operation":"load-test"},headers=qa).status_code==400
+        remote={"name":"Remote fixture","url":"https://github.com/example/fixture","branch":"main"}
+        monkeypatch.delenv("VERIOPS_ENTERPRISE_REMOTE_IMPORT",raising=False)
+        assert client.post("/v1/projects/import-remote",json=remote,headers=admin).status_code==409
+        assert client.post("/v1/projects/import-remote",json=remote,headers=qa).status_code==403
+        monkeypatch.setenv("VERIOPS_ENTERPRISE_REMOTE_IMPORT","1")
+        assert client.post("/v1/projects/import-remote",json={**remote,"url":"http://127.0.0.1/x"},headers=admin).status_code==400
+        invalid_token="synthetic-secret-"+("x"*4100)
+        rejected=client.post("/v1/projects/import-remote",json={**remote,"access_token":invalid_token},headers=admin)
+        assert rejected.status_code==422 and "synthetic-secret-" not in rejected.text
+        # Simulate only the outbound transport with a real synthetic Git checkout;
+        # actual public TLS/DNS/credential behavior is covered by connector tests,
+        # not by this enterprise registration regression.
+        from veriops import git_connector
+        def resolve(url):
+            assert url==remote["url"]
+            return git_connector.Remote(url,"github.com",443,"https","github",("8.8.8.8",))
+        def checkout(origin,target,kind,branch,mode,token,username):
+            assert origin.url==remote["url"] and kind=="branch" and branch=="main" and mode=="shallow"
+            assert token=="synthetic-read-token"
+            subprocess.run(["git","clone","--no-local","--depth","1","-q",str(root),str(target)],check=True,timeout=30)
+            return branch,ref,"shallow"
+        monkeypatch.setattr(git_connector,"validate_remote",resolve)
+        monkeypatch.setattr(git_connector,"checkout_ref",checkout)
+        result=client.post("/v1/projects/import-remote",json={**remote,"access_token":"synthetic-read-token"},headers=admin)
+        assert result.status_code==201,result.text
+        assert result.json()["revision"]==ref and "root" not in result.json()
+        assert "synthetic-read-token" not in result.text
+        assert client.get("/v1/projects",headers=headers(outside)).json()==[]
+        assert any(p["id"]==result.json()["id"] for p in client.get("/v1/projects",headers=qa).json())
+

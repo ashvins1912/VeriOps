@@ -2,9 +2,9 @@
 import re
 from .tracked import tracked
 from .security import redact_data
-def incident_guard(root,incident):
+def incident_guard(root,incident,ref=None):
     if not isinstance(incident,str) or not 1<=len(incident)<=100000:raise ValueError("Bounded incident description required.")
-    ref,items,skipped=tracked(root,select=lambda p:p.endswith((".py",".java",".ts",".js",".tsx",".kt")))
+    ref,items,skipped=tracked(root,ref=ref,select=lambda p:p.endswith((".py",".java",".ts",".js",".tsx",".kt")))
     refs=[]
     for path,_ in items:
         if path in incident or re.search(r"(?<![\w.])"+re.escape(path.rsplit("/",1)[-1])+r":\d+",incident):

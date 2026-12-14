@@ -1,56 +1,120 @@
-import React, {useEffect,useState} from 'react';
+import React,{useEffect,useRef,useState} from 'react';
 import {download} from './api.js';
-const fmt=value=>value?new Date(value).toLocaleString():'—';
-const pretty=value=>JSON.stringify(value,null,2);
+const fmt=v=>v?new Date(v).toLocaleString():'—';
+const pretty=v=>JSON.stringify(v,null,2);
+const roles={admin:'Administrator',qa:'QA engineer',operator:'Operator',viewer:'Viewer'};
 function Status({value}){return <span className={'status '+value}><i/>{value}</span>}
 async function request(token,path,options={}){
-  const response=await fetch('/v1'+path,{...options,cache:'no-store',headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{}),...options.headers}});
-  const body=await response.json().catch(()=>null);
-  if(!response.ok)throw new Error(typeof body?.detail==='string'?body.detail:'Request failed ('+response.status+')');
-  return body;
+  const r=await fetch('/v1'+path,{...options,signal:options.signal?options.signal:AbortSignal.timeout(30000),cache:'no-store',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token,...options.headers}});
+  const body=await r.json().catch(()=>null);
+  if(!r.ok){const e=new Error(typeof body?.detail==='string'?body.detail:'Request failed ('+r.status+')');e.status=r.status;throw e}
+  if(body===null)throw Error('Invalid API response');return body;
+}
+const SSO_KEY='veriops-pkce-request';
+const base64url=bytes=>btoa(String.fromCharCode(...bytes)).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
+const random=()=>base64url(crypto.getRandomValues(new Uint8Array(32)));
+async function ssoConfig(){
+  const r=await fetch('/v1/sso/config',{cache:'no-store',signal:AbortSignal.timeout(10000)});
+  if(!r.ok)throw Error('SSO unavailable');
+  const c=await r.json();
+  if(c.enabled&&c.redirect_uri!==location.origin+'/enterprise')throw Error('SSO redirect configuration does not match this workspace.');
+  return c;
+}
+async function startSso(c){
+  const state=random(),verifier=random(),challenge=base64url(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier))));
+  sessionStorage.setItem(SSO_KEY,JSON.stringify({state,verifier,created:Date.now(),client:c.client_id,redirect:c.redirect_uri}));
+  const url=new URL(c.authorization_endpoint);
+  url.search=new URLSearchParams({client_id:c.client_id,redirect_uri:c.redirect_uri,response_type:'code',scope:c.scope,state,code_challenge:challenge,code_challenge_method:'S256'}).toString();
+  location.assign(url.href);
+}
+async function completeSso(c,params){
+  const stored=sessionStorage.getItem(SSO_KEY);sessionStorage.removeItem(SSO_KEY);
+  const saved=JSON.parse(stored||'null');
+  if(!c.enabled||!saved||params.getAll('code').length!==1||params.getAll('state').length!==1||params.has('error')||params.get('state')!==saved.state||saved.client!==c.client_id||saved.redirect!==c.redirect_uri||Date.now()-saved.created>300000||Date.now()<saved.created||!/^[A-Za-z0-9_-]{43}$/.test(saved.verifier))throw Error('SSO request expired or invalid. Start again.');
+  const code=params.get('code');
+  if(!code||code.length>4096)throw Error('Invalid authorization response.');
+  const r=await fetch(c.token_endpoint,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({grant_type:'authorization_code',client_id:c.client_id,redirect_uri:c.redirect_uri,code,code_verifier:saved.verifier}),credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',cache:'no-store',signal:AbortSignal.timeout(20000)});
+  if(!r.ok)throw Error('SSO token exchange failed.');
+  const data=await r.json();
+  if(typeof data.access_token!=='string'||data.access_token.length>8192||String(data.token_type).toLowerCase()!=='bearer')throw Error('SSO did not return a supported access token.');
+  return data.access_token;
 }
 export default function EnterpriseApp(){
-  const [input,setInput]=useState('');
-  const [token,setToken]=useState('');
-  const [identity,setIdentity]=useState(null);
-  const [projects,setProjects]=useState([]);
-  const [runs,setRuns]=useState([]);
-  const [events,setEvents]=useState([]);
-  const [project,setProject]=useState('');
-  const [revision,setRevision]=useState('');
-  const [selected,setSelected]=useState('');
-  const [detail,setDetail]=useState(null);
-  const [error,setError]=useState('');
-  const [busy,setBusy]=useState(false);
+  const [session,setSession]=useState(null),[input,setInput]=useState(''),[loginError,setLoginError]=useState(''),[busy,setBusy]=useState(false);
+  const loginEpoch=useRef(0),ssoStarted=useRef(false);
+  const [sso,setSso]=useState(null);
   useEffect(()=>{
-    if(!token)return;
-    let stop=false,timer;
-    async function refresh(){
-      try{
-        const [me,p,r,e]=await Promise.all([request(token,'/me'),request(token,'/projects'),request(token,'/runs'),request(token,'/events')]);
-        const d=selected?await request(token,'/runs/'+encodeURIComponent(selected)):null;
-        if(stop)return;
-        setIdentity(me);setProjects(p);setRuns(r);setEvents(e);setDetail(d);setError('');
-      }catch(err){if(!stop){setError(err.message);setIdentity(null);setProjects([]);setRuns([]);setEvents([]);setDetail(null);}}
-      finally{if(!stop)timer=setTimeout(refresh,2500);}
-    }
-    refresh();return()=>{stop=true;clearTimeout(timer)};
-  },[token,selected]);
-  function login(e){e.preventDefault();setToken(input.trim());setInput('');setIdentity(null);setProjects([]);setRuns([]);setEvents([]);setSelected('');setDetail(null);setProject('');setRevision('');setError('');}
-  function choose(e){setProject(e.target.value);setRevision(projects.find(p=>p.id===e.target.value)?.revision||'');}
-  async function scan(e){
-    e.preventDefault();setBusy(true);setError('');
-    try{const job=await request(token,'/runs',{method:'POST',headers:{'Idempotency-Key':crypto.randomUUID()},body:JSON.stringify({project_id:project,revision})});setSelected(job.id);}
-    catch(err){setError(err.message);}finally{setBusy(false);}
+    if(ssoStarted.current)return;ssoStarted.current=true;
+    const params=new URLSearchParams(location.search),callback=params.has('code')||params.has('state')||params.has('error');
+    if(callback){history.replaceState(null,'',location.pathname);setBusy(true)}
+    const epoch=loginEpoch.current;
+    (async()=>{try{const config=await ssoConfig();setSso(config);
+      if(callback){const token=await completeSso(config,params),me=await request(token,'/me');if(epoch===loginEpoch.current)setSession({token,me})}
+    }catch(e){if(callback)setLoginError('Single sign-on failed. Start again or use an issued access token.')}
+    finally{if(callback)setBusy(false)}})();
+  },[]);
+  async function ssoLogin(){setBusy(true);setLoginError('');try{await startSso(sso)}catch(e){setBusy(false);setLoginError('Unable to start single sign-on.')}}
+  async function login(e){
+    e.preventDefault();const epoch=++loginEpoch.current;setBusy(true);setLoginError('');
+    try{const token=input.trim(),me=await request(token,'/me');if(epoch===loginEpoch.current){setSession({token,me});setInput('')}}
+    catch(err){if(epoch===loginEpoch.current)setLoginError(err.message)}
+    finally{if(epoch===loginEpoch.current)setBusy(false)}
   }
+  if(session)return <Workspace session={session} signOut={message=>{loginEpoch.current++;setSession(null);setInput('');setLoginError(typeof message==='string'?message:'')}}/>;
+  return <div className="enterprise-login"><section className="enterprise-intro"><div className="brand"><div className="mark">V</div><div>VeriOps<small>ENTERPRISE CONTROL PLANE</small></div></div><div><p className="eyebrow">SECURE SOFTWARE OPERATIONS</p><h1>From repository to verified evidence.</h1><p>Import approved projects, analyze committed source, review findings and track scoped QA verification in one tenant workspace.</p><div className="enterprise-role-grid">{Object.entries(roles).map(([k,v])=><div key={k}><strong>{v}</strong><small>{{admin:'Projects and access',qa:'Scan and verification',operator:'Repository operations',viewer:'Read and export'}[k]}</small></div>)}</div></div><small>Immutable revisions · Tenant boundaries · No automatic production mutations</small></section><main className="enterprise-signin"><section className="panel"><p className="eyebrow">WORKSPACE ACCESS</p><h2>Sign in to VeriOps</h2><p className="muted">Use an issued API token or configured OIDC access token. Your role is determined by the server.</p><form className="proposal-form" onSubmit={login}><label htmlFor="enterprise-token">Access token<input id="enterprise-token" type="password" required autoComplete="off" value={input} onChange={e=>setInput(e.target.value)}/></label><button className="primary" disabled={busy||!input.trim()}>{busy?'Signing in…':'Sign in'}</button></form>{sso?.enabled&&<button type="button" disabled={busy} onClick={ssoLogin}>Continue with single sign-on</button>}{loginError&&<div role="alert" className="alert">{loginError}</div>}<small>Tokens stay in memory; refreshing or signing out clears the session. Ask your administrator for access.</small></section></main></div>
+}
+function Workspace({session,signOut}){
+  const {token,me}=session;
+  const [tab,setTab]=useState('Overview'),[projects,setProjects]=useState([]),[runs,setRuns]=useState([]),[events,setEvents]=useState([]),[keys,setKeys]=useState([]),[project,setProject]=useState(''),[revision,setRevision]=useState(''),[selected,setSelected]=useState(''),[detail,setDetail]=useState(null),[approval,setApproval]=useState(null),[name,setName]=useState(''),[checkout,setCheckout]=useState(''),[keyRole,setKeyRole]=useState('qa'),[issued,setIssued]=useState(null),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false),[loaded,setLoaded]=useState(false),[refresh,setRefresh]=useState(0),[confirmCandidate,setConfirmCandidate]=useState(false);
+  const [remoteName,setRemoteName]=useState(''),[remoteUrl,setRemoteUrl]=useState(''),[remoteBranch,setRemoteBranch]=useState('main'),[remoteToken,setRemoteToken]=useState('');
+  const [labKind,setLabKind]=useState('defects'),[labBase,setLabBase]=useState(''),[labResult,setLabResult]=useState(null),[labSpec,setLabSpec]=useState('');
+  const alive=useRef(true),mutating=useRef(false);
+  useEffect(()=>{alive.current=true;return()=>{alive.current=false}},[]);
+  const can=p=>me.permissions?.includes(p);
+  const fail=e=>{if(e.status===401)signOut('Session expired or revoked. Sign in again.');else setError(e.message)};
+  useEffect(()=>{
+    let stop=false,timer;const controller=new AbortController();
+    async function tick(){
+      try{
+        const [p,r,e,k]=await Promise.all([request(token,'/projects',{signal:controller.signal}),request(token,'/runs',{signal:controller.signal}),request(token,'/events',{signal:controller.signal}),can('manage_keys')?request(token,'/admin/keys',{signal:controller.signal}):Promise.resolve([])]);
+        if(!stop){setProjects(p);setRuns(r);setEvents(e);setKeys(k);setLoaded(true)}
+      }catch(e){if(!stop)fail(e)}
+      finally{if(!stop)timer=setTimeout(tick,document.hidden?15000:2500)}
+    }
+    tick();return()=>{stop=true;controller.abort();clearTimeout(timer)};
+  },[token,refresh]);
+  useEffect(()=>{let stop=false,timer;const controller=new AbortController();setDetail(null);
+    if(selected){async function tick(){try{const d=await request(token,'/runs/'+encodeURIComponent(selected),{signal:controller.signal});if(!stop)setDetail(d)}catch(e){if(!stop)fail(e)}finally{if(!stop)timer=setTimeout(tick,2500)}}tick()}
+    return()=>{stop=true;controller.abort();clearTimeout(timer)};
+  },[token,selected,refresh]);
+  useEffect(()=>{let stop=false,timer;const c=new AbortController();setApproval(null);setConfirmCandidate(false);
+    if(project&&/^[a-f0-9]{40}$/.test(revision)){async function tick(){try{const a=await request(token,'/projects/'+encodeURIComponent(project)+'/approval?'+new URLSearchParams({revision}),{signal:c.signal});if(!stop)setApproval(a)}catch(e){if(!stop)fail(e)}finally{if(!stop)timer=setTimeout(tick,5000)}}tick()}
+    return()=>{stop=true;c.abort();clearTimeout(timer)};
+  },[token,project,revision,refresh]);
+  function choose(id){setProject(id);setRevision(projects.find(p=>p.id===id)?.revision||'');setApproval(null)}
+  async function action(fn){if(mutating.current)return;mutating.current=true;setBusy(true);setError('');setNotice('');try{await fn();if(alive.current)setRefresh(x=>x+1)}catch(e){if(alive.current)fail(e)}finally{mutating.current=false;if(alive.current)setBusy(false)}}
+  const post=(path,body,headers={})=>request(token,path,{method:'POST',body:JSON.stringify(body),headers});
+  function scan(candidate=false){if(!can(candidate?'candidate':'scan')||(candidate&&(!approval?.approved||!confirmCandidate)))return;action(async()=>{const job=await post(candidate?'/candidate-runs':'/runs',{project_id:project,revision},{'Idempotency-Key':crypto.randomUUID()});if(alive.current){setSelected(job.id);setTab('Audit runs');setNotice('Run queued. A configured worker will process it.');setConfirmCandidate(false)}})}
+  function importProject(e){e.preventDefault();action(async()=>{const p=await post('/projects/import',{name:name.trim(),checkout:checkout.trim()});if(alive.current){setProject(p.id);setRevision(p.revision);setName('');setCheckout('');setNotice('Project imported. Select an operation to begin.')}})}
+  function importRemote(e){e.preventDefault();const credential=remoteToken;setRemoteToken('');action(async()=>{const p=await request(token,'/projects/import-remote',{method:'POST',signal:AbortSignal.timeout(240000),body:JSON.stringify({name:remoteName.trim(),url:remoteUrl.trim(),branch:remoteBranch.trim(),access_token:credential||null})});if(alive.current){setProject(p.id);setRevision(p.revision);setRemoteName('');setRemoteUrl('');setNotice('Remote repository imported. Select an operation to begin.')}})}
+  function runLab(e){e.preventDefault();setLabResult(null);action(async()=>{const data=await post('/qa-lab',{project_id:project,revision,operation:labKind,base:['impact-analysis','contract-diff'].includes(labKind)?labBase:null,spec:['jira-verify','incident-guard'].includes(labKind)?labSpec:null});if(alive.current)setLabResult(data)})}
+  function issue(e){e.preventDefault();action(async()=>{const k=await post('/admin/keys',{role:keyRole});if(alive.current)setIssued(k)})}
+  function cancel(id){action(async()=>{await post('/runs/'+encodeURIComponent(id)+'/cancel',{});if(alive.current)setNotice('Cancellation requested.')})}
+  const nav=['Overview','Projects','Audit runs','Evidence','Audit trail',...(can('qa_lab')?['QA Lab']:[]),...(can('manage_keys')?['Access management']:[])];
   const map=detail?.result;
-  return <div className="shell"><aside className="sidebar"><div className="brand"><div className="mark">V</div><div>VeriOps<small>ENTERPRISE CONTROL PLANE</small></div></div><div className="workspace"><span>TENANT</span><strong>{identity?.tenant_id||'Not authenticated'}</strong><small>{identity?.role||'Connect your account'}</small></div><div className="side-bottom"><span className="local-dot"/> Read-only worker<p>Execution and publication require separate approved verification workers.</p></div></aside>
-  <main><header className="top"><div><div className="eyebrow">TENANT-SCOPED / REPOSITORY SECURITY</div><h1>Audit operations</h1></div><Status value={identity?'online':'offline'}/></header>
-  <section className="panel"><h2>Connect workspace</h2><p className="muted">Enter an administrator-issued tenant token. Tokens remain in memory only.</p><form className="actions" onSubmit={login}><label htmlFor="enterprise-token">API token</label><input id="enterprise-token" type="password" required value={input} autoComplete="off" onChange={e=>setInput(e.target.value)}/><button className="primary">Connect</button><button type="button" onClick={()=>{setToken('');setIdentity(null);setProjects([]);setRuns([]);setEvents([]);setSelected('');setDetail(null);setProject('');setRevision('');setError('')}}>Disconnect</button></form></section>
-  {error&&<div className="alert" role="alert">{error}</div>}
-  {identity&&<><section className="panel"><h2>Registered repositories</h2>{!projects.length?<div className="empty">No repositories registered. Ask your administrator to connect a real Git checkout.</div>:<form className="proposal-form" onSubmit={scan}><label>Repository<select aria-label="Repository" required value={project} onChange={choose}><option value="">Choose repository</option>{projects.map(p=><option value={p.id} key={p.id}>{p.name}</option>)}</select></label><label>Immutable commit SHA<input value={revision} onChange={e=>setRevision(e.target.value)} required pattern="[a-f0-9]{40}"/></label><button className="primary" disabled={busy||identity.role!=='operator'||!project}>Queue repository scan</button></form>}</section>
-  <section className="panel"><h2>Audit runs</h2>{!runs.length?<div className="empty">No audits submitted.</div>:<div className="table-wrap"><table><thead><tr><th>Project</th><th>Revision</th><th>Trigger</th><th>Status</th><th>Created</th><th>Evidence</th></tr></thead><tbody>{runs.map(r=><tr key={r.id}><td>{projects.find(p=>p.id===r.project_id)?.name||r.project_id}</td><td><code>{r.revision.slice(0,12)}</code></td><td>{r.trigger}{r.pr_number?' #'+r.pr_number:''}</td><td><Status value={r.status}/></td><td>{fmt(r.created_at)}</td><td><button onClick={()=>{setSelected(r.id);setDetail(null)}}>Inspect</button></td></tr>)}</tbody></table></div>}</section>
-  {detail&&<section className="panel"><div className="section-head"><h2>Audit evidence</h2><Status value={detail.status}/></div><p className="muted"><code>{detail.revision}</code></p>{detail.error&&<div className="alert">{detail.error}</div>}{map&&<><p className="muted">{map.coverage}</p><div className="stats">{[['Files',map.scanned_files],['Routes',map.routes?.length],['Models',map.database_models?.length],['Review leads',map.findings?.length]].map(([label,value])=><div className="stat" key={label}><span>{label}</span><strong>{value??'—'}</strong></div>)}</div><div className="actions"><button onClick={()=>download('system-map.json',pretty(map))}>Export system map</button><button onClick={()=>download('run-'+detail.id+'.json',pretty(detail))}>Export evidence</button></div><h3>Review leads (not confirmed vulnerabilities)</h3>{map.findings?.length?map.findings.map((f,i)=><article key={i} className="finding"><strong>{f.rule}</strong><p>{f.summary}</p><code>{f.file}:{f.line}</code></article>):<div className="empty">No matching static leads. This is not a security certification.</div>}<details><summary>Full source inventory</summary><pre className="diff">{pretty(map)}</pre></details></>}</section>}
-  <section className="panel"><h2>Audit trail</h2><div className="table-wrap"><table><thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Subject</th></tr></thead><tbody>{events.map(e=><tr key={e.id}><td>{fmt(e.created_at)}</td><td>{e.actor}</td><td>{e.action}</td><td><code>{e.subject}</code></td></tr>)}</tbody></table></div></section></>}
-  <footer>VeriOps · Real committed source · Tenant-scoped evidence · No autonomous production changes</footer></main></div>
+  const stats=[['Projects',projects.length],['Queued',runs.filter(r=>r.status==='queued').length],['Running',runs.filter(r=>r.status==='running').length],['Scanned',runs.filter(r=>r.status==='scanned').length]];
+  function inspect(id){setSelected(id);setTab('Evidence')}
+  return <div className="shell enterprise-shell"><a className="skip-link" href="#enterprise-main">Skip to workspace</a><aside className="sidebar"><div className="brand"><div className="mark">V</div><div>VeriOps<small>ENTERPRISE WORKSPACE</small></div></div><div className="workspace"><span>TENANT</span><strong>{me.tenant_id}</strong><small>{roles[me.role]||me.role}</small></div><nav aria-label="Workspace navigation">{nav.map((n,i)=><button key={n} className={'nav '+(tab===n?'active':'')} aria-current={tab===n?'page':undefined} onClick={()=>{setTab(n);if(n!=='Access management')setIssued(null)}}><span className="nav-index">0{i+1}</span>{n}</button>)}</nav><div className="side-bottom"><p>Role-scoped access · Immutable source</p><button onClick={()=>signOut()}>Sign out</button></div></aside>
+  <main id="enterprise-main"><header className="top"><div><p className="eyebrow">TENANT WORKSPACE / {roles[me.role]||me.role}</p><h1>{tab}</h1></div><Status value={loaded?'online':'connecting'}/></header>
+  {error&&<div className="alert" role="alert">{error}<button onClick={()=>setError('')}>Dismiss</button></div>}{notice&&<p className="enterprise-notice" role="status">{notice}</p>}
+  {tab==='Overview'&&<><section className="hero"><div><p className="eyebrow">CONTROL PLANE</p><h2>Manage your verification lifecycle</h2><p>Analyze real Git revisions, monitor worker status and inspect scoped evidence. Candidate execution requires separate administrator approval.</p></div><button className="primary" onClick={()=>setTab('Projects')}>Open projects</button></section><div className="stats">{stats.map(([l,v])=><div className="stat" key={l}><span>{l}</span><strong>{loaded?v:'—'}</strong></div>)}</div><section className="panel"><h2>Available operations</h2><div className="enterprise-role-grid">{(me.permissions||[]).map(p=><div key={p}><strong>{p.replaceAll('_',' ')}</strong></div>)}</div></section></>}
+  {tab==='Projects'&&<><section className="panel"><h2>Registered repositories</h2><p className="muted">Select a project and its immutable commit to scan or verify.</p>{!projects.length?<div className="empty">No repositories registered. {can('import')?'Import a provisioned checkout below.':'Ask your administrator to import one.'}</div>:<form className="proposal-form" onSubmit={e=>{e.preventDefault();scan()}}><label>Repository<select aria-label="Repository" required value={project} onChange={e=>choose(e.target.value)}><option value="">Choose repository</option>{projects.map(p=><option value={p.id} key={p.id}>{p.name}</option>)}</select></label><label>Immutable commit SHA<input value={revision} onChange={e=>setRevision(e.target.value)} required pattern="[a-f0-9]{40}"/></label>{can('scan')&&<button className="primary" disabled={busy||!project||!/^[a-f0-9]{40}$/.test(revision)}>Queue repository scan</button>}{!can('scan')&&<p className="muted">Viewer access: inspect projects and existing evidence.</p>}{can('candidate')&&<div className="enterprise-operation"><h3>Scoped candidate verification</h3><p className="muted">{approval?.approved?'Approved for this revision and configured image.':approval?.enabled?'Awaiting local administrator approval for this exact revision.':'Candidate worker is not enabled or select a valid project.'}</p><label className="consent"><input type="checkbox" checked={confirmCandidate} disabled={!approval?.approved} onChange={e=>setConfirmCandidate(e.target.checked)}/>Run only in the approved isolated verification environment</label><button type="button" disabled={busy||!approval?.approved||!confirmCandidate} onClick={()=>scan(true)}>Queue candidate verification</button></div>}</form>}</section>
+  {can('import')&&<section className="panel"><h2>Import project</h2><p className="muted">Register a standalone Git checkout already provisioned under your tenant’s server repository directory. No arbitrary filesystem access.</p><form className="proposal-form" onSubmit={importProject}><label>Project name<input required maxLength={120} value={name} onChange={e=>setName(e.target.value)}/></label><label>Relative checkout path<input required maxLength={512} placeholder="team/service" value={checkout} onChange={e=>setCheckout(e.target.value)}/></label><button className="primary" disabled={busy||!me.import_enabled}>Import project</button>{!me.import_enabled&&<p className="muted">Server repository root must be configured first.</p>}</form></section>}</>}
+  {tab==='Projects'&&can('import')&&<section className="panel"><h2>Import remote Git repository</h2><p className="muted">Read-only shallow HTTPS checkout from GitHub, GitLab or Bitbucket. Private repositories require a short-lived read-only credential. Server-side disk quotas and import enablement are required.</p><form className="proposal-form" onSubmit={importRemote}><label>Remote project name<input required maxLength={120} value={remoteName} onChange={e=>setRemoteName(e.target.value)}/></label><label>Repository HTTPS URL<input type="url" required maxLength={2048} value={remoteUrl} placeholder="https://github.com/owner/repository" onChange={e=>setRemoteUrl(e.target.value)}/></label><label>Branch<input required maxLength={128} value={remoteBranch} onChange={e=>setRemoteBranch(e.target.value)}/></label><label>Read-only Git access token (optional)<input type="password" autoComplete="off" maxLength={4096} value={remoteToken} onChange={e=>setRemoteToken(e.target.value)}/></label><button className="primary" disabled={busy||!me.remote_import_enabled}>Import remote repository</button>{!me.remote_import_enabled&&<small>Remote import is disabled by the server administrator.</small>}</form></section>}
+  {tab==='QA Lab'&&can('qa_lab')&&<section className="panel"><h2>Committed-source QA Lab</h2><p className="muted">Analyze the selected immutable revision. Active network testing and host execution are not exposed in the multi-tenant control plane.</p><form className="proposal-form" onSubmit={runLab}><label>QA repository<select required value={project} onChange={e=>{choose(e.target.value);setLabResult(null)}}><option value="">Choose repository</option>{projects.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label><label>QA revision<input required pattern="[a-f0-9]{40}" value={revision} onChange={e=>{setRevision(e.target.value);setLabResult(null)}}/></label><label>QA operation<select value={labKind} onChange={e=>{setLabKind(e.target.value);setLabResult(null)}}>{Object.entries({'defects':'Defect analysis','compliance':'Compliance inventory','semantic-index':'Semantic index','impact-analysis':'Impact analysis','contract-diff':'Contract compatibility','supply-chain':'Supply chain (offline)','aibom':'AI bill of materials','migrations':'Migration analysis','topology':'Architecture topology','benchmark':'Built-in accuracy benchmark','integration-gaps':'Integration gap analysis','declared-contracts':'Declared service contracts','performance-profile':'Static analysis performance','runtime-shield':'Runtime security templates','jira-verify':'Offline requirements verification','incident-guard':'Incident regression planning'}).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>{['impact-analysis','contract-diff'].includes(labKind)&&<label>Base commit<input required pattern="[a-f0-9]{40}" value={labBase} onChange={e=>setLabBase(e.target.value)}/></label>}{['jira-verify','incident-guard'].includes(labKind)&&<label>{labKind==='jira-verify'?'Acceptance criteria (AC-1, AC-2…)':'Redacted incident description'}<textarea required maxLength={100000} value={labSpec} onChange={e=>setLabSpec(e.target.value)}/></label>}<button className="primary" disabled={busy||!project||!/^[a-f0-9]{40}$/.test(revision)}>Run QA analysis</button></form>{labResult&&<div className="enterprise-operation"><h3>QA evidence</h3><p><code>{labResult.revision}</code></p><button onClick={()=>download(labResult.operation+'.json',pretty(labResult))}>Export QA evidence</button><pre className="diff">{pretty(labResult.result)}</pre></div>}<p className="muted">For approved candidate verification, use Projects. These static review leads are not security certification.</p></section>}
+  {tab==='Audit runs'&&<section className="panel"><h2>Audit runs</h2>{!runs.length?<div className="empty">No audits submitted.</div>:<div className="table-wrap"><table><thead><tr><th>Project</th><th>Revision</th><th>Operation</th><th>Status</th><th>Created</th><th>Actions</th></tr></thead><tbody>{runs.map(r=><tr key={r.id}><td>{projects.find(p=>p.id===r.project_id)?.name||r.project_id}</td><td><code>{r.revision.slice(0,12)}</code></td><td>{r.kind||'scan'}</td><td><Status value={r.status}/>{r.cancel_requested&&<small> Cancellation requested</small>}</td><td>{fmt(r.created_at)}</td><td><div className="actions"><button onClick={()=>inspect(r.id)}>Inspect</button>{can('cancel')&&['queued','running'].includes(r.status)&&!r.cancel_requested&&<button disabled={busy} onClick={()=>cancel(r.id)}>Cancel</button>}</div></td></tr>)}</tbody></table></div>}</section>}
+  {tab==='Evidence'&&<section className="panel"><div className="section-head"><h2>Audit evidence</h2>{detail&&<Status value={detail.status}/>}</div><label className="enterprise-select">Run<select value={selected} onChange={e=>setSelected(e.target.value)}><option value="">Choose a run</option>{runs.map(r=><option key={r.id} value={r.id}>{projects.find(p=>p.id===r.project_id)?.name||r.project_id} · {r.kind} · {r.status} · {r.id.slice(0,8)}</option>)}</select></label>{detail?<><p className="muted"><code>{detail.revision}</code></p>{detail.error&&<div className="alert">{detail.error}</div>}<button onClick={()=>download('run-'+detail.id+'.json',pretty(detail))}>Export evidence</button>{map&&detail.kind==='candidate'?<><h3>Candidate verification result</h3><pre className="diff">{pretty(map)}</pre></>:map&&<><p className="muted">{map.coverage}</p><div className="stats">{[['Files',map.scanned_files],['Routes',map.routes?.length],['Models',map.database_models?.length],['Review leads',map.findings?.length]].map(([l,v])=><div className="stat" key={l}><span>{l}</span><strong>{v??'—'}</strong></div>)}</div><button onClick={()=>download('system-map.json',pretty(map))}>Export system map</button><h3>Review leads (not confirmed vulnerabilities)</h3>{map.findings?.length?map.findings.map((f,i)=><article key={i} className="finding"><strong>{f.rule}</strong><p>{f.summary}</p><code>{f.file}:{f.line}</code></article>):<div className="empty">No matching static leads. This is not a security certification.</div>}<details><summary>Full source inventory and policy evidence</summary><pre className="diff">{pretty(map)}</pre></details></>}</>:<div className="empty">{selected?'Loading evidence…':'Select a run to inspect evidence.'}</div>}</section>}
+  {tab==='Audit trail'&&<section className="panel"><h2>Audit trail</h2><button onClick={()=>download('audit-trail.json',pretty(events))}>Export audit trail</button><div className="table-wrap"><table><thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Subject</th></tr></thead><tbody>{events.map(e=><tr key={e.id}><td>{fmt(e.created_at)}</td><td>{e.actor}</td><td>{e.action}</td><td><code>{e.subject}</code></td></tr>)}</tbody></table></div></section>}
+  {tab==='Access management'&&can('manage_keys')&&<section className="panel"><h2>Tenant credentials</h2><p className="muted">Issue QA, operator or viewer access. Admin credentials are provisioned by the local administrator only. Raw tokens are shown once.</p><form className="proposal-form" onSubmit={issue}><label>Role<select value={keyRole} onChange={e=>setKeyRole(e.target.value)}>{['qa','operator','viewer'].map(r=><option key={r} value={r}>{roles[r]}</option>)}</select></label><button disabled={busy||!!issued} className="primary">Issue access token</button></form>{issued&&<div className="enterprise-operation"><strong>New {roles[issued.role]} credential</strong><input readOnly aria-label="Issued token" value={issued.token} onFocus={e=>e.target.select()}/><button onClick={()=>setIssued(null)}>Hide token permanently</button></div>}<div className="table-wrap"><table><thead><tr><th>Credential ID</th><th>Role</th><th>Created</th><th>Action</th></tr></thead><tbody>{keys.map(k=><tr key={k.key_id}><td><code>{k.key_id}</code></td><td>{roles[k.role]}</td><td>{fmt(k.created_at)}</td><td>{k.role!=='admin'&&<button disabled={busy} onClick={()=>{if(window.confirm('Revoke this credential?'))action(async()=>{await request(token,'/admin/keys/'+encodeURIComponent(k.key_id),{method:'DELETE'});setNotice('Credential revoked.')})}}>Revoke</button>}</td></tr>)}</tbody></table></div></section>}
+  <footer>VeriOps · Tenant-scoped evidence · No autonomous production changes</footer></main></div>
 }

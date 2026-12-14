@@ -1,5 +1,5 @@
 """Review-only restrictive runtime templates. Never deploy automatically."""
 from .projects import inventory
-def generate_shield(root):
-    snapshot=inventory(root)
+def generate_shield(root,ref=None):
+    snapshot=inventory(root,ref)
     return {"revision":snapshot["revision"],"status":"REVIEW_REQUIRED","network_policy":{"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy","metadata":{"name":"veriops-review-deny-all"},"spec":{"podSelector":{"matchLabels":{"veriops-protection":"approved"}}, "policyTypes":["Ingress","Egress"],"ingress":[],"egress":[]}},"seccomp_profile":{"defaultAction":"SCMP_ACT_ERRNO","architectures":["SCMP_ARCH_X86_64","SCMP_ARCH_AARCH64"],"syscalls":[]},"checklist":["Apply only in disposable staging after reviewing workload labels.","Deny-all templates intentionally block traffic and syscalls; derive reviewed minimum allow rules from measured runtime behavior.","Verify DNS, TLS, identity, dependency access, health checks and rollback before production deployment.","Prefer the runtime's maintained RuntimeDefault seccomp profile until a workload-specific profile is validated."],"coverage":"No syscall or network-flow evidence available; templates are restrictive scaffolds, not deployable workload policies."}
