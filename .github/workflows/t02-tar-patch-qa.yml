@@ -1,0 +1,96 @@
+name: T-02 pinned tar patch evaluation
+# Experimental QA only; never substitutes for required supply-chain security QA.
+on:
+  workflow_dispatch:
+  push:
+    branches: [orchestrator/t02-image-security]
+    paths: ['.github/workflows/t02-tar-patch-qa.yml']
+permissions:
+  contents: read
+jobs:
+  evaluate-runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        base: ['npm-11.21.3-tar-7.5.24']
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Generate isolated candidate Dockerfile
+        run: |
+          set -euo pipefail
+          mkdir -p runtime-evidence
+          printf '%s\n' "$GITHUB_SHA" > runtime-evidence/source-sha.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          source=Path('Dockerfile').read_text()
+          needle='WORKDIR /build'
+          if source.count(needle)!=1:raise SystemExit('Expected exactly one frontend workdir.')
+          # Exact tar archive integrity from two published lockfiles; the
+          # actual official registry metadata and downloaded bytes must agree.
+          # No floating dependencies, lifecycle scripts or version relabeling.
+          install=r'''RUN mkdir -p /tmp/veriops-tar-eval \
+           && node -e "(async()=>{const fs=require('node:fs');const crypto=require('node:crypto');const base='https://registry.npmjs.org/tar';const version='7.5.24';const url=base+'/-/tar-'+version+'.tgz';const integrity='sha512-to/OxuCk5DeVONcjjODT7aeoRq5NIPPlfPc0tNML+wLlnf6u5BcJz97Uukv3pT3jzorkFhUevylkAiBr+ZmV2w==';async function read(u,limit){const r=await fetch(u,{redirect:'error',signal:AbortSignal.timeout(60000)});if(!r.ok||!r.body)throw Error('registry response');let size=0;const chunks=[];for await(const p of r.body){size+=p.byteLength;if(size>limit)throw Error('download budget');chunks.push(p)}return Buffer.concat(chunks)}const m=JSON.parse(await read(base+'/'+version,2097152));if(m.name!=='tar'||m.version!==version||m.dist.tarball!==url||m.dist.integrity!==integrity)throw Error('registry metadata mismatch');const b=await read(url,16777216);if('sha512-'+crypto.createHash('sha512').update(b).digest('base64')!==integrity)throw Error('integrity mismatch');fs.writeFileSync('/tmp/veriops-tar-eval/tar.tgz',b,{flag:'wx'});fs.writeFileSync('/tmp/veriops-tar-eval/registry-lock.json',JSON.stringify({name:m.name,version,tarball:url,integrity,dependencies:m.dependencies},null,2))})().catch(e=>{console.error(e);process.exit(1)})" \
+           && mkdir /tmp/veriops-tar-eval/candidate \
+           && tar -xzf /tmp/veriops-tar-eval/tar.tgz --strip-components=1 -C /tmp/veriops-tar-eval/candidate \
+           && node -e "const fs=require('node:fs');const path=require('node:path');const root='/opt/reviewed-npm/lib/node_modules/npm/node_modules';const old=require(root+'/tar/package.json');const next=require('/tmp/veriops-tar-eval/candidate/package.json');const semver=require(root+'/semver');if(old.version!=='7.5.22'||next.name!=='tar'||next.version!=='7.5.24')throw Error('wrong archive');for(const [name,range] of Object.entries(next.dependencies||{})){if(!/^[a-z0-9@/_-]+$/.test(name)||name.includes('..'))throw Error('dependency name');const f=path.join(root,name,'package.json');if(!fs.existsSync(f)||!semver.satisfies(require(f).version,range))throw Error('bundled dependency incompatible: '+name)}" \
+           && rm -rf /opt/reviewed-npm/lib/node_modules/npm/node_modules/tar \
+           && mv /tmp/veriops-tar-eval/candidate /opt/reviewed-npm/lib/node_modules/npm/node_modules/tar \
+           && node -e "const p=require('/opt/reviewed-npm/lib/node_modules/npm/node_modules/tar/package.json');if(p.version!=='7.5.24')throw Error('wrong tar');require('/opt/reviewed-npm/lib/node_modules/npm/node_modules/tar')" \
+           && test "$(npm --version)" = "11.21.3"
+          '''
+          Path('runtime-evidence/Dockerfile.candidate').write_text(source.replace(needle,install+'\n'+needle))
+          PY
+      - name: Install checksum-pinned scanner
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/trivy"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz -o "$RUNNER_TEMP/trivy.tar.gz"
+          echo "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  $RUNNER_TEMP/trivy.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/trivy.tar.gz" -C "$RUNNER_TEMP/trivy" trivy
+      - name: Build both candidate runtime profiles and run functional smoke tests
+        run: |
+          set -euo pipefail
+          docker build -f runtime-evidence/Dockerfile.candidate --target frontend -t veriops:toolchain-build .
+          cid=$(docker create veriops:toolchain-build)
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          docker cp "$cid:/tmp/veriops-tar-eval/registry-lock.json" runtime-evidence/npm-tar-lock.json
+          docker build -f runtime-evidence/Dockerfile.candidate --target local -t veriops:runtime-local .
+          docker build -f runtime-evidence/Dockerfile.candidate --target enterprise -t veriops:runtime-enterprise .
+          failed=0
+          python3 scripts/smoke_docker.py veriops:runtime-local > runtime-evidence/local-smoke.txt 2>&1 || failed=1
+          docker run --rm --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 10001:10001 --entrypoint python veriops:runtime-enterprise -c "import importlib.util; import veriops.enterprise; assert importlib.util.find_spec('pip') is None and importlib.util.find_spec('setuptools') is None" > runtime-evidence/enterprise-smoke.txt 2>&1 || failed=1
+          docker run --rm --pull never --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,size=128m --cap-drop ALL --security-opt no-new-privileges --user 10001:10001 --entrypoint sh veriops:runtime-local -ec 'export HOME=/tmp; python -m pip check; python -m pip --version; python -m pytest --version; python -c "import mcp, setuptools, yaml; from pip._internal.metadata import get_default_environment; assert get_default_environment().get_distribution(\"setuptools\") is not None"' > runtime-evidence/python-tooling-smoke.txt 2>&1 || failed=1
+          printf '%s\n' "$failed" > runtime-evidence/smoke-exit.txt
+          test "$failed" -eq 0
+      - name: Strict scans of both candidate images
+        if: always()
+        run: |
+          set -euo pipefail
+          scanner="$RUNNER_TEMP/trivy/trivy"
+          test -x "$scanner"
+          failed=0
+          for profile in local enterprise; do
+            image="veriops:runtime-$profile"
+            docker image inspect --format '{{.Id}}' "$image" > "runtime-evidence/$profile-image-id.txt" || { failed=1; continue; }
+            "$scanner" image --image-src docker --timeout 10m --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --format json --output "runtime-evidence/$profile-vulnerabilities.json" "$image" || failed=1
+            "$scanner" image --image-src docker --timeout 10m --format cyclonedx --output "runtime-evidence/$profile-sbom.json" "$image" || failed=1
+            test -s "runtime-evidence/$profile-vulnerabilities.json" || failed=1
+            test -s "runtime-evidence/$profile-sbom.json" || failed=1
+          done
+          test "$failed" -eq 0
+      - name: Bind measured evaluation artifacts
+        if: always()
+        run: |
+          set -euo pipefail
+          cd runtime-evidence
+          find . -maxdepth 1 -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 -r sha256sum > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: npm-tar-evaluation-${{ matrix.base }}
+          path: runtime-evidence/
+          if-no-files-found: error
