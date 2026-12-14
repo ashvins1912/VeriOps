@@ -149,3 +149,28 @@ The replay requires bounded, parseable Python inputs, unchanged declared policie
 Report identities and the before/after summaries are digest-bound. A static verdict is neither a runtime test result nor production approval. Actual erasure, application behavior, all other regression suites, runtime N/N-1 deployment, active security checks and independent production acceptance remain required.
 
 The combined fixture in `tests/test_fullstack_lineage.py` covers a seven-match synthetic baseline, reviewed source changes, manifest integrity, deleted sensitive-schema evidence, newly introduced weak TLS configuration and Python syntax-error abstention. Do not treat synthetic tests as independent accuracy measurements.
+
+
+## Optional live HTTPS response-header inspection
+
+The existing operator-only loopback TLS policy accepts the optional boolean `"inspect_http_headers": true`. The policy file must be digest-pinned, the exact numeric loopback address and port must appear in VERIOPS_ALLOWED_TARGETS, and the certificate/hostname must validate. Example policy for a separately approved local fixture (adjust the port to your actual fixture):
+
+```json
+{
+  "scope": "approved_loopback_fixture",
+  "address": "127.0.0.1",
+  "port": 8443,
+  "hostname": "localhost",
+  "timeout_seconds": 5,
+  "requests_per_minute": 6,
+  "inspect_http_headers": true
+}
+```
+
+```bash
+VERIOPS_ALLOWED_TARGETS=127.0.0.1:8443 python -m veriops.security_perimeter --policy /path/to/approved-policy.json --policy-sha256 TRUSTED_POLICY_SHA256
+```
+
+The inspector sends exactly one root HEAD request only after successful TLS verification. It limits the response header block to 16 KiB, enforces a read deadline, rejects ambiguous singleton headers and exports no raw headers, cookies or body. It reports HSTS, nosniff, CSP, frame protection, wildcard CORS declarations and observed cookie attribute counts as review leads, with digest-bound HTTPExchangeTrace evidence. It does not follow redirects, resolve DNS targets, send credentials, enumerate endpoints, verify actual browser semantics or establish GET equivalence. An incomplete header observation returns a nonzero CLI exit; an observed header review lead is not automatically a production security failure or approval.
+
+The synthetic TLS fixture and header parser regression tests cover secure and weak declarations, a real loopback HEAD exchange, hostname rejection, response ambiguity, size limits and cookie-value non-disclosure. CI execution is required before treating these tests as passed.
