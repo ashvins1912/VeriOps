@@ -46,7 +46,7 @@ def audit(registry,kind,body):
     if kind=="supply-chain":fields|={"base","verify_registries"}
     if kind=="aibom":fields|={"approved"}
     if kind=="compliance":fields|={"policy_packs"}
-    if kind not in {"jira-verify","incident-guard","supply-chain","aibom","migrations","topology","compliance","defects","scan-comparison","runtime-shield","auto-heal","semantic-index","impact-analysis","contract-diff","performance-profile"} or set(body)-fields or "project_id" not in body:
+    if kind not in {"jira-verify","incident-guard","supply-chain","aibom","migrations","topology","compliance","defects","scan-comparison","extended-scan","runtime-shield","auto-heal","semantic-index","impact-analysis","contract-diff","performance-profile"} or set(body)-fields or "project_id" not in body:
         raise ValueError("Invalid audit parameters.")
     project=registry.get(body["project_id"])
     root=project["root"]
@@ -62,6 +62,10 @@ def audit(registry,kind,body):
     if kind=="performance-profile":
         from .performance_profile import profile
         return profile(root,body.get("iterations",3))
+    if kind=="extended-scan":
+        from .extended_scan import scan
+        from .projects import revision
+        return scan(root,revision(root))
     if kind=="scan-comparison":
         from .projects import inventory,revision,git
         from .unified_findings import compare
@@ -115,4 +119,4 @@ def audit(registry,kind,body):
     ref,items,skipped=tracked(root)
     return {"revision":ref,"topology":detect_topology([p for p,_ in items]),"skipped":skipped,"confidence":"heuristic"}
 
-KINDS=("project-profile","remove-workspace","integration-gaps","jira-verify","pentest","load-test","chaos-test","aibom","supply-chain","migrations","incident-guard","topology","compliance","defects","scan-comparison","runtime-shield","auto-heal","semantic-index","impact-analysis","contract-diff","performance-profile","declared-contracts")
+KINDS=("project-profile","remove-workspace","integration-gaps","jira-verify","pentest","load-test","chaos-test","aibom","supply-chain","migrations","incident-guard","topology","compliance","defects","scan-comparison","extended-scan","runtime-shield","auto-heal","semantic-index","impact-analysis","contract-diff","performance-profile","declared-contracts")

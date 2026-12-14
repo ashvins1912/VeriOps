@@ -63,7 +63,7 @@ def index(root,ref=None,compiler_cache=None):
     return _index(root,ref,compiler_cache)
 
 def _index(root,ref,compiler_cache=None):
-    ref,items,skipped=tracked(root,ref,lambda p:p.endswith((".py",".java",".js",".jsx",".ts",".tsx")))
+    ref,items,skipped=tracked(root,ref,lambda p:p.endswith((".py",".java",".js",".jsx",".ts",".tsx",".mjs",".cjs")))
     modules=defaultdict(list);trees={};symbols=[];edges=set();calls=[];errors=[];hints=[];unresolved=0
     for path,source in items:
         if path.endswith(".py"):

@@ -3,7 +3,7 @@ import re
 from .projects import git,inventory
 from .analysis_context import analysis_scope
 
-OPERATIONS=("compliance","defects","scan-comparison","semantic-index","impact-analysis","contract-diff","supply-chain","aibom","migrations","topology","benchmark","integration-gaps","declared-contracts","performance-profile","runtime-shield","jira-verify","incident-guard","security-perimeter","reachability-triage","perimeter-recheck","assurance-report","fullstack-lineage","lineage-recheck","compliance-verifier","incident-synthesizer","rollout-compatibility")
+OPERATIONS=("compliance","defects","scan-comparison","extended-scan","semantic-index","impact-analysis","contract-diff","supply-chain","aibom","migrations","topology","benchmark","integration-gaps","declared-contracts","performance-profile","runtime-shield","jira-verify","incident-guard","security-perimeter","reachability-triage","perimeter-recheck","assurance-report","fullstack-lineage","lineage-recheck","compliance-verifier","incident-synthesizer","rollout-compatibility")
 def validate_inputs(operation,base=None,spec=None):
     if operation not in OPERATIONS:raise ValueError("Unsupported enterprise QA operation.")
     if base is not None and (not isinstance(base,str) or not re.fullmatch(r"[a-f0-9]{40}",base)):raise ValueError("Full immutable base commit required.")
@@ -68,6 +68,9 @@ def run(root,ref,operation,base=None,spec=None):
             stamp=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             return {"revision":ref,"reports":reports,**build(ref,stamp,reports),"production_approved":False}
         if operation=="compliance":return inventory(root,ref)
+        if operation=="extended-scan":
+            from .extended_scan import scan
+            return scan(root,ref)
         if operation=="scan-comparison":
             from .unified_findings import compare
             return compare(inventory(root,base)["unified_scan"],inventory(root,ref)["unified_scan"])
