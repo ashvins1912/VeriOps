@@ -22,6 +22,11 @@ class VeriOpsAnalyzer(ABC):
     def analyze(self,root,revision):
         """Return a bounded revision-bound report; never mutate the checkout."""
 
+    def analyze_checked(self,root,revision,*,allow_legacy_envelope=False):
+        """Opt-in strict validation while preserving the existing report bytes."""
+        from .assurance_contracts import analyze_checked
+        return analyze_checked(self,root,revision,allow_legacy_envelope=allow_legacy_envelope)
+
 def finding(revision,analyzer,version,row,source_sha256,*,kind="ConfigurationReviewLead"):
     if not isinstance(revision,str) or not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}",revision):
         raise ValueError("Immutable revision required.")

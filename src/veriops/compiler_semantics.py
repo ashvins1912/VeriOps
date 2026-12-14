@@ -13,10 +13,15 @@ MAX_BYTES=2*1024*1024
 
 def _report(language,items,command):
     count=len(items);selected=[];size=0
+    # Git paths can differ by case on Linux but collide in Windows workspaces.
+    # Reject the whole set rather than attributing declarations to wrong bytes.
+    names=[path.casefold() for path,_ in items]
+    if len(names)!=len(set(names)):
+        return {"status":"partial","files":0,"skipped":count,"errors":None,"internal_calls":[]}
     for path,source in items:
         relative=PurePosixPath(path)
         data=source.encode("utf-8")
-        if (relative.is_absolute() or ".." in relative.parts or not re.fullmatch(r"[A-Za-z0-9_./$-]{1,240}",path)
+        if (relative.is_absolute() or any(part in {"",".",".."} for part in path.split("/")) or not re.fullmatch(r"[A-Za-z0-9_./$-]{1,240}",path)
             or len(selected)>=MAX_FILES or size+len(data)>MAX_BYTES):continue
         selected.append((path,data));size+=len(data)
     if not selected:
@@ -25,10 +30,10 @@ def _report(language,items,command):
     try:
         with tempfile.TemporaryDirectory(prefix="veriops-semantic-") as folder:
             root=Path(folder);src=root/"source";src.mkdir()
-            files=[]
+            files=[];line_counts=[]
             for path,data in selected:
                 target=src/path;target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(data)
-                files.append(path)
+                files.append(path);line_counts.append(data.count(b"\n")+1)
             (root/"empty").mkdir()
             proc=subprocess.run([*command,str(src),str(root/"empty"),*files],cwd=root,env={**env,"HOME":folder,"USERPROFILE":folder},stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=40,check=True)
             if len(proc.stdout)>1024*1024:raise ValueError("Compiler output budget.")
@@ -37,12 +42,13 @@ def _report(language,items,command):
             errors=int(rows[0].split("\t")[1]);calls=[]
             for row in rows[1:]:
                 fields=row.split("\t")
-                if len(fields)!=4 or fields[0]!="call" or not all(x.isdecimal() for x in fields[1:]):raise ValueError("Compiler call invalid.")
+                if len(fields)!=4 or fields[0]!="call" or not all(re.fullmatch(r"[0-9]{1,7}",x) for x in fields[1:]):raise ValueError("Compiler call invalid.")
                 caller,target,line=map(int,fields[1:])
-                if not 0<=caller<len(files) or not 0<=target<len(files) or not 1<=line<=262145:raise ValueError("Compiler call out of bounds.")
+                if not 0<=caller<len(files) or not 0<=target<len(files) or not 1<=line<=min(262145,line_counts[caller]):raise ValueError("Compiler call out of bounds.")
                 calls.append({"from":files[caller],"to":files[target],"line":line,"evidence":"compiler_resolved_declaration"})
             if errors and calls:raise ValueError("Incomplete type checks cannot publish resolved calls.")
-            return {"status":"partial" if errors or len(files)!=count else "checked","files":len(files),"skipped":count-len(files),"errors":errors,"internal_calls":sorted(calls,key=lambda x:(x["from"],x["line"],x["to"]))}
+            complete=not errors and len(files)==count
+            return {"status":"checked" if complete else "partial","files":len(files),"skipped":count-len(files),"errors":errors,"internal_calls":sorted(calls,key=lambda x:(x["from"],x["line"],x["to"])) if complete else []}
     except (OSError,ValueError,UnicodeError,subprocess.SubprocessError):
         return {"status":"unavailable","files":0,"skipped":count,"errors":None,"internal_calls":[]}
 

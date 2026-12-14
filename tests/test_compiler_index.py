@@ -116,3 +116,27 @@ def test_constructor_only_dependencies_feed_real_semantic_impact(tmp_path):
     for language in ("java","typescript"):
         assert invalid[language]["status"]=="partial" and invalid[language]["errors"]>0
         assert invalid[language]["internal_calls"]==[]
+
+
+def test_semantic_compiler_rejects_collisions_partial_and_bad_coordinates(monkeypatch):
+    from types import SimpleNamespace
+    from veriops.compiler_semantics import _report
+    from veriops import compiler_semantics
+    calls=[]
+    def fake(command,**kwargs):
+        calls.append(command)
+        return SimpleNamespace(stdout=b"errors\t0\ncall\t0\t0\t1\n")
+    monkeypatch.setattr(compiler_semantics.subprocess,"run",fake)
+    source=[("src/A.java","class A {}"),("src/a.java","class a {}")]
+    result=_report("java",source,["fake"])
+    assert result["status"]=="partial" and result["skipped"]==2 and not result["internal_calls"] and not calls
+    result=_report("java",[source[0],source[0]],["fake"])
+    assert result["status"]=="partial" and not calls
+    result=_report("java",[source[0],("src/../Other.java","class Other {}")],["fake"])
+    assert result["status"]=="partial" and result["skipped"]==1 and not result["internal_calls"]
+    result=_report("java",[source[0]],["fake"])
+    assert result["status"]=="checked" and len(result["internal_calls"])==1
+    for output in (b"errors\t0\ncall\t0\t0\t2\n",b"errors\t0\ncall\t0\t0\t999999999\n",b"errors\t1\ncall\t0\t0\t1\n"):
+        monkeypatch.setattr(compiler_semantics.subprocess,"run",lambda *a,**kw:SimpleNamespace(stdout=output))
+        result=_report("java",[source[0]],["fake"])
+        assert result["status"]=="unavailable" and not result["internal_calls"]

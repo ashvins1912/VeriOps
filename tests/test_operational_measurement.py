@@ -57,3 +57,27 @@ def test_policy_pin_cli(inputs,tmp_path,monkeypatch,capsys):
     assert main()==0 and json.loads(capsys.readouterr().out)["passed"]
     monkeypatch.setattr("sys.argv",args+["b"*64])
     assert main()==3 and json.loads(capsys.readouterr().out)["status"]=="INCOMPLETE_EVIDENCE"
+
+
+def test_strict_policy_pins_tenant_plan_and_memory_cadence(inputs):
+    obs,policy=inputs
+    strict={**policy,"version":2,"planned_by_tenant":{"tenant-1":2,"tenant-2":2},"max_memory_sample_gap_seconds":5}
+    result=evaluate(obs,strict)
+    assert result["passed"] and result["policy_version"]==2
+    assert result["max_observed_memory_gap_seconds"]==5
+    assert result["pinned_tenant_plan_sha256"]==digest(strict["planned_by_tenant"])
+    # A sparse boundary-only sample must not pass the pinned cadence gate.
+    sparse=copy.deepcopy(obs);sparse["memory_samples"].pop(1)
+    result=evaluate(sparse,strict)
+    assert not result["passed"] and not result["gates"]["memory_sampling_cadence"]
+    # An internally consistent but rewritten issuance plan fails independently.
+    changed=copy.deepcopy(obs)
+    changed["planned_by_tenant"]={"tenant-1":3,"tenant-2":1}
+    changed["requests"][2]["tenant"]="tenant-1"
+    result=evaluate(changed,strict)
+    assert result["gates"]["issuance_complete"] and not result["gates"]["pinned_tenant_plan"] and not result["passed"]
+    # Legacy v1 remains readable without the additional claims.
+    legacy=evaluate(obs,policy)
+    assert legacy["passed"] and "memory_sampling_cadence" not in legacy["gates"]
+    for invalid in (0,float("nan"),True):
+        with pytest.raises(ValueError):evaluate(obs,{**strict,"max_memory_sample_gap_seconds":invalid})
