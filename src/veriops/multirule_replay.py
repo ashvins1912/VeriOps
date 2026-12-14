@@ -1,7 +1,7 @@
 """Exact selected-rule static replay across committed candidates.
 
 Never executes repository code, approves a patch, or declares runtime resolution.
-A new, moved or changed observation is conservatively treated as a regression.
+Other rule counts and descriptions must be preserved; this is not semantic equivalence.
 """
 from collections import Counter
 from pathlib import PurePosixPath
@@ -66,3 +66,11 @@ def replay(root,base,head,*,finding_id,patch_sha256):
     if compare_file(path,read(base),read(head)):return finish("PROTECTED_SYNTAX_CHANGED")
     result["green_verified"]=True
     return finish("STATIC_RULE_REPLAY_VERIFIED")
+
+def replay_spec(spec):
+    from .production_acceptance import _decode
+    if type(spec) is not str or len(spec.encode())>1024:raise ValueError("Bounded replay spec required.")
+    row=_decode(spec.encode())
+    if type(row) is not dict or set(row)!={"finding_id","patch_sha256"} or any(type(v) is not str or not SHA.fullmatch(v) for v in row.values()):
+        raise ValueError("Exact finding and patch digests required.")
+    return row

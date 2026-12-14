@@ -40,13 +40,14 @@ def audit(registry,kind,body):
     fields={"project_id"}
     if kind in {"impact-analysis","contract-diff","scan-comparison"}:fields|={"base"}
     if kind=="performance-profile":fields|={"iterations"}
+    if kind=="exact-rule-replay":fields|={"base","spec"}
     if kind=="auto-heal":fields|={"confirm_trusted_code","expected_revision","remediation_target"}
     if kind=="jira-verify":fields|={"spec","issue"}
     if kind=="incident-guard":fields|={"incident"}
     if kind=="supply-chain":fields|={"base","verify_registries"}
     if kind=="aibom":fields|={"approved"}
     if kind=="compliance":fields|={"policy_packs"}
-    if kind not in {"jira-verify","incident-guard","supply-chain","aibom","migrations","topology","compliance","defects","scan-comparison","extended-scan","remediation-history","runtime-shield","auto-heal","semantic-index","impact-analysis","contract-diff","performance-profile"} or set(body)-fields or "project_id" not in body:
+    if kind not in {"jira-verify","incident-guard","supply-chain","aibom","migrations","topology","compliance","defects","scan-comparison","extended-scan","exact-rule-replay","remediation-history","runtime-shield","auto-heal","semantic-index","impact-analysis","contract-diff","performance-profile"} or set(body)-fields or "project_id" not in body:
         raise ValueError("Invalid audit parameters.")
     project=registry.get(body["project_id"])
     root=project["root"]
@@ -64,6 +65,10 @@ def audit(registry,kind,body):
         return profile(root,body.get("iterations",3))
     if kind=="remediation-history":
         return {"receipts":registry.state.remediation_history(registry.namespace,body["project_id"]),"production_approved":False}
+    if kind=="exact-rule-replay":
+        from .multirule_replay import replay,replay_spec
+        from .projects import revision
+        return replay(root,body.get("base"),revision(root),**replay_spec(body.get("spec")))
     if kind=="extended-scan":
         from .extended_scan import scan
         from .projects import revision
@@ -125,4 +130,4 @@ def audit(registry,kind,body):
     ref,items,skipped=tracked(root)
     return {"revision":ref,"topology":detect_topology([p for p,_ in items]),"skipped":skipped,"confidence":"heuristic"}
 
-KINDS=("project-profile","remove-workspace","integration-gaps","jira-verify","pentest","load-test","chaos-test","aibom","supply-chain","migrations","incident-guard","topology","compliance","defects","scan-comparison","extended-scan","remediation-history","runtime-shield","auto-heal","semantic-index","impact-analysis","contract-diff","performance-profile","declared-contracts")
+KINDS=("project-profile","remove-workspace","integration-gaps","jira-verify","pentest","load-test","chaos-test","aibom","supply-chain","migrations","incident-guard","topology","compliance","defects","scan-comparison","extended-scan","exact-rule-replay","remediation-history","runtime-shield","auto-heal","semantic-index","impact-analysis","contract-diff","performance-profile","declared-contracts")
