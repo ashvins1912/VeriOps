@@ -72,7 +72,8 @@ try:
     docker("exec",NAME,"python","-c","import yaml,pytest,mcp")
     # The experimental x86_64 local runtime uses the reviewed uv installer.
     if docker("exec",NAME,"uname","-m",capture=True).stdout.strip()=="x86_64":
-        assert docker("exec",NAME,"uv","--version",capture=True).stdout.strip()=="uv 0.13.15"
+        docker("exec",NAME,"python","-c","from importlib.metadata import version; assert version('uv') == '0.13.15'")
+        assert docker("exec",NAME,"uv","--version",capture=True).stdout.strip().split()[:2]==["uv","0.13.15"]
         docker("exec",NAME,"uv","--no-config","pip","check","--offline","--python","/opt/veriops-venv/bin/python")
         docker("exec",NAME,"python","-c","import importlib.util; assert importlib.util.find_spec('pip') is None")
     docker("exec",NAME,"node","--version")
