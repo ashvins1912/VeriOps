@@ -6,6 +6,7 @@ from .semantic_index import index
 from .defect_analyzer import analyze_sources
 from .analysis_context import parse_source
 from .security import redact_data
+from .assurance_models import VeriOpsAnalyzer,normalize_report
 
 ROUTE_METHODS={"get","post","put","patch","delete","head","options","api_route","route"}
 def annotate(graph,items,findings):
@@ -50,4 +51,13 @@ def annotate(graph,items,findings):
 def audit(root,ref=None):
     revision,items,skipped=tracked(root,ref,lambda p:p.endswith((".py",".java",".js",".jsx",".ts",".tsx")))
     graph=index(root,ref=revision)
-    return redact_data({"revision":revision,"findings":annotate(graph,items,analyze_sources(items)),"skipped":skipped,"unresolved_calls":graph.get("unresolved_calls"),"coverage":"Python lexical route entrypoints and conservative resolved direct calls only; not exploitability, full dataflow or CVE-to-symbol proof. Unknown paths never downgrade severity."})
+    report={"revision":revision,"findings":annotate(graph,items,analyze_sources(items)),"skipped":skipped+graph.get("skipped",0),"unresolved_calls":graph.get("unresolved_calls"),"parse_errors":graph.get("parse_errors",[]),"truncated":bool(graph.get("parse_errors") or graph.get("unresolved_calls")),"coverage":"Python lexical route entrypoints and conservative resolved direct calls only; not exploitability, full dataflow or CVE-to-symbol proof. Unknown paths never downgrade severity."}
+    return normalize_report(report,items,"reachability_triage","2","CallPathProof")
+
+class ReachabilityAnalyzer(VeriOpsAnalyzer):
+    name="reachability_triage"
+    version="2"
+    targets=("*.py","*.java","*.js","*.jsx","*.ts","*.tsx")
+    def analyze(self,root,revision):
+        return audit(root,revision)
+
