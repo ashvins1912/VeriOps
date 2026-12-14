@@ -1,0 +1,75 @@
+name: T-02 alternative Python installer evidence
+on:
+  push:
+    branches: [orchestrator/t02-python-installer-candidate]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  discover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Inspect public uv wheel without executing it
+        run: |
+          set -euo pipefail
+          mkdir -p installer-evidence
+          python3 - <<'PY' > installer-evidence/uv-candidate.json
+          import hashlib, io, json, re, urllib.request, urllib.parse, zipfile
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs):
+                  raise ValueError("Unexpected redirect")
+          opener=urllib.request.build_opener(NoRedirect())
+          def fetch(url,host,limit):
+              p=urllib.parse.urlsplit(url)
+              if p.scheme!="https" or p.netloc!=host or p.username or p.password:
+                  raise ValueError("Unexpected registry origin")
+              with opener.open(url,timeout=45) as r:
+                  data=r.read(limit+1)
+              if len(data)>limit:
+                  raise ValueError("Download budget")
+              return data
+          metadata=json.loads(fetch("https://pypi.org/pypi/uv/json","pypi.org",16*2**20))
+          version=metadata["info"]["version"]
+          if metadata["info"]["name"].lower()!="uv" or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",version):
+              raise ValueError("Stable installer distribution required")
+          # Reviewed target is Ubuntu x86_64. Record exact platform tag and hashes.
+          candidates=[x for x in metadata["urls"] if not x["yanked"] and
+                      x["filename"].endswith(".whl") and "manylinux" in x["filename"]
+                      and "x86_64" in x["filename"] and "-py3-none-" in x["filename"]]
+          if not candidates or len(candidates)>8:
+              raise ValueError("Unexpected wheel selection")
+          rows=[]
+          for candidate in sorted(candidates,key=lambda x:x["filename"]):
+              data=fetch(candidate["url"],"files.pythonhosted.org",64*2**20)
+              sha=hashlib.sha256(data).hexdigest()
+              if sha!=candidate["digests"]["sha256"]:
+                  raise ValueError("Wheel integrity mismatch")
+              with zipfile.ZipFile(io.BytesIO(data)) as z:
+                  entries=z.infolist()
+                  if len(entries)>10000 or sum(x.file_size for x in entries)>256*2**20:
+                      raise ValueError("Wheel inspection budget")
+                  names=[x.filename for x in entries]
+                  if len(names)!=len(set(names)):
+                      raise ValueError("Duplicate member")
+                  meta=[x for x in entries if x.filename.endswith(".dist-info/METADATA")]
+                  if len(meta)!=1 or meta[0].file_size>2**20:
+                      raise ValueError("Missing wheel metadata")
+                  from email.parser import BytesParser
+                  pkg=BytesParser().parsebytes(z.read(meta[0]))
+                  if pkg.get("Name","").lower()!="uv" or pkg.get("Version")!=version:
+                      raise ValueError("Wheel identity mismatch")
+                  rows.append({"filename":candidate["filename"],"url":candidate["url"],
+                               "sha256":sha,"bytes":len(data),"requires_python":pkg.get("Requires-Python"),
+                               "requires_dist":pkg.get_all("Requires-Dist",[]),
+                               "license_expression":pkg.get("License-Expression"),
+                               "contains_pip_vendor_metadata":any("/pip/_vendor/" in n for n in names)})
+          print(json.dumps({"version":version,"wheels":rows,"production_approved":False,
+                "scope":"Registry discovery only. No installation, execution, runtime pip compatibility or vulnerability clearance."},indent=2,sort_keys=True))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: python-installer-candidate
+          path: installer-evidence/uv-candidate.json
+          if-no-files-found: error
