@@ -12,12 +12,12 @@ from .security import redact_data
 
 def map_trace(root,revision,frames,*,fixture_path,expected_fixture_sha256):
     if type(revision) is not str or not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}",revision) or git(root,"rev-parse","--verify",revision+"^{commit}").decode().strip()!=revision:raise ValueError("Immutable revision required.")
-    if not safe_path(fixture_path) or not fixture_path.startswith("tests/") or not re.fullmatch(r"[a-f0-9]{64}",expected_fixture_sha256):raise ValueError("Reviewed fixture reference required.")
+    if not safe_path(fixture_path) or not fixture_path.startswith("tests/") or type(expected_fixture_sha256) is not str or not re.fullmatch(r"[a-f0-9]{64}",expected_fixture_sha256):raise ValueError("Reviewed fixture reference required.")
     if type(frames) is not list or not 1<=len(frames)<=64:raise ValueError("Frame budget.")
     clean=[]
     fields={"fixture_scope","revision","file","line","source_text_sha256","exception"}
     for f in frames:
-        if type(f) is not dict or set(f)!=fields or f["fixture_scope"]!="synthetic" or f["revision"]!=revision or not safe_path(f["file"]) or not f["file"].endswith(".py") or type(f["line"]) is not int or not 1<=f["line"]<=262144 or type(f["source_text_sha256"]) is not str or not re.fullmatch(r"[a-f0-9]{64}",f["source_text_sha256"]) or f["exception"] not in {"KeyError","ValueError","TypeError","IndexError","AttributeError","TimeoutError"} or redact_data(f)!=f:
+        if type(f) is not dict or set(f)!=fields or f["fixture_scope"]!="synthetic" or f["revision"]!=revision or not safe_path(f["file"]) or not f["file"].endswith(".py") or type(f["line"]) is not int or not 1<=f["line"]<=262144 or type(f["source_text_sha256"]) is not str or not re.fullmatch(r"[a-f0-9]{64}",f["source_text_sha256"]) or type(f["exception"]) is not str or f["exception"] not in {"KeyError","ValueError","TypeError","IndexError","AttributeError","TimeoutError"} or redact_data(f)!=f:
             raise ValueError("Only sanitized synthetic frame metadata accepted.")
         clean.append(dict(f))
     if len({digest(f) for f in clean})!=len(clean):raise ValueError("Duplicate frame.")
