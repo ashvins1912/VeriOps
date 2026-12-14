@@ -66,7 +66,7 @@ class OidcVerifier:
         for entry in principals:
             if not isinstance(entry,dict) or set(entry)!={"subject","tenant_id","role"}:raise ValueError("Invalid principal mapping.")
             sub,tenant,role=(entry[k] for k in ("subject","tenant_id","role"))
-            if not _text(sub,512) or sub in self.principals or not isinstance(tenant,str) or not SAFE_ID.fullmatch(tenant) or role not in {"viewer","operator"}:
+            if not _text(sub,512) or sub in self.principals or not isinstance(tenant,str) or not SAFE_ID.fullmatch(tenant) or role not in {"viewer","operator","qa","admin"}:
                 raise ValueError("Invalid principal mapping.")
             self.principals[sub]={"tenant_id":tenant,"role":role}
 

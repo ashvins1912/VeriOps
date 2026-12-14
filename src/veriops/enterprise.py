@@ -32,6 +32,8 @@ from .tracing import configured_trace,mark_http
 SHA = re.compile(r"[0-9a-f]{40}")
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 KEY = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+ROLES={"admin","qa","operator","viewer"}
+CAPABILITIES={"admin":["read","scan","candidate","cancel","import","manage_keys"],"qa":["read","scan","candidate","cancel"],"operator":["read","scan","candidate","cancel"],"viewer":["read"]}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tenants (
@@ -40,9 +42,13 @@ CREATE TABLE IF NOT EXISTS tenants (
 CREATE TABLE IF NOT EXISTS api_keys (
  digest TEXT PRIMARY KEY,
  tenant_id TEXT NOT NULL REFERENCES tenants(id),
- role TEXT NOT NULL CHECK(role IN ('viewer','operator')),
+ role TEXT NOT NULL CHECK(role IN ('viewer','operator','admin','qa')),
  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE api_keys DROP CONSTRAINT IF EXISTS api_keys_role_check;
+ALTER TABLE api_keys ADD CONSTRAINT api_keys_role_check CHECK(role IN ('viewer','operator','admin','qa'));
+ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS key_id TEXT NOT NULL DEFAULT gen_random_uuid()::text;
+CREATE UNIQUE INDEX IF NOT EXISTS api_keys_public_id_idx ON api_keys(key_id);
 CREATE TABLE IF NOT EXISTS projects (
  id TEXT PRIMARY KEY,
  tenant_id TEXT NOT NULL REFERENCES tenants(id),
@@ -177,7 +183,7 @@ class Store:
         conn.execute("INSERT INTO audit_events(tenant_id,actor,action,subject) VALUES (%s,%s,%s,%s)",(tenant,actor,action,subject))
 
     def provision(self,tenant,role,token):
-        if not isinstance(tenant,str) or not KEY.fullmatch(tenant) or role not in {"viewer","operator"} or not isinstance(token,str) or len(token)<32 or len(token)>256 or not token.isascii():
+        if not isinstance(tenant,str) or not KEY.fullmatch(tenant) or role not in ROLES or not isinstance(token,str) or len(token)<32 or len(token)>256 or not token.isascii():
             raise ValueError("Invalid tenant, role or token.")
         with self.connect() as conn:
             conn.execute("INSERT INTO tenants(id) VALUES (%s) ON CONFLICT DO NOTHING",(tenant,))
@@ -213,6 +219,54 @@ class Store:
         if self.repository_root and not root.is_relative_to(self.repository_root):
             raise ValueError("Repository must be inside the configured worker repository root.")
         return root
+
+    def import_project(self,tenant,name,relative):
+        # Only operator-provisioned tenant directories, never arbitrary host paths or network URLs.
+        if not self.repository_root:raise Conflict("Set VERIOPS_REPOSITORY_ROOT before importing.")
+        if not KEY.fullmatch(tenant) or tenant in {".",".."}:raise ValueError("Invalid tenant.")
+        if not isinstance(relative,str) or not re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*",relative) or any(x in {".",".."} for x in relative.split("/")):
+            raise ValueError("Use a relative checkout path under your tenant directory.")
+        base=self.repository_root/tenant
+        if not base.is_dir() or base.is_symlink() or base.resolve()!=base:raise Conflict("Tenant repository directory is not provisioned.")
+        path=base
+        for part in relative.split("/"):
+            path=path/part
+            if path.is_symlink():raise ValueError("Linked checkout paths are not allowed.")
+        if not path.is_dir() or not path.resolve().is_relative_to(base):raise ValueError("Checkout not found in tenant directory.")
+        # Refuse linked worktrees and external .git pointers for browser imports.
+        if not (path/".git").is_dir() or (path/".git").is_symlink():raise ValueError("A standalone Git checkout is required.")
+        try:
+            ident=self.register(tenant,name,path)
+        except psycopg.errors.UniqueViolation:
+            raise Conflict("Checkout is already registered.") from None
+        except (OSError,subprocess.SubprocessError,RuntimeError):
+            raise ValueError("Checkout is not a readable Git repository.") from None
+        return next(p for p in self.projects(tenant) if p["id"]==ident)
+
+    def list_keys(self,tenant):
+        with self.connect() as conn:
+            return conn.execute("SELECT key_id,role,created_at FROM api_keys WHERE tenant_id=%s ORDER BY created_at,key_id",(tenant,)).fetchall()
+
+    def issue_key(self,tenant,role):
+        if role not in {"qa","operator","viewer"}:raise ValueError("Only CLI administrators can provision admin keys.")
+        token=secrets.token_urlsafe(40)
+        self.provision(tenant,role,token)
+        return {"token":token,"role":role}
+
+    def revoke_key_id(self,tenant,key_id):
+        with self.connect() as conn:
+            row=conn.execute("DELETE FROM api_keys WHERE tenant_id=%s AND key_id=%s AND role<>'admin' RETURNING role",(tenant,key_id)).fetchone()
+            if not row:raise NotFound("Revocable credential not found.")
+            self.event(conn,tenant,"admin","key.revoked",row["role"])
+        return {"revoked":True}
+
+    def approval_status(self,tenant,project,ref):
+        ref=require_sha(ref)
+        with self.tenant_connection(tenant) as conn:
+            if not conn.execute("SELECT 1 FROM projects WHERE tenant_id=%s AND id=%s",(tenant,project)).fetchone():raise NotFound("Project not found.")
+            row=conn.execute("SELECT image FROM candidate_approvals WHERE tenant_id=%s AND project_id=%s AND revision=%s",(tenant,project,ref)).fetchone()
+        image=candidate_image()
+        return {"enabled":bool(image),"approved":bool(image and row and row["image"]==image)}
 
     def register(self,tenant,name,root,repo_name=None,installation_id=None):
         if not isinstance(name,str) or not 1<=len(name.strip())<=120:
@@ -464,6 +518,15 @@ def _execute_claimed(store,job,lease_seconds):
         stop.set();thread.join(timeout=6)
     return True
 
+class ImportRequest(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    name: str=Field(min_length=1,max_length=120)
+    checkout: str=Field(min_length=1,max_length=512)
+
+class KeyRequest(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    role: str=Field(min_length=1,max_length=16)
+
 class ScanRequest(BaseModel):
     model_config=ConfigDict(extra="forbid")
     project_id: str=Field(min_length=1,max_length=64)
@@ -484,8 +547,11 @@ def create_app(store,webhook_secret=None,dist=None):
             raise HTTPException(401,"Authentication required.")
         return value
     def operator(p=Depends(principal)):
-        if p["role"]!="operator":
-            raise HTTPException(403,"Operator role required.")
+        if "scan" not in CAPABILITIES.get(p["role"],[]):
+            raise HTTPException(403,"Scan permission required.")
+        return p
+    def admin(p=Depends(principal)):
+        if p["role"]!="admin":raise HTTPException(403,"Administrator role required.")
         return p
     def error(exc):
         if isinstance(exc,NotFound):
@@ -531,11 +597,35 @@ def create_app(store,webhook_secret=None,dist=None):
 
     @app.get("/v1/me")
     def identity(p=Depends(principal)):
-        return {"tenant_id":p["tenant_id"],"role":p["role"]}
+        return {"tenant_id":p["tenant_id"],"role":p["role"],"permissions":CAPABILITIES.get(p["role"],[]),"import_enabled":bool(store.repository_root)}
 
     @app.get("/v1/projects")
     def projects(p=Depends(principal)):
         return store.projects(p["tenant_id"])
+
+    @app.post("/v1/projects/import",status_code=201)
+    def import_checkout(body:ImportRequest,p=Depends(admin)):
+        try:return store.import_project(p["tenant_id"],body.name,body.checkout)
+        except ValueError as exc:raise error(exc) from None
+
+    @app.get("/v1/projects/{project_id}/approval")
+    def approval(project_id:str,revision:str,p=Depends(principal)):
+        try:return store.approval_status(p["tenant_id"],project_id,revision)
+        except ValueError as exc:raise error(exc) from None
+
+    @app.get("/v1/admin/keys")
+    def credentials(p=Depends(admin)):
+        return store.list_keys(p["tenant_id"])
+
+    @app.post("/v1/admin/keys",status_code=201)
+    def create_key(body:KeyRequest,p=Depends(admin)):
+        try:return store.issue_key(p["tenant_id"],body.role)
+        except ValueError as exc:raise error(exc) from None
+
+    @app.delete("/v1/admin/keys/{key_id}")
+    def revoke_key(key_id:str,p=Depends(admin)):
+        try:return store.revoke_key_id(p["tenant_id"],key_id)
+        except ValueError as exc:raise error(exc) from None
 
     @app.get("/v1/runs")
     def runs(p=Depends(principal)):
@@ -621,7 +711,7 @@ def main():
     rls.add_argument("--role",required=True)
     tenant=sub.add_parser("key-create")
     tenant.add_argument("tenant")
-    tenant.add_argument("--role",choices=["viewer","operator"],required=True)
+    tenant.add_argument("--role",choices=sorted(ROLES),required=True)
     reg=sub.add_parser("project-add")
     reg.add_argument("tenant")
     reg.add_argument("name")
