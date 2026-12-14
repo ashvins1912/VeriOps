@@ -38,3 +38,25 @@ def test_unresolved_link_and_missing_manifest(fixture):
     (root/"veriops-entity-lineage.json").unlink();commit()
     result=review_staged(root,["frontend/order.ts"])
     assert result["allowed"] and not result["configured"] and not result["complete_for_supported_scope"]
+
+
+def test_public_mcp_diff_and_file_invariants(fixture):
+    import copy
+    from test_lineage_graph_engine import LINK
+    from veriops.mcp_guardrail_server import get_file_invariants,verify_proposed_diff
+    root,write,manifest,commit,git=fixture
+    link=copy.deepcopy(LINK)
+    link["ui"]["file"]="frontend/src/order.ts"
+    write("frontend/src/order.ts",UI)
+    (root/"frontend/order.ts").unlink()
+    manifest([link])
+    ref=commit()
+    context=get_file_invariants(root,"frontend/src/order.ts",rules=[])
+    assert context["entity_lineage"]["nodes"] and context["entity_lineage"]["complete_for_supported_scope"]
+    write("frontend/src/order.ts",UI.replace("name: string","name: number"))
+    patch=git("diff","--no-ext-diff")+"\n"
+    git("checkout","--","frontend/src/order.ts")
+    verdict=verify_proposed_diff(root,patch,rules=[])
+    assert not verdict["allowed"],verdict
+    assert any(x["reason"]=="changed_contract_properties" for x in verdict["protected_syntax"]["lineage_review"]["issues"])
+    assert git("status","--porcelain")=="" and git("rev-parse","HEAD")==ref
