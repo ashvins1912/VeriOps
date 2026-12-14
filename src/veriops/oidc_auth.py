@@ -1,5 +1,6 @@
 """Opt-in validation of issuer-pinned JWT access tokens; never fetch token URLs."""
 import json
+import hashlib
 import base64
 import os
 import re
@@ -91,7 +92,7 @@ class OidcVerifier:
             if not _text(claims["sub"],512) or not _text(claims["client_id"]) or claims["client_id"] not in self.clients or not _text(claims["jti"],512):
                 return None
             mapped=self.principals.get(claims["sub"])
-            return dict(mapped) if mapped else None
+            return {**mapped,"actor":"oidc:"+hashlib.sha256((self.issuer+"\0"+claims["sub"]).encode()).hexdigest()} if mapped else None
         except (jwt.PyJWTError,ValueError,TypeError,OverflowError,RecursionError):
             return None
 

@@ -34,7 +34,10 @@ async function fixture(page,base,{sso=false}={}){
    expect(u.searchParams.get('code_challenge_method')).toBe('S256');
    expect(u.searchParams.get('response_type')).toBe('code');
    state.challenge=u.searchParams.get('code_challenge');
-   return route.fulfill({status:302,headers:{location:origin+'/enterprise?'+new URLSearchParams({code:'synthetic-code',state:u.searchParams.get('state')})}});
+   // Playwright only intercepts the first request in a redirect chain.
+   // Navigate from a synthetic IdP document so the callback is intercepted as a new request.
+   const callback=origin+'/enterprise?'+new URLSearchParams({code:'synthetic-code',state:u.searchParams.get('state')});
+   return route.fulfill({status:200,contentType:'text/html',body:'<!doctype html><script>location.replace('+JSON.stringify(callback)+')</script>'});
   }
   const params=new URLSearchParams(route.request().postData());
   expect(params.get('grant_type')).toBe('authorization_code');

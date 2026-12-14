@@ -712,12 +712,21 @@ def test_enterprise_role_import_and_access_lifecycle(tmp_path,monkeypatch):
         new_token=issued.json()["token"]
         assert client.get("/v1/me",headers=headers(new_token)).json()["role"]=="qa"
         after=client.get("/v1/admin/keys",headers=admin).json()
-        assert all(set(k)=={"key_id","role","created_at"} for k in after)
+        assert all(set(k)=={"key_id","role","created_at","expires_at"} for k in after)
         new_id=next(k["key_id"] for k in after if k["key_id"] not in {v["key_id"] for v in before})
         assert client.delete("/v1/admin/keys/"+new_id,headers=headers(outside)).status_code==404
         assert client.delete("/v1/admin/keys/"+new_id,headers=qa).status_code==403
         assert client.delete("/v1/admin/keys/"+new_id,headers=admin).status_code==200
         assert client.get("/v1/me",headers=headers(new_token)).status_code==401
+        expired=client.post("/v1/admin/keys",json={"role":"viewer","ttl_days":1},headers=admin).json()["token"]
+        from veriops.enterprise import digest
+        with store.connect() as conn:
+            conn.execute("UPDATE api_keys SET expires_at=now()-interval '1 second' WHERE digest=%s",(digest(expired),))
+        assert client.get("/v1/me",headers=headers(expired)).status_code==401
+        actor=store.authenticate("Bearer "+tokens["admin"])["actor"]
+        assert actor.startswith("key:")
+        assert any(ev["actor"]==actor and ev["action"]=="key.created" for ev in store.events(tenant))
+        assert any(ev["actor"]==actor and ev["action"]=="project.registered" for ev in store.events(tenant))
         admin_id=next(k["key_id"] for k in before if k["role"]=="admin")
         assert client.delete("/v1/admin/keys/"+admin_id,headers=admin).status_code==404
         from veriops.enterprise_lab import OPERATIONS

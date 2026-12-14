@@ -1,0 +1,32 @@
+import pytest
+from veriops.enterprise_ingress import Admission,IngressLimits
+
+def test_bounded_admission_refill_and_identity_capacity():
+    now=[0.]
+    a=Admission(clock=lambda:now[0],global_read=100,actor_read=2,capacity=2)
+    assert a.allow(b'a','read') and a.allow(b'a','read')
+    assert not a.allow(b'a','read')
+    assert a.allow(b'b','read')
+    assert not a.allow(b'c','read')
+    now[0]=121
+    assert a.allow(b'c','read')
+    assert len(a.actors)==1
+
+def test_ingress_rejects_oversized_and_invalid_body():
+    import asyncio
+    async def inner(scope,receive,send):
+        msg=await receive()
+        await send({"type":"http.response.start","status":200,"headers":[]})
+        await send({"type":"http.response.body","body":msg["body"]})
+    async def request(headers,chunks):
+        messages=iter({"type":"http.request","body":chunk,"more_body":i<len(chunks)-1} for i,chunk in enumerate(chunks))
+        results=[]
+        async def receive():return next(messages)
+        async def send(msg):results.append(msg)
+        await IngressLimits(inner,max_body=4)({"type":"http","path":"/v1/test","method":"POST","headers":headers},receive,send)
+        return results[0]["status"],results[-1]["body"]
+    assert asyncio.run(request([], [b'ab',b'cd']))==(200,b'abcd')
+    assert asyncio.run(request([], [b'ab',b'cde']))[0]==413
+    assert asyncio.run(request([(b'content-length',b'5')],[b'']))[0]==413
+    assert asyncio.run(request([(b'content-length',b'2')],[b'a']))[0]==400
+    assert asyncio.run(request([(b'authorization',b'a'),(b'authorization',b'b')],[b'a']))[0]==400

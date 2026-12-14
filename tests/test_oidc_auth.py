@@ -20,7 +20,8 @@ def test_access_tokens_require_signature_issuer_audience_and_static_mapping(setu
     claims={"iss":cfg["issuer"],"aud":cfg["audience"],"sub":"alice","iat":now,"exp":now+300,"client_id":"qa","jti":"id","tenant_id":"other","role":"operator"}
     def token(overrides=None,headers=None,signer=key,alg="RS256"):
         return jwt.encode({**claims,**(overrides or {})},signer,algorithm=alg,headers={"kid":"qa","typ":"at+jwt",**(headers or {})})
-    assert verify.verify(token())=={"tenant_id":"tenant-a","role":"viewer"}
+    principal=verify.verify(token())
+    assert principal["tenant_id"]=="tenant-a" and principal["role"]=="viewer" and principal["actor"].startswith("oidc:")
     for change in ({"iss":"https://wrong.invalid"},{"aud":"other"},{"sub":"other"},{"client_id":"other"},{"exp":now-100},{"exp":now+7200},{"iat":now+100},{"nbf":now+100}):
         assert verify.verify(token(change)) is None
     for headers in ({"typ":"JWT"},{"kid":"missing"},{"jku":"https://wrong.invalid/key"}):

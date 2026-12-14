@@ -26,6 +26,7 @@ from typing import Annotated
 
 from .projects import inventory, revision, git
 from .security import redact_data
+from .enterprise_ingress import IngressLimits
 from .telemetry import RequestMetrics
 from .tracing import configured_trace,mark_http
 
@@ -49,6 +50,7 @@ ALTER TABLE api_keys DROP CONSTRAINT IF EXISTS api_keys_role_check;
 ALTER TABLE api_keys ADD CONSTRAINT api_keys_role_check CHECK(role IN ('viewer','operator','admin','qa'));
 ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS key_id TEXT NOT NULL DEFAULT gen_random_uuid()::text;
 CREATE UNIQUE INDEX IF NOT EXISTS api_keys_public_id_idx ON api_keys(key_id);
+ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
 CREATE TABLE IF NOT EXISTS projects (
  id TEXT PRIMARY KEY,
  tenant_id TEXT NOT NULL REFERENCES tenants(id),
@@ -137,6 +139,7 @@ class Store:
         self.oidc=oidc if oidc is not None else configured_verifier()
         self.tracing=tracing if tracing is not None else configured_trace('veriops-enterprise')
         self.repository_root=Path(repository_root).resolve() if repository_root else None
+        self.production=os.environ.get('VERIOPS_PRODUCTION_MODE')=='1'
 
     def connect(self):
         return psycopg.connect(self.dsn,row_factory=dict_row,connect_timeout=5)
@@ -174,6 +177,13 @@ class Store:
             conn.execute(sql.SQL("GRANT UPDATE(status,error,finished_at,cancel_requested) ON runs TO {}").format(sql.Identifier(role)))
             conn.execute(sql.SQL("GRANT USAGE ON SEQUENCE audit_events_id_seq TO {}").format(sql.Identifier(role)))
 
+    def validate_production(self):
+        if not self.production:return
+        if not self.tenant_dsn or not self.repository_root:raise RuntimeError('Production requires a restricted tenant DSN and approved repository root.')
+        with self.tenant_connection('__startup_probe__') as conn:
+            if conn.execute("SELECT count(*) AS n FROM projects").fetchone()['n']!=0:
+                raise RuntimeError('Tenant scope startup probe failed.')
+
     def initialize(self):
         with self.connect() as conn:
             conn.execute(SCHEMA)
@@ -182,13 +192,14 @@ class Store:
     def event(conn,tenant,actor,action,subject):
         conn.execute("INSERT INTO audit_events(tenant_id,actor,action,subject) VALUES (%s,%s,%s,%s)",(tenant,actor,action,subject))
 
-    def provision(self,tenant,role,token):
+    def provision(self,tenant,role,token,actor='administrator',ttl_days=90):
         if not isinstance(tenant,str) or not KEY.fullmatch(tenant) or role not in ROLES or not isinstance(token,str) or len(token)<32 or len(token)>256 or not token.isascii():
             raise ValueError("Invalid tenant, role or token.")
+        if type(ttl_days) is not int or not 1<=ttl_days<=365:raise ValueError('Credential lifetime must be 1–365 days.')
         with self.connect() as conn:
             conn.execute("INSERT INTO tenants(id) VALUES (%s) ON CONFLICT DO NOTHING",(tenant,))
-            conn.execute("INSERT INTO api_keys(digest,tenant_id,role) VALUES (%s,%s,%s)",(digest(token),tenant,role))
-            self.event(conn,tenant,"administrator","key.created",role)
+            row=conn.execute("INSERT INTO api_keys(digest,tenant_id,role,expires_at) VALUES (%s,%s,%s,now()+(%s * interval '1 day')) RETURNING key_id",(digest(token),tenant,role,ttl_days)).fetchone()
+            self.event(conn,tenant,actor,"key.created",row["key_id"])
 
     def revoke(self,tenant,token):
         with self.connect() as conn:
@@ -204,8 +215,8 @@ class Store:
         if not 32<=len(token)<=8192 or not token.isascii():return None
         if len(token)<=256:
             with self.connect() as conn:
-                existing=conn.execute("SELECT tenant_id,role FROM api_keys WHERE digest=%s",(digest(token),)).fetchone()
-            if existing:return existing
+                existing=conn.execute("SELECT tenant_id,role,key_id FROM api_keys WHERE digest=%s AND (expires_at>now() OR (expires_at IS NULL AND NOT %s))",(digest(token),self.production)).fetchone()
+            if existing:return {**existing,"actor":"key:"+existing["key_id"]}
         if self.oidc is not None and token.count(".")==2:
             mapped=self.oidc.verify(token)
             if mapped is not None:
@@ -220,7 +231,7 @@ class Store:
             raise ValueError("Repository must be inside the configured worker repository root.")
         return root
 
-    def import_project(self,tenant,name,relative):
+    def import_project(self,tenant,name,relative,actor="administrator"):
         # Only operator-provisioned tenant directories, never arbitrary host paths or network URLs.
         if not self.repository_root:raise Conflict("Set VERIOPS_REPOSITORY_ROOT before importing.")
         if not KEY.fullmatch(tenant) or tenant in {".",".."}:raise ValueError("Invalid tenant.")
@@ -236,14 +247,14 @@ class Store:
         # Refuse linked worktrees and external .git pointers for browser imports.
         if not (path/".git").is_dir() or (path/".git").is_symlink():raise ValueError("A standalone Git checkout is required.")
         try:
-            ident=self.register(tenant,name,path)
+            ident=self.register(tenant,name,path,actor=actor)
         except psycopg.errors.UniqueViolation:
             raise Conflict("Checkout is already registered.") from None
         except (OSError,subprocess.SubprocessError,RuntimeError):
             raise ValueError("Checkout is not a readable Git repository.") from None
         return next(p for p in self.projects(tenant) if p["id"]==ident)
 
-    def import_remote(self,tenant,name,url,branch,token=None):
+    def import_remote(self,tenant,name,url,branch,token=None,actor="administrator"):
         """Read-only shallow branch import via the existing pinned-origin connector."""
         import tempfile
         import shutil
@@ -273,14 +284,14 @@ class Store:
                     _,ref,_=checkout_ref(remote,staging,"branch",selected,"shallow",token,None)
                     target=base/("import-"+uuid4().hex)
                     staging.rename(target)
-                    try:ident=self.register(tenant,name,target)
+                    try:ident=self.register(tenant,name,target,actor=actor)
                     except BaseException:
                         shutil.rmtree(target)
                         raise
                 except GitFailure:raise ValueError("Remote import failed; check branch, access and connectivity.") from None
         return next(p for p in self.projects(tenant) if p["id"]==ident)
 
-    def qa_lab(self,tenant,project,ref,operation,base=None,spec=None):
+    def qa_lab(self,tenant,project,ref,operation,base=None,spec=None,actor="qa-lab"):
         from .enterprise_lab import run
         ref=require_sha(ref)
         with self.tenant_connection(tenant) as conn:
@@ -293,24 +304,24 @@ class Store:
                 raise Conflict("Another QA analysis is active; retry later.")
             result=redact_data(run(root,ref,operation,base,spec))
             if len(json.dumps(result,default=str).encode())>4*1024*1024:raise ValueError("QA evidence exceeds export budget.")
-            self.event(conn,tenant,"qa-lab","analysis."+operation,project)
+            self.event(conn,tenant,actor,"analysis."+operation,project)
             return {"project_id":project,"revision":ref,"operation":operation,"result":result}
 
     def list_keys(self,tenant):
         with self.connect() as conn:
-            return conn.execute("SELECT key_id,role,created_at FROM api_keys WHERE tenant_id=%s ORDER BY created_at,key_id",(tenant,)).fetchall()
+            return conn.execute("SELECT key_id,role,created_at,expires_at FROM api_keys WHERE tenant_id=%s ORDER BY created_at,key_id",(tenant,)).fetchall()
 
-    def issue_key(self,tenant,role):
+    def issue_key(self,tenant,role,actor="administrator",ttl_days=90):
         if role not in {"qa","operator","viewer"}:raise ValueError("Only CLI administrators can provision admin keys.")
         token=secrets.token_urlsafe(40)
-        self.provision(tenant,role,token)
-        return {"token":token,"role":role}
+        self.provision(tenant,role,token,actor=actor,ttl_days=ttl_days)
+        return {"token":token,"role":role,"ttl_days":ttl_days}
 
-    def revoke_key_id(self,tenant,key_id):
+    def revoke_key_id(self,tenant,key_id,actor="administrator"):
         with self.connect() as conn:
             row=conn.execute("DELETE FROM api_keys WHERE tenant_id=%s AND key_id=%s AND role<>'admin' RETURNING role",(tenant,key_id)).fetchone()
             if not row:raise NotFound("Revocable credential not found.")
-            self.event(conn,tenant,"admin","key.revoked",row["role"])
+            self.event(conn,tenant,actor,"key.revoked",key_id)
         return {"revoked":True}
 
     def approval_status(self,tenant,project,ref):
@@ -321,7 +332,7 @@ class Store:
         image=candidate_image()
         return {"enabled":bool(image),"approved":bool(image and row and row["image"]==image)}
 
-    def register(self,tenant,name,root,repo_name=None,installation_id=None):
+    def register(self,tenant,name,root,repo_name=None,installation_id=None,actor="administrator"):
         if not isinstance(name,str) or not 1<=len(name.strip())<=120:
             raise ValueError("Project name required.")
         if bool(repo_name)!=bool(installation_id) or (repo_name and not REPO.fullmatch(repo_name)) or (installation_id and (type(installation_id) is not int or installation_id<1)):
@@ -335,7 +346,7 @@ class Store:
             if not conn.execute("SELECT 1 FROM tenants WHERE id=%s",(tenant,)).fetchone():
                 raise NotFound("Tenant not found.")
             conn.execute("INSERT INTO projects(id,tenant_id,name,root,revision,repo_name,installation_id) VALUES (%s,%s,%s,%s,%s,%s,%s)",(project,tenant,name,str(root),ref,repo_name.lower() if repo_name else None,installation_id))
-            self.event(conn,tenant,"administrator","project.registered",project)
+            self.event(conn,tenant,actor,"project.registered",project)
         return project
 
     def projects(self,tenant):
@@ -594,6 +605,7 @@ class LabRequest(BaseModel):
 class KeyRequest(BaseModel):
     model_config=ConfigDict(extra="forbid")
     role: str=Field(min_length=1,max_length=16)
+    ttl_days: int=Field(default=90,ge=1,le=365,strict=True)
 
 class ScanRequest(BaseModel):
     model_config=ConfigDict(extra="forbid")
@@ -603,6 +615,7 @@ class ScanRequest(BaseModel):
 def create_app(store,webhook_secret=None,dist=None):
     @asynccontextmanager
     async def lifespan(app):
+        store.validate_production()
         try:
             yield
         finally:
@@ -679,17 +692,17 @@ def create_app(store,webhook_secret=None,dist=None):
 
     @app.post("/v1/projects/import",status_code=201)
     def import_checkout(body:ImportRequest,p=Depends(admin)):
-        try:return store.import_project(p["tenant_id"],body.name,body.checkout)
+        try:return store.import_project(p["tenant_id"],body.name,body.checkout,p["actor"])
         except ValueError as exc:raise error(exc) from None
 
     @app.post("/v1/projects/import-remote",status_code=201)
     def import_remote(body:RemoteImportRequest,p=Depends(admin)):
-        try:return store.import_remote(p["tenant_id"],body.name,body.url,body.branch,body.access_token)
+        try:return store.import_remote(p["tenant_id"],body.name,body.url,body.branch,body.access_token,p["actor"])
         except ValueError as exc:raise error(exc) from None
 
     @app.post("/v1/qa-lab")
     def qa_lab(body:LabRequest,p=Depends(operator)):
-        try:return store.qa_lab(p["tenant_id"],body.project_id,body.revision,body.operation,body.base,body.spec)
+        try:return store.qa_lab(p["tenant_id"],body.project_id,body.revision,body.operation,body.base,body.spec,p["actor"])
         except ValueError as exc:raise error(exc) from None
 
     @app.get("/v1/sso/config")
@@ -708,12 +721,12 @@ def create_app(store,webhook_secret=None,dist=None):
 
     @app.post("/v1/admin/keys",status_code=201)
     def create_key(body:KeyRequest,p=Depends(admin)):
-        try:return store.issue_key(p["tenant_id"],body.role)
+        try:return store.issue_key(p["tenant_id"],body.role,p["actor"],body.ttl_days)
         except ValueError as exc:raise error(exc) from None
 
     @app.delete("/v1/admin/keys/{key_id}")
     def revoke_key(key_id:str,p=Depends(admin)):
-        try:return store.revoke_key_id(p["tenant_id"],key_id)
+        try:return store.revoke_key_id(p["tenant_id"],key_id,p["actor"])
         except ValueError as exc:raise error(exc) from None
 
     @app.get("/v1/runs")
@@ -730,18 +743,18 @@ def create_app(store,webhook_secret=None,dist=None):
     @app.post("/v1/runs",status_code=202)
     def enqueue(body:ScanRequest,idempotency_key:Annotated[str,Header(min_length=1,max_length=120)],p=Depends(operator)):
         try:
-            return store.enqueue(p["tenant_id"],body.project_id,body.revision,'manual:'+idempotency_key,p["role"])
+            return store.enqueue(p["tenant_id"],body.project_id,body.revision,'manual:'+idempotency_key,p["actor"])
         except ValueError as exc:
             raise error(exc) from None
 
     @app.post("/v1/candidate-runs",status_code=202)
     def enqueue_candidate(body:ScanRequest,idempotency_key:Annotated[str,Header(min_length=1,max_length=110)],p=Depends(operator)):
-        try:return store.enqueue(p["tenant_id"],body.project_id,body.revision,"candidate:"+idempotency_key,p["role"],kind="candidate")
+        try:return store.enqueue(p["tenant_id"],body.project_id,body.revision,"candidate:"+idempotency_key,p["actor"],kind="candidate")
         except ValueError as exc:raise error(exc) from None
 
     @app.post("/v1/runs/{run_id}/cancel")
     def cancel(run_id:str,p=Depends(operator)):
-        try:return store.cancel(p["tenant_id"],run_id,p["role"])
+        try:return store.cancel(p["tenant_id"],run_id,p["actor"])
         except ValueError as exc:raise error(exc) from None
 
     @app.get("/v1/events")
@@ -787,6 +800,7 @@ def create_app(store,webhook_secret=None,dist=None):
             return FileResponse(dist/"index.html")
         if (dist/"assets").is_dir():
             app.mount("/assets",StaticFiles(directory=dist/"assets"),name="assets")
+    app.add_middleware(IngressLimits)
     return app
 
 def configured_store():
@@ -801,6 +815,7 @@ def main():
     tenant=sub.add_parser("key-create")
     tenant.add_argument("tenant")
     tenant.add_argument("--role",choices=sorted(ROLES),required=True)
+    tenant.add_argument("--ttl-days",type=int,default=90)
     reg=sub.add_parser("project-add")
     reg.add_argument("tenant")
     reg.add_argument("name")
@@ -824,7 +839,7 @@ def main():
         store.initialize_rls(args.role)
     elif args.command=="key-create":
         token=secrets.token_urlsafe(40)
-        store.provision(args.tenant,args.role,token)
+        store.provision(args.tenant,args.role,token,ttl_days=args.ttl_days)
         print(token)
     elif args.command=="project-add":
         print(store.register(args.tenant,args.name,args.root,args.github_repo,args.installation_id))
@@ -834,9 +849,11 @@ def main():
         import uvicorn
         uvicorn.run(create_app(store,os.environ.get("VERIOPS_GITHUB_WEBHOOK_SECRET"),args.dist),host=args.host,port=args.port,access_log=False)
     elif args.once:
+        store.validate_production()
         try:work_once(store)
         finally:store.tracing.shutdown()
     else:
+        store.validate_production()
         try:
             while True:
                 if not work_once(store):
