@@ -105,3 +105,15 @@ def test_signed_approval_latency(setup,capsys):
     times=sorted(t for t,_ in rows)
     with capsys.disabled():
         print("VERIOPS_AGENTIC_APPROVAL_LATENCY "+json.dumps({"samples":500,"workers":4,"p99_ms":times[494]/1e6,"max_ms":times[-1]/1e6,"scope":"in-process decision including Ed25519 approval verification"}))
+
+
+def test_observed_expiry_cannot_be_reopened_by_rollback(setup):
+    fw,p,r,_=setup
+    assert fw.decide(p,r,now=1000)["reason"]=="POLICY_EXPIRED"
+    assert fw.decide(p,replace(r,request_id="after-expiry"),now=150)["reason"]=="CLOCK_ROLLBACK"
+
+def test_denied_authenticated_limit_updates_clock(setup):
+    fw,p,r,_=setup
+    assert fw.decide(p,replace(r,records=11),now=180)["reason"]=="HARD_LIMIT"
+    assert fw.decide(p,replace(r,request_id="older"),now=179)["reason"]=="CLOCK_ROLLBACK"
+    assert fw.decide(p,replace(r,request_id="newer"),now=180)["allowed"]
