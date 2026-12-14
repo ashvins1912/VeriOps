@@ -45,3 +45,4 @@ def compare_event(producer,consumer,emit):
             continue
         if not comparable(actual,expected):emit("EVENT_TYPE","HIGH","Declared producer and consumer field types differ.",[actual,expected],field)
         if expected["required"] and not actual["required"]:emit("EVENT_OPTIONAL","HIGH","Producer does not guarantee consumer-required field.",[actual,expected],field)
+        if actual["nullable"] and not expected["nullable"]:emit("EVENT_NULLABLE","HIGH","Producer permits null for a non-null consumer field.",[actual,expected],field)
