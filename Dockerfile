@@ -1,5 +1,14 @@
 # One Dockerfile, two explicit runtime profiles. Default: local dashboard.
 FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS frontend
+COPY constraints/npm-cli.json scripts/fetch_npm_distribution.mjs /tmp/npm-refresh/
+RUN node /tmp/npm-refresh/fetch_npm_distribution.mjs /tmp/npm-refresh/npm-cli.json /tmp/npm-refresh/npm.tgz \
+ && mkdir -p /opt/reviewed-npm/lib/node_modules/npm /opt/reviewed-npm/bin \
+ && tar -xzf /tmp/npm-refresh/npm.tgz --strip-components=1 -C /opt/reviewed-npm/lib/node_modules/npm \
+ && ln -s ../lib/node_modules/npm/bin/npm-cli.js /opt/reviewed-npm/bin/npm \
+ && ln -s ../lib/node_modules/npm/bin/npx-cli.js /opt/reviewed-npm/bin/npx \
+ && test "$(node /opt/reviewed-npm/lib/node_modules/npm/bin/npm-cli.js --version)" = "11.21.3" \
+ && rm -rf /tmp/npm-refresh
+ENV PATH="/opt/reviewed-npm/bin:${PATH}"
 WORKDIR /build
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -30,7 +39,7 @@ CMD ["serve","--host","0.0.0.0","--port","8080"]
 
 FROM runtime AS local
 COPY --from=frontend /usr/local/bin/node /usr/local/bin/node
-COPY --from=frontend /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+COPY --from=frontend /opt/reviewed-npm/lib/node_modules/npm /usr/local/lib/node_modules/npm
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
  && python -m pip install --no-cache-dir --no-build-isolation '.[test,mcp]' \

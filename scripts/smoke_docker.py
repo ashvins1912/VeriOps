@@ -71,6 +71,8 @@ try:
     assert docker("exec",NAME,"id","-u",capture=True).stdout.strip()=="10001"
     docker("exec",NAME,"python","-c","import yaml,pytest,mcp")
     docker("exec",NAME,"node","--version")
+    assert docker("exec",NAME,"npm","--version",capture=True).stdout.strip()=="11.21.3"
+    assert docker("exec",NAME,"npx","--version",capture=True).stdout.strip()=="11.21.3"
     docker("exec",NAME,"node","-e","const {chromium}=require('/app/frontend/node_modules/playwright'); (async()=>{const b=await chromium.launch({headless:true}); const p=await b.newPage(); await p.setContent('<h1>ready</h1>'); if(await p.locator('h1').textContent()!=='ready')throw Error('browser'); await b.close()})().catch(e=>{console.error(e);process.exit(1)})")
     # Real disposable committed source, only for QA. No seed data is shipped.
     path="/app/.veriops/smoke-repository"
