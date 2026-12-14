@@ -199,14 +199,14 @@ def test_live_tls_handshake_expiry_hostname_and_rate_limit(tmp_path,monkeypatch)
     server_context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     server_context.minimum_version=ssl.TLSVersion.TLSv1_2
     server_context.load_cert_chain(str(cert_file),str(key_file))
-    def probe(hostname):
+    def probe(hostname,inspect_http=False):
         with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as listener:
             listener.bind(("127.0.0.1",0));listener.listen(1);listener.settimeout(6)
             port=listener.getsockname()[1];target=f"127.0.0.1:{port}"
             monkeypatch.setenv("VERIOPS_ALLOWED_TARGETS",target)
             monkeypatch.delitem(_probe_last,target,raising=False)
             policy=tmp_path/"target.json"
-            policy.write_text(json.dumps({"scope":"approved_loopback_fixture","address":"127.0.0.1","port":port,"hostname":hostname,"timeout_seconds":3,"requests_per_minute":1}))
+            policy.write_text(json.dumps({"scope":"approved_loopback_fixture","address":"127.0.0.1","port":port,"hostname":hostname,"timeout_seconds":3,"requests_per_minute":1,"inspect_http_headers":inspect_http}))
             checksum=hashlib.sha256(policy.read_bytes()).hexdigest()
             failures=[]
             def serve():
@@ -214,7 +214,16 @@ def test_live_tls_handshake_expiry_hostname_and_rate_limit(tmp_path,monkeypatch)
                     stream,_=listener.accept()
                     with stream:
                         stream.settimeout(3)
-                        with server_context.wrap_socket(stream,server_side=True):pass
+                        with server_context.wrap_socket(stream,server_side=True) as tls:
+                            if inspect_http:
+                                request=bytearray()
+                                while b"\r\n\r\n" not in request and len(request)<2048:
+                                    chunk=tls.recv(512)
+                                    if not chunk:break
+                                    request.extend(chunk)
+                                expected=f"HEAD / HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n".encode()
+                                if bytes(request)!=expected:failures.append("Unexpected fixture request")
+                                tls.sendall(b"HTTP/1.1 200 OK\r\nStrict-Transport-Security: max-age=60\r\nSet-Cookie: synthetic=fixture-only; Path=/\r\nConnection: close\r\n\r\n")
                 except ssl.SSLError:
                     if hostname=="localhost":failures.append("Unexpected TLS alert")
                 except OSError:failures.append("Fixture socket failure")
@@ -232,6 +241,12 @@ def test_live_tls_handshake_expiry_hostname_and_rate_limit(tmp_path,monkeypatch)
     assert valid["expiry_severity"]=="CRITICAL"
     assert valid["certificate_sha256"]==hashlib.sha256(cert.public_bytes(serialization.Encoding.DER)).hexdigest()
     assert probe("wrong.example.invalid")["status"]=="certificate_verification_failed"
+    observed=probe("localhost",True)
+    assert observed["status"]=="verified" and observed["http_headers"]["status"]=="HEADERS_OBSERVED"
+    assert {x["rule_id"] for x in observed["http_headers"]["findings"]} >= {"HSTS_SHORT_MAX_AGE","COOKIE_SECURE_NOT_OBSERVED","COOKIE_HTTPONLY_NOT_OBSERVED"}
+    assert "fixture-only" not in str(observed)
+    assert observed["http_headers"]["artifact_sha256"]==digest({k:v for k,v in observed["http_headers"].items() if k!="artifact_sha256"})
+
 
 
 def test_impact_includes_complete_compiler_calls_and_old_dependencies(tmp_path):
@@ -257,3 +272,24 @@ def test_impact_includes_complete_compiler_calls_and_old_dependencies(tmp_path):
     assert result["suggested_tests"]==["tests/controller.spec.ts"]
     assert result["full_regression_required"] is True
     assert all(not row["complete"] for row in result["semantic_coverage"] if row["language"]=="typescript")
+
+
+def test_http_header_evidence_safe_control_and_ambiguous_response():
+    from veriops.security_perimeter import review_http_headers,MAX_HEADER_BYTES
+    from veriops.assurance_models import digest
+    safe=(b"HTTP/1.1 200 OK\r\nStrict-Transport-Security: max-age=31536000; includeSubDomains\r\n"
+          b"Content-Security-Policy: default-src 'self'; frame-ancestors 'none'\r\n"
+          b"X-Content-Type-Options: nosniff\r\nSet-Cookie: session=fixture-value; Secure; HttpOnly; SameSite=Lax\r\n\r\n")
+    report=review_http_headers(safe)
+    assert report["findings"]==[]
+    assert report["cookie_attribute_counts"]=={"observed":1,"secure_missing":0,"httponly_missing":0,"samesite_strict_or_lax_missing":0}
+    assert "fixture-value" not in str(report)
+    assert report["artifact_sha256"]==digest({k:v for k,v in report.items() if k!="artifact_sha256"})
+    weak=(b"HTTP/1.1 200 OK\r\nStrict-Transport-Security: max-age=0\r\n"
+          b"Content-Security-Policy: script-src 'unsafe-inline'\r\n"
+          b"Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Credentials: true\r\n"
+          b"Set-Cookie: session=fixture-value\r\n\r\n")
+    rules={x["rule_id"] for x in review_http_headers(weak)["findings"]}
+    assert rules >= {"HSTS_SHORT_MAX_AGE","HSTS_SUBDOMAINS_MISSING","CSP_UNSAFE_DIRECTIVE","NOSNIFF_MISSING_OR_INVALID","FRAME_POLICY_NOT_OBSERVED","CORS_WILDCARD_CREDENTIALS","COOKIE_SECURE_NOT_OBSERVED","COOKIE_HTTPONLY_NOT_OBSERVED","COOKIE_SAMESITE_REVIEW"}
+    for invalid in (b"HTTP/1.1 200 OK\r\n",b"HTTP/1.1 100 Continue\r\n\r\n",safe[:-2]+b"X-Content-Type-Options: invalid\r\n\r\n",b"x"*(MAX_HEADER_BYTES+1)):
+        with pytest.raises(ValueError):review_http_headers(invalid)
