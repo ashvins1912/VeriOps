@@ -111,6 +111,10 @@ def heal(root, recipe, output, reviewed_binding=None):
                     modes = line.split()[:2]
                     if len(modes) != 2 or any(mode.lstrip(":") not in {"000000", "100644", "100755"} for mode in modes) or (modes[1] == "100755" and modes[0] != ":100755"):
                         raise GateError("unexpected patch file mode")
+                from .mcp_guardrail_server import audit_staged
+                summary["protected_syntax"]=audit_staged(checkout,changed)
+                if not summary["protected_syntax"]["allowed"]:
+                    raise GateError("Protected syntax preservation gate failed")
                 candidate_diff = git(checkout, "diff", "--cached", "--binary")
                 stage("policy")
                 after = write_map(checkout, output / "system-map.json",policy_rules)
