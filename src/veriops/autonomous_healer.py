@@ -24,6 +24,7 @@ from .candidate_ranker import rank_candidates
 from .verification_scheduler import run_candidates
 from .mutation_checks import check_mutations
 from .remediation_guard import verify_scoped
+from .closed_loop import replay_scoped
 
 def candidates(items):
     results=[]
@@ -137,6 +138,8 @@ def auto_heal(root,confirm_trusted_code=False,packs=None,ref=None):
                 if hashlib.sha256(changed).hexdigest()!=option["after_sha"]:return rejected("candidate_mismatch")
                 guard=verify_scoped(source.decode("utf-8"),changed.decode("utf-8"))
                 if not guard["allowed"]:return rejected("structural_guard_blocked")
+                replay=replay_scoped(option["file"],source.decode("utf-8"),changed.decode("utf-8"),ref,record["patch_sha256"])
+                if not replay["passed"]:return rejected("original_detector_replay_failed")
                 if sandbox_test(image,changed.decode("utf-8"),option)!=0:return rejected("green_failed")
                 record["gates"].update(green=True,characterization=True)
                 diff=option["diff"]
@@ -148,7 +151,7 @@ def auto_heal(root,confirm_trusted_code=False,packs=None,ref=None):
                 if not mutations["complete"] or mutations["score"]!=1:
                     record["gates"]["characterization"]=False
                     return rejected("negative_control_failed")
-                return {"record":record,"evidence":{"file":option["file"],"candidate_id":option["candidate_id"],"status":"verified_scoped","red_exit":17,"green_exit":0,"patch_sha256":digest,"mutation":mutations,"structural_guard":guard},"verified":(option["file"],diff,digest)}
+                return {"record":record,"evidence":{"file":option["file"],"candidate_id":option["candidate_id"],"status":"verified_scoped","red_exit":17,"green_exit":0,"patch_sha256":digest,"mutation":mutations,"structural_guard":guard,"original_probe_replay":replay},"verified":(option["file"],diff,digest)}
         except (OSError,ValueError,subprocess.SubprocessError):
             return rejected("sandbox_or_gate_unavailable")
     outcomes,execution=run_candidates(options,verify_option)
@@ -158,5 +161,6 @@ def auto_heal(root,confirm_trusted_code=False,packs=None,ref=None):
     ranking=rank_candidates(records)
     if not ranking["winner"]:return {"status":"blocked","revision":ref,"candidates":evidence,"execution":execution,"ranking":ranking,"reason":"No candidate passed the isolated scoped checks."}
     file,diff,digest=next(v for v in verified if v[2]==ranking["winner"]["patch_sha256"])
+    proof=next(x["original_probe_replay"] for x in evidence if x.get("patch_sha256")==digest and x["status"]=="verified_scoped")
     from .provenance import manifest
-    return {"status":"verified_scoped","revision":ref,"file":file,"provenance":manifest(root,ref,packs,diff.encode()),"patch":diff,"patch_sha256":digest,"candidates":evidence,"execution":execution,"ranking":ranking,"coverage":"Fixed characterization and reproduction for one simple Python function; not a full application regression or semantic approval. Review manually before applying."}
+    return {"original_probe_replay":proof,"status":"verified_scoped","revision":ref,"file":file,"provenance":manifest(root,ref,packs,diff.encode()),"patch":diff,"patch_sha256":digest,"candidates":evidence,"execution":execution,"ranking":ranking,"coverage":"Fixed characterization and reproduction for one simple Python function; not a full application regression or semantic approval. Review manually before applying."}
