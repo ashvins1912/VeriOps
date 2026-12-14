@@ -203,12 +203,22 @@ jobs:
           tool="$RUNNER_TEMP/prometheus-3.17.0.linux-amd64/promtool"
           "$tool" check rules ops/prometheus-alerts.yml
           "$tool" test rules ops/prometheus-alerts.test.yml | tee .veriops/enterprise-qa/alert-rules.txt
+      - name: Verify actual synthetic Alertmanager notification delivery
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/alertmanager-0.35.1.tar.gz"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 180 https://github.com/prometheus/alertmanager/releases/download/v0.35.1/alertmanager-0.35.1.linux-amd64.tar.gz -o "$archive"
+          echo "626bb9ae4486e14044705a6d6a0394f2ad8e3bf40df918f18f15b3d3775aa069  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP" alertmanager-0.35.1.linux-amd64/alertmanager
+          python scripts/alert_delivery_qa.py --binary "$RUNNER_TEMP/alertmanager-0.35.1.linux-amd64/alertmanager" > .veriops/enterprise-qa/alert-delivery.json
+          cat .veriops/enterprise-qa/alert-delivery.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: enterprise-queue-contention
           path: |
             .veriops/enterprise-qa/queue-contention.json
             .veriops/enterprise-qa/alert-rules.txt
+            .veriops/enterprise-qa/alert-delivery.json
           include-hidden-files: true
           if-no-files-found: error
 
