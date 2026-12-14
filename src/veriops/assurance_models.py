@@ -37,13 +37,16 @@ def finding(revision,analyzer,version,row,source_sha256,*,kind="ConfigurationRev
 
 def normalize_report(report,items,analyzer,version,kind):
     hashes={path:hashlib.sha256(source.encode("utf-8")).hexdigest() for path,source in items}
-    rows=[];seen=set();incomplete=bool(report.get("skipped") or report.get("truncated"))
+    rows=[];seen=set();size=0;incomplete=bool(report.get("skipped") or report.get("truncated"))
     for row in report["findings"]:
         if row.get("file") not in hashes:
             incomplete=True;continue
-        result=finding(report["revision"],analyzer,version,row,hashes[row["file"]],kind=kind)
+        try:result=finding(report["revision"],analyzer,version,row,hashes[row["file"]],kind=kind)
+        except (ValueError,KeyError,TypeError):
+            incomplete=True;continue
         if result["finding_id"] in seen:continue
-        if len(rows)>=MAX_FINDINGS:
+        size+=len(canonical(result))
+        if len(rows)>=MAX_FINDINGS or size>1024*1024:
             incomplete=True;break
         seen.add(result["finding_id"]);rows.append(result)
     return {**report,"schema_version":SCHEMA_VERSION,"analyzer":analyzer,"analyzer_version":version,"findings":rows,"complete_for_supported_scope":not incomplete,"production_approved":False}
