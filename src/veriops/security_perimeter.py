@@ -40,6 +40,7 @@ def inspect_local_tls(policy_path,policy_sha256):
     TLS fallback. This operator-only utility is not a tenant-facing API.
     """
     import hashlib
+    import os
     import socket
     import ssl
     import time
@@ -55,6 +56,10 @@ def inspect_local_tls(policy_path,policy_sha256):
         raise ValueError("Only exact numeric loopback targets are permitted.")
     if not isinstance(hostname,str) or not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?",hostname):
         raise ValueError("Explicit TLS verification hostname required.")
+    target=f"[{address}]:{port}" if address=="::1" else f"{address}:{port}"
+    allowed=os.environ.get("VERIOPS_ALLOWED_TARGETS","")
+    if len(allowed)>4096 or target not in {part.strip() for part in allowed.split(",")}:
+        raise ValueError("Target is not explicitly allowlisted.")
     context=ssl.create_default_context()
     context.minimum_version=ssl.TLSVersion.TLSv1_2
     result={"policy_sha256":policy_sha256,"status":"unverified","coverage":"Single standard verified TLS handshake; no claim about other protocols, cipher support or application security."}
