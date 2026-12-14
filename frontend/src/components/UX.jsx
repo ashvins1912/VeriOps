@@ -1,4 +1,4 @@
-import React,{useId,useState} from 'react';
+import React,{useEffect,useId,useState} from 'react';
 
 const icons={
  overview:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
@@ -35,5 +35,6 @@ export function RunFilters({query,setQuery,status,setStatus,total,visible,option
 }
 export function SecretField({id,label,value,onChange,disabled=false,required=false,maxLength=8192}){
  const [visible,setVisible]=useState(false);
+ useEffect(()=>{if(disabled)setVisible(false)},[disabled]);
  return <div className="ux-secret"><label htmlFor={id}>{label}</label><div className="ux-secret-row"><input id={id} type={visible?'text':'password'} value={value} onChange={onChange} disabled={disabled} required={required} maxLength={maxLength} autoComplete="off" autoCapitalize="none" spellCheck={false}/><button type="button" aria-label={visible?'Hide access token':'Show access token'} aria-pressed={visible} disabled={disabled} onClick={()=>setVisible(v=>!v)}>{visible?'Hide':'Show'}</button></div></div>
 }

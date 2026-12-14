@@ -91,6 +91,10 @@ Local and enterprise modes have different databases, routes and account systems.
 | Integration clients | MCP, VS Code, PR review CLI, signed GitHub webhook, guarded publication CLI | Developer and CI workflow integration; no automatic App checkout/publish |
 | Operational controls | Queue limits, metrics, tracing, recovery drills, acceptance verifier | Validate controlled environments; external review still required |
 
+### User experience
+
+The local and enterprise dashboards share a responsive dark design system, grouped task navigation, keyboard-visible focus, search/status filters for loaded run history, and explicitly labeled repository, revision and operation fields. On phones use Navigation to expand the menu; selecting a destination closes it and moves focus to the page heading. The enterprise sign-in form is prioritized on mobile and offers explicit token visibility control. Local Ctrl/Command+K opens the command palette. QA Lab analysis choices are grouped by task; local workspace and AI settings are optional expandable sections. Browser tests exercise desktop/mobile navigation, focus restoration, role restrictions, filters and QA entry fields. A responsive design is not an independent accessibility audit; see [UX design and acceptance](docs/UX_DESIGN.md).
+
 ### User roles and access
 
 Local mode: operator can run allowed operations, viewer can read only. If no local role tokens are configured, the trusted loopback server grants operator access. Configure distinct ASCII tokens of at least 32 characters for shared workstation usage. Local roles are not tenant accounts.
