@@ -48,6 +48,40 @@ async function main () {
       assert.equal(result.refs.get('a/index.js').content,'one')
       assert.equal(result.refs.get('b/index.js').content,'two')
     })
+    await check('staged_package_download', async () => {
+      const fetchPath = load.resolve('npm-registry-fetch')
+      load(fetchPath)
+      const originalFetch = require.cache[fetchPath].exports
+      const commandPath = load.resolve('./lib/commands/stage/download.js')
+      const BaseCommand = load('./lib/base-cmd.js')
+      const stageId = '12345678-1234-4234-8234-123456789abc'
+      const stageDir = path.join(root,'stage')
+      await fs.mkdir(stageDir)
+      const previous = process.cwd()
+      let calls=0
+      require.cache[fetchPath].exports = async (url) => {
+        calls++
+        assert.equal(url,'/-/stage/'+stageId+'/tarball')
+        return {arrayBuffer:async()=>a}
+      }
+      delete require.cache[commandPath]
+      try {
+        process.chdir(stageDir)
+        const StageDownload=load(commandPath)
+        assert(StageDownload.prototype instanceof BaseCommand)
+        // Construct only trusted synthetic CLI context. No registry credentials.
+        // Private methods require a real class instance.
+        const npmContext={flatOptions:{},config:{get:(key)=>key==='json',validate:()=>{}},command:'stage'}
+        const command=new StageDownload(npmContext)
+        await command.exec([stageId])
+        assert.deepEqual(await fs.readFile(path.join(stageDir,'veriops-fixture-1.0.0-'+stageId+'.tgz')),a)
+        assert.equal(calls,1)
+      } finally {
+        process.chdir(previous)
+        require.cache[fetchPath].exports=originalFetch
+        delete require.cache[commandPath]
+      }
+    })
     const headers = path.join(root, 'headers')
     await fs.mkdir(path.join(headers, 'node-v22.0.0','include','node'), {recursive:true})
     await fs.writeFile(path.join(headers,'node-v22.0.0','include','node','node.h'),'/* synthetic */')
