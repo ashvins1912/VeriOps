@@ -25,6 +25,7 @@ GATES={
     "observability":"operations",
 }
 REQUIRED_JOBS={"backend (3.11)","backend (3.12)","backend (3.13)","frontend","native-adapters","enterprise-qa","docker-local","process-tree-platforms (windows-latest)","process-tree-platforms (macos-latest)","release-acceptance","postgres-recovery-qa"}
+SECURITY_JOBS={"dependency-advisories","image-vulnerability-qa","wheel-hash-evidence (3.11)","wheel-hash-evidence (3.12)","wheel-hash-evidence (3.13)"}
 SHA=re.compile(r"[a-f0-9]{40}|[a-f0-9]{64}")
 DIGEST=re.compile(r"[a-f0-9]{64}")
 IDENT=re.compile(r"[A-Za-z0-9_.:-]{1,128}")
@@ -68,13 +69,13 @@ def _stamp(value):
 def _keys(raw):
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
     policy=_decode(raw)
-    if not isinstance(policy,dict) or set(policy) not in ({"version","reviewers","max_age_days"},{"version","reviewers","max_age_days","operational_limits"}):
+    if not isinstance(policy,dict) or set(policy) not in ({"version","reviewers","max_age_days"},{"version","reviewers","max_age_days","operational_limits"},{"version","reviewers","max_age_days","operational_limits","frozen_holdouts"}):
         raise ValueError("Invalid reviewer policy.")
     version=policy["version"]
-    if type(version) is not int or version not in (1,2,3) or (version in (2,3))!=("operational_limits" in policy):
+    if type(version) is not int or version not in (1,2,3,4) or (version>=2)!=("operational_limits" in policy) or (version==4)!=("frozen_holdouts" in policy):
         raise ValueError("Invalid reviewer policy version.")
     limits=policy.get("operational_limits")
-    if version in (2,3):
+    if version>=2:
         fields={"min_requests","max_p95_ms","max_error_rate","min_failover_trials","max_rto_seconds","max_rpo_seconds","min_alert_trials"}
         if not isinstance(limits,dict) or set(limits)!=fields:
             raise ValueError("Invalid operational limits.")
@@ -98,9 +99,16 @@ def _keys(raw):
         keys[ident]=(role,Ed25519PublicKey.from_public_bytes(bytes.fromhex(pub)))
         fingerprints.add(pub)
     if {v[0] for v in keys.values()}!=set(GATES.values()):raise ValueError("Every independent reviewer role is required.")
-    return keys,policy["max_age_days"],limits,version
+    frozen=policy.get("frozen_holdouts")
+    if version==4:
+        if not isinstance(frozen,dict) or set(frozen)!={"candidate_holdout","detector_holdout"}:
+            raise ValueError("Both frozen holdouts required.")
+        for binding in frozen.values():
+            if not isinstance(binding,dict) or set(binding)!={"dataset_sha256","policy_sha256"} or any(not _hex(v) for v in binding.values()):
+                raise ValueError("Invalid frozen holdout binding.")
+    return keys,policy["max_age_days"],limits,version,frozen
 
-def _ci_report(raw,revision):
+def _ci_report(raw,revision,security=False):
     """Machine-check the governance reviewer's normalized, signed CI export."""
     report=_decode(raw)
     if not isinstance(report,dict) or set(report)!={"revision","candidate_sha","source_tree","push","pull_request","main"} or report["revision"]!=revision or not _hex(report["candidate_sha"],SHA) or not _hex(report["source_tree"],SHA):
@@ -115,10 +123,10 @@ def _ci_report(raw,revision):
         if not isinstance(ids,list) or not ids or any(type(v) is not int or v<=0 for v in ids) or len(set(ids))!=len(ids) or run_ids.intersection(ids):raise ValueError("Missing or reused workflow identifiers.")
         run_ids.update(ids)
         jobs=record["jobs"]
-        if not isinstance(jobs,dict) or set(jobs)!=REQUIRED_JOBS or any(v!="success" for v in jobs.values()):
+        if not isinstance(jobs,dict) or set(jobs)!=(REQUIRED_JOBS|SECURITY_JOBS if security else REQUIRED_JOBS) or any(v!="success" for v in jobs.values()):
             raise ValueError("Required CI job absent or not successful.")
 
-def _governance_report(raw,strict=False):
+def _governance_report(raw,strict=False,security=False):
     report=_decode(raw)
     fields={"branch","require_pull_request","strict_up_to_date","admin_bypass_disabled","force_push_disabled","deletion_disabled","required_checks"}
     if strict:fields|={"independent_review_required","stale_approvals_dismissed","latest_push_approval_required"}
@@ -127,7 +135,7 @@ def _governance_report(raw,strict=False):
     if any(report[k] is not True for k in fields-{"branch","required_checks"}):
         raise ValueError("Required branch protections are not enforced.")
     checks=report["required_checks"]
-    if not isinstance(checks,list) or not all(isinstance(v,str) for v in checks) or not {"release-acceptance","postgres-recovery-qa"}<=set(checks):
+    if not isinstance(checks,list) or not all(isinstance(v,str) for v in checks) or not ({"release-acceptance","postgres-recovery-qa"}| (SECURITY_JOBS if security else set()))<=set(checks):
         raise ValueError("Missing required release checks.")
 
 
@@ -179,6 +187,25 @@ def _security_accuracy_report(gate,raw):
         if any(report.get(k) is not True for k in ("dependency_advisories_reviewed","container_vulnerabilities_reviewed","image_provenance_verified")):
             raise ValueError("Supply-chain review incomplete.")
 
+def _recompute_holdout(root,gate,raw,binding):
+    """Re-evaluate exactly the independently pinned bytes, without executing fixture code."""
+    from tempfile import TemporaryDirectory
+    from .candidate_acceptance import evaluate_candidates
+    from .holdout_acceptance import evaluate_holdout
+    dataset=_read(root/(gate+".dataset.json"),4*1024*1024)
+    policy=_read(root/(gate+".policy.json"),16384)
+    if hashlib.sha256(dataset).hexdigest()!=binding["dataset_sha256"] or hashlib.sha256(policy).hexdigest()!=binding["policy_sha256"]:
+        raise ValueError("Frozen holdout input digest mismatch.")
+    # Strict JSON validation even for old evaluator entrypoints.
+    _decode(dataset);_decode(policy)
+    with TemporaryDirectory(prefix="veriops-holdout-") as temp:
+        data=Path(temp)/"dataset.json";spec=Path(temp)/"policy.json"
+        data.write_bytes(dataset);spec.write_bytes(policy)
+        evaluate=evaluate_candidates if gate=="candidate_holdout" else evaluate_holdout
+        computed=evaluate(data,spec)
+    if computed.get("passed") is not True or canonical(computed)!=canonical(_decode(raw)):
+        raise ValueError("Signed report differs from recomputed holdout.")
+
 def verify(bundle,policy_path,policy_sha256,revision,image_digest,environment,now=None):
     """Verify externally issued Ed25519 reviews bound to the exact release."""
     from cryptography.exceptions import InvalidSignature
@@ -188,7 +215,7 @@ def verify(bundle,policy_path,policy_sha256,revision,image_digest,environment,no
     if root.is_symlink() or not root.is_dir():raise ValueError("Evidence bundle directory required.")
     policy_raw=_read(policy_path,128*1024)
     if hashlib.sha256(policy_raw).hexdigest()!=policy_sha256:raise ValueError("Trusted reviewer policy digest mismatch.")
-    keys,age,limits,version=_keys(policy_raw)
+    keys,age,limits,version,frozen=_keys(policy_raw)
     manifest=_decode(_read(root/"reviews.json",256*1024))
     if not isinstance(manifest,dict) or set(manifest)!={"version","reviews"} or manifest["version"]!=1 or not isinstance(manifest["reviews"],list) or len(manifest["reviews"])>len(GATES):
         raise ValueError("Invalid review manifest.")
@@ -219,12 +246,12 @@ def verify(bundle,policy_path,policy_sha256,revision,image_digest,environment,no
             raw=_read(root/(gate+".json"),MAX_ARTIFACT)
             if hashlib.sha256(raw).hexdigest()!=s["artifact_sha256"]:
                 status[gate]="artifact_mismatch";continue
-            if gate=="exact_ci":_ci_report(raw,revision)
+            if gate=="exact_ci":_ci_report(raw,revision,security=version==4)
             if gate=="branch_protection":
-                _governance_report(raw,strict=limits is not None)
+                _governance_report(raw,strict=limits is not None,security=version==4)
             if limits is not None and gate in {"capacity","availability","disaster_recovery","observability"}:
                 _operations_report(gate,raw,limits)
-            if version==3 and gate in {"sandbox_security","data_protection","identity_integration","semantic_analysis"}:
+            if version>=3 and gate in {"sandbox_security","data_protection","identity_integration","semantic_analysis"}:
                 _security_accuracy_report(gate,raw)
             if gate in {"detector_holdout","candidate_holdout"}:
                 report=_decode(raw)
@@ -244,8 +271,10 @@ def verify(bundle,policy_path,policy_sha256,revision,image_digest,environment,no
                     for item in languages.values():
                         if not isinstance(item,dict) or not isinstance(item.get("gates"),dict) or set(item["gates"])!={"positives","negatives","precision","recall","coverage"} or any(v is not True for v in item["gates"].values()):
                             raise ValueError("Language holdout did not pass.")
+            if version==4 and gate in frozen:
+                _recompute_holdout(root,gate,raw,frozen[gate])
             status[gate]="accepted"
-        except (InvalidSignature,ValueError,TypeError,OSError):
+        except (InvalidSignature,ValueError,TypeError,OSError,OverflowError,RecursionError,KeyError):
             status[gate]="invalid_evidence"
     return {"passed":all(v=="accepted" for v in status.values()),"review_policy_version":version,"revision":revision,"image_sha256":image_digest,"environment":environment,"gates":status,
             "scope":"Verification of trusted, signed external review statements and artifact integrity. Does not perform security, load, identity or recovery testing, or certify reviewer independence."}

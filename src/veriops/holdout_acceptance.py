@@ -34,7 +34,9 @@ def check(report,policy):
         fn=sum(o["expected"] and not o["detected"] for o in evaluated)
         tn=sum(not o["expected"] and not o["detected"] for o in evaluated)
         coverage=len(evaluated)/len(rows) if rows else 0.
-        precision=lower_bound(tp,tp+fp);recall=lower_bound(tp,tp+fn)
+        positives=sum(o["expected"] is True for o in rows)
+        # A positive abstention is a missed detection, never a recall success.
+        precision=lower_bound(tp,tp+fp);recall=lower_bound(tp,positives)
         status={"positives":tp+fn>=policy["min_positives"],"negatives":tn+fp>=policy["min_negatives"],"precision":precision>=policy["min_precision_lower"],"recall":recall>=policy["min_recall_lower"],"coverage":coverage>=policy["min_coverage"]}
         results[lang]={"evaluated":len(evaluated),"cases":len(rows),"coverage":coverage,"precision_wilson_lower":precision,"recall_wilson_lower":recall,"gates":status}
     return {"passed":all(gates.values()) and all(all(v["gates"].values()) for v in results.values()),"gates":gates,"by_language":results,"dataset_sha256":report["dataset_sha256"],"scope":"Operator-selected rule-presence holdout; Wilson bounds do not establish independent or representative sampling. Candidate repair accuracy not measured."}
