@@ -15,7 +15,8 @@ GRAMMARS={
  "json":("tree_sitter_json","language",'{"value":1}'),
  "yaml":("tree_sitter_yaml","language","value: 1\n"),
 }
-NOT_BUNDLED={"sql","protobuf","graphql","scss","prisma"}
+from .deep_ingest import LANGUAGES
+NOT_BUNDLED=set(LANGUAGES.values())-set(GRAMMARS)-{"python"}
 
 class ParserUnavailable(ValueError):
     pass

@@ -200,7 +200,9 @@ class Builder:
             "runtime_verified":False,"patch":None,**({"remediation_handoff":remediation} if remediation is not None else {})})
         self.findings.append({"finding_id":digest(row),**row})
     def gap(self,path,layer,reason):
-        if len(self.coverage)<5000:self.coverage.append(_public({"file":path,"layer":layer,"reason":reason}))
+        row=_public({"file":path,"layer":layer,"reason":reason})
+        if row in self.coverage:return
+        if len(self.coverage)<5000:self.coverage.append(row)
         else:self.omitted+=1
     def syntax(self,path,source,lang,file_id):
         if lang=="configuration":
@@ -211,7 +213,19 @@ class Builder:
         try:tree=parser.parse(source.encode("utf-8"))
         except (ValueError,TypeError,OSError,RuntimeError):
             self.gap(path,"parser","tree_sitter_parse_failed");return
-        if tree.root_node.has_error:self.gap(path,"parser","syntax_errors")
+        if tree.root_node.has_error:
+            self.gap(path,"parser","syntax_errors")
+            # Record bounded coordinates without exposing source text.
+            pending=[tree.root_node];visited=0;reported=0
+            while pending and visited<10000 and reported<20:
+                bad=pending.pop();visited+=1
+                if bad.is_error or bad.is_missing:
+                    row,col=bad.start_point
+                    self.gap(path,"parser",f"syntax_diagnostic:{row+1}:{col+1}:"+("missing" if bad.is_missing else "error"))
+                    reported+=1
+                pending.extend(c for c in reversed(bad.children) if c.has_error or c.is_missing or c.is_error)
+            # Do not spend the shared graph budget on invalid syntax trees.
+            return
         data=source.encode("utf-8")
         stack=[(tree.root_node,file_id)];parsed=[]
         while stack:

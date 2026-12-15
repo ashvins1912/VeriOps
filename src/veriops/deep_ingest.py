@@ -16,6 +16,8 @@ MAX_FILE=262144
 MAX_BYTES=20*1024*1024
 MAX_ENTRIES=10000
 LANGUAGES={".py":"python",".js":"javascript",".jsx":"javascript",".mjs":"javascript",".cjs":"javascript",".ts":"typescript",".tsx":"tsx",".go":"go",".java":"java",".html":"html",".css":"css",".scss":"scss",".sql":"sql",".yaml":"yaml",".yml":"yaml",".json":"json",".proto":"protobuf",".graphql":"graphql",".gql":"graphql",".prisma":"prisma"}
+# Recognized formats are not a claim of parser or semantic support.
+LANGUAGES.update({".kt":"kotlin",".kts":"kotlin",".cs":"csharp",".rs":"rust",".c":"c",".h":"c-header",".cpp":"cpp",".cc":"cpp",".cxx":"cpp",".hpp":"cpp",".php":"php",".rb":"ruby",".swift":"swift",".dart":"dart",".sh":"bash",".bash":"bash",".ps1":"powershell",".scala":"scala",".groovy":"groovy",".r":"r",".lua":"lua",".pl":"perl",".pm":"perl",".xml":"xml",".toml":"toml",".jsonc":"jsonc",".less":"less",".vue":"vue",".svelte":"svelte",".hcl":"hcl",".tfvars":"hcl",".ex":"elixir",".exs":"elixir",".erl":"erlang",".hs":"haskell",".fs":"fsharp",".fsx":"fsharp",".clj":"clojure",".zig":"zig",".sol":"solidity",".m":"objective-c",".mm":"objective-cpp"})
 SHA=re.compile(r"[a-f0-9]{40}|[a-f0-9]{64}")
 PROJECT=re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}")
 
