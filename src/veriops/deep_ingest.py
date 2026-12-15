@@ -33,6 +33,8 @@ def language(path):
     if any(part.startswith(".") for part in p.parts[:-1]):return None
     if p.name in {".env.example",".env.sample",".env.template"}:return "env-schema"
     if p.name.startswith(".") or any(part in {"secrets","credentials",".ssh"} for part in p.parts):return None
+    if p.name.lower() in {"dockerfile","nginx.conf","application.properties"} or p.name.lower().startswith(("dockerfile.","application-")) and p.suffix.lower()==".properties":return "configuration"
+    if p.suffix.lower() in {".tf",".conf",".properties"}:return "configuration"
     return LANGUAGES.get(p.suffix.lower())
 
 def _read_regular(path,limit):

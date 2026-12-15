@@ -59,9 +59,10 @@
     {
       "id": "B3",
       "priority": "P0",
-      "implemented": "Discarded resource and database I/O review",
+      "implemented": "Discarded resource and database I/O review; modeled builtin file ownership and exception-sensitive close review",
       "tests": [
-        "test_deep_system::test_runtime_risks_env_and_effect_diff"
+        "test_deep_system::test_runtime_risks_env_and_effect_diff",
+        "test_deep_system::test_bounded_file_release_and_exception_review"
       ],
       "remaining": "Ownership and release paths, transaction dominance, concurrent read-modify-write and locks.",
       "acceptance_closed": false
@@ -150,10 +151,11 @@
     {
       "id": "E3",
       "priority": "P0",
-      "implemented": "Explicit TLS and declared header review",
+      "implemented": "Explicit TLS and declared header review; reused static perimeter configuration checks",
       "tests": [
         "test_deep_system::test_explicit_disabled_timeout_and_tls_review",
-        "test_deep_system::test_missing_field_positive_and_ambiguous_target"
+        "test_deep_system::test_missing_field_positive_and_ambiguous_target",
+        "test_deep_system::test_deployment_names_and_security_configuration"
       ],
       "remaining": "Context-sensitive secrets, entropy, cookie flags, crypto and session verification.",
       "acceptance_closed": false
@@ -185,10 +187,11 @@
     {
       "id": "F3",
       "priority": "P0",
-      "implemented": "Literal env, auth header and timeout review",
+      "implemented": "Literal env, auth header and timeout review; Compose and Kubernetes declared environment bindings",
       "tests": [
         "test_deep_system::test_runtime_risks_env_and_effect_diff",
-        "test_deep_system::test_explicit_disabled_timeout_and_tls_review"
+        "test_deep_system::test_explicit_disabled_timeout_and_tls_review",
+        "test_deep_system::test_deployment_names_and_security_configuration"
       ],
       "remaining": "Compose/Kubernetes/CI deployment binding, HMAC verification, credential scopes, retry and idempotency.",
       "acceptance_closed": false

@@ -49,6 +49,8 @@ def python_pass(b,path,source,env):
     from .deep_abstract import inspect
     inspect(b,path,tree)
     local_taint(b,path,tree,counts,wildcard)
+    from .deep_runtime import resource_review
+    resource_review(b,path,tree)
     from .defect_analyzer import _discarded_async_calls,_loop_body_nodes
     for n in _discarded_async_calls(tree):
         b.finding("DSA_DISCARDED_COROUTINE",where(b,path,n),"Discarded same-module coroutine candidate; review await or scheduling.")
@@ -136,10 +138,16 @@ def run(b,items,file_nodes,source_kind,skipped):
             for line in source.splitlines():
                 m=re.match(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=",line)
                 if m:declared.add(m[1])
+    from .deep_runtime import deployment_review
+    bindings=deployment_review(b,items,file_nodes)
     for path,n,key in env:
-        if key not in declared:
-            b.finding("DSA_ENV_SCHEMA_UNDECLARED",where(b,path,n),"Literal environment reference absent from selected dotenv example files; deployment injection remains unresolved.",expected={"declaration":"dotenv example"},actual={"name":key})
-    if env:b.gap(".env.example","environment","compose_kubernetes_ci_and_runtime_bindings_not_verified")
+        if key in bindings:
+            use=b.node("environment_reference",path,n.lineno,n.col_offset+1,binding_name=key)
+            b.edge(file_nodes[path],use,"DECLARES")
+            for _,target,_ in bindings[key]:b.edge(use,target,"DECLARED_ENV_BINDING_CANDIDATE")
+        if key not in declared and key not in bindings:
+            b.finding("DSA_ENV_SCHEMA_UNDECLARED",where(b,path,n),"Literal environment reference absent from selected dotenv examples and supported deployment declarations; runtime injection remains unresolved.",expected={"declaration":"dotenv example or deployment manifest"},actual={"name":key})
+    if env:b.gap(".env.example","environment","effective_service_ci_and_runtime_bindings_not_verified")
     lineage(b,items,file_nodes)
     declared_contracts(b,items,file_nodes)
     if source_kind=="git" and not skipped:repair_handoff(b,items)

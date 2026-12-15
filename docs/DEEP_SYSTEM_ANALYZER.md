@@ -75,3 +75,7 @@ The graph verifier now validates graph cardinalities, expected fields, node iden
 ## Task-level acceptance register
 
 `docs/deep_system_acceptance.json` covers all 21 A1–G3 tasks and all 12 prioritized phases, with the implemented subset, exact regression test IDs and remaining acceptance. `scripts/deep_acceptance.py` reads both unit and native JUnit evidence for the exact revision and rejects missing, failed, skipped or ambiguous mapped tests. Its CI artifact is `scan-validation/deep-acceptance.json`. Even a fully green mapped regression gate does not close the broader tasks or approve release; independent evidence and remaining engineering are required.
+
+## Resource and deployment declaration review
+
+The bounded runtime pass adds builtin file handle acquisition/return, explicit close after potentially throwing operations, and context-manager/finally negative controls. Escaped handles, complex ownership, locks and DB transaction lifecycle remain unresolved. Selected Compose and single-document Kubernetes declarations produce name-only candidate environment links; no dotenv values, secret contents, external requests or effective service binding proof. Existing perimeter configuration rules are reused for selected configuration sources. Runtime deployment and authorization acceptance remain open.

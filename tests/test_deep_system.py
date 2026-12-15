@@ -336,3 +336,39 @@ def test_module_acceptance_missing_native_evidence_is_not_completion(tmp_path):
     assert not report["bounded_regression_passed"] and report["tasks_closed"]==0 and report["phases_closed"]==0
     assert next(r for r in report["tasks"] if r["id"]=="D1")["checks"][0]["status"]=="MISSING"
     assert not report["production_approved"]
+
+
+def test_bounded_file_release_and_exception_review():
+    source="""def leaked():
+    f=open('fixture')
+    return 1
+def risky():
+    f=open('fixture')
+    f.read()
+    f.close()
+def safe():
+    f=open('fixture')
+    try:
+        f.read()
+    finally:
+        f.close()
+def context():
+    with open('fixture') as f:
+        f.read()
+def escaped():
+    f=open('fixture')
+    return f
+"""
+    graph=snap("app",[("a.py",source)])
+    assert {f["rule_id"] for f in graph["findings"]}=={"DSA_FILE_HANDLE_RETURN_WITHOUT_CLOSE","DSA_FILE_CLOSE_NOT_EXCEPTION_SAFE"}
+    assert any(r["reason"]=="file_handle_escape_or_unmodeled_lifetime" for r in graph["coverage"])
+    assert verify_snapshot(graph)
+
+def test_deployment_names_and_security_configuration():
+    graph=snap("app",[("app.py","import os\nx=os.getenv('SERVICE_URL')\ny=os.getenv('MISSING_URL')\n"),
+        ("compose.yaml","services:\n  api:\n    environment:\n      SERVICE_URL: private-value-not-exported\n"),
+        ("nginx.conf","proxy_ssl_verify off;\n")])
+    assert {f["rule_id"] for f in graph["findings"]}=={"DSA_ENV_SCHEMA_UNDECLARED","DSA_CONFIG_TLS_VERIFY_DISABLED"}
+    assert any(e["kind"]=="DECLARED_ENV_BINDING_CANDIDATE" for e in graph["edges"])
+    assert "private-value-not-exported" not in json.dumps(graph)
+    assert verify_snapshot(graph)

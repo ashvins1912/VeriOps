@@ -519,7 +519,7 @@ def verify_snapshot(snapshot):
         edges=set()
         for e in snapshot["edges"]:
             need(type(e) is dict and set(e)=={"from","to","kind"} and e["from"] in nodes and e["to"] in nodes)
-            need(e["kind"] in {"AST_CHILD","DECLARES","CFG_POSSIBLE_NEXT","DIRECT_CALL_CANDIDATE","LOCAL_DEF_USE_CANDIDATE","DECLARED_LINEAGE_CANDIDATE"})
+            need(e["kind"] in {"AST_CHILD","DECLARES","CFG_POSSIBLE_NEXT","DIRECT_CALL_CANDIDATE","LOCAL_DEF_USE_CANDIDATE","DECLARED_LINEAGE_CANDIDATE","DECLARED_ENV_BINDING_CANDIDATE"})
             key=(e["from"],e["to"],e["kind"]);need(key not in edges);edges.add(key)
         seen=set()
         for row in snapshot["findings"]:
