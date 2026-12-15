@@ -563,3 +563,11 @@ def test_committed_runtime_materialization_ignores_dirty_source_and_rejects_link
     git("update-index","--add","--cacheinfo","120000,"+blob+",link.py")
     git("-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","link")
     with pytest.raises(ValueError,match="links/submodules"):committed_source(root,git("rev-parse","HEAD"),dest)
+
+
+def test_runtime_evidence_rehashed_false_pass_rejected():
+    from veriops.qa_results import seal
+    from veriops.deep_system import digest
+    report={"revision":"a"*40,"source_report_sha256":"b"*64,"plan_sha256":"c"*64,"image":"sha256:"+"d"*64,"adapter":"pytest","finding_ids":[],"expected_test_ids":["fixture::test"],"runtime_status":"PASSED_REVIEWED_SUITE","evidence":{"exit_code":0,"tests":1,"test_ids":["fixture::test"],"failures":[],"errors":[],"skipped":["fixture::test"]},"full_integration_verified":False,"production_approved":False,"scope":"Synthetic negative control"}
+    report["evidence_sha256"]=digest(report)
+    with pytest.raises(ValueError,match="pass claim inconsistent"):seal("deep-runtime",report,expected_revision="a"*40)

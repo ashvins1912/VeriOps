@@ -140,6 +140,7 @@ class AuditStore:
                     from .qa_results import verify
                     verify(result['runtime_evidence'],operation='deep-runtime',revision=result['baseline_ref'],project_id=result['project_id'])
                 except (ValueError,KeyError,TypeError):result.update(status='blocked',runtime_evidence=None,error='Invalid stored runtime evidence.')
+            if result.get('mode')=='runtime' and result['status']=='scanned' and not result.get('runtime_evidence'):result.update(status='blocked',error='Runtime evidence missing.')
             if result['status']=='scanned' and result.get('mode')!='runtime' and not isinstance(result.get('after'),dict):
                 result['status']='blocked'
                 result['error']='Scan evidence missing or invalid; rerun discovery.'

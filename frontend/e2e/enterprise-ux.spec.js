@@ -309,3 +309,22 @@ for(const who of ['admin','qa','operator','viewer']){
   expect(sent).toEqual([{version:3,revisions:{[client.id]:SHA,[peer.id]:peer.revision}}]);
  });
 }
+
+
+test('enterprise reviewed runtime action',async({page,repositoryServer})=>{
+ const {origin}=await fixture(page,repositoryServer.base);
+ const plan={id:'c'.repeat(64),revision:SHA,adapter:'pytest',image:'sha256:'+'b'.repeat(64),expected_tests:2,finding_ids:[]};
+ const reply=(route,body,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(body)});
+ await page.route(origin+'/v1/projects/'+project.id+'/runtime-plans?revision='+SHA,route=>reply(route,{enabled:true,can_execute:true,plans:[plan]}));
+ const submitted=[];
+ await page.route(origin+'/v1/runtime-runs',route=>{submitted.push(route.request().postDataJSON());return reply(route,{id:'f'.repeat(32),status:'queued'},202)});
+ await login(page,origin);await nav(page,'Projects');
+ await page.getByLabel('Repository',{exact:true}).selectOption(project.id);
+ await page.getByLabel('Approved runtime plan').selectOption(plan.id);
+ const queue=page.getByRole('button',{name:'Queue reviewed runtime verification'});
+ await expect(queue).toBeDisabled();
+ await page.getByLabel('I authorize isolated execution of this reviewed plan.').check();
+ await queue.click();
+ await expect.poll(()=>submitted.length).toBe(1);
+ expect(submitted[0]).toEqual({project_id:project.id,revision:SHA,plan_id:plan.id,confirm_isolated:true});
+});

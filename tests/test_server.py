@@ -85,3 +85,57 @@ def test_worker_failure_is_sanitized(tmp_path):
         time.sleep(.02)
     assert detail["status"] == "blocked"
     assert "secret-token" not in json.dumps(detail)
+
+def reviewed_runtime_fixture(tmp_path,monkeypatch,project,tenant=None):
+    """Synthetic host-provisioned plan and deterministic execution evidence."""
+    from veriops.deep_system import digest
+    from veriops.projects import revision
+    from veriops import deep_runtime_evidence
+    from veriops.runtime_plans import directory
+    root=tmp_path/"runtime-approvals";root.mkdir()
+    monkeypatch.setenv("VERIOPS_RUNTIME_PLAN_DIR",str(root))
+    image="sha256:"+"a"*64
+    monkeypatch.setenv("VERIOPS_TEST_SANDBOX_IMAGE",image)
+    ref="b"*40
+    plan={"revision":ref,"source_report_sha256":"c"*64,"adapter":"pytest","image":image,"expected_test_ids":["tests.test_flow::test_flow"],"test_paths":["tests/"],"finding_ids":[]}
+    def provision(ref):
+        plan["revision"]=ref
+        raw=json.dumps(plan).encode();ident=hashlib.sha256(raw).hexdigest()
+        folder=directory(project,tenant);folder.mkdir(parents=True,exist_ok=True)
+        path=folder/(ident+".json");path.write_bytes(raw)
+        return ident,path
+    def fake(root,path,plan_id,confirm):
+        assert confirm is True
+        current=json.loads(path.read_bytes())
+        assert hashlib.sha256(path.read_bytes()).hexdigest()==plan_id
+        ev={"exit_code":0,"tests":1,"test_ids":current["expected_test_ids"],"failures":[],"errors":[],"skipped":[]}
+        report={k:current[k] for k in ("revision","source_report_sha256","image","adapter","finding_ids","expected_test_ids")}
+        report.update(plan_sha256=plan_id,runtime_status="PASSED_REVIEWED_SUITE",evidence=ev,scope="Synthetic execution boundary only.",full_integration_verified=False,production_approved=False)
+        return {**report,"evidence_sha256":digest(report)}
+    monkeypatch.setattr(deep_runtime_evidence,"run",fake)
+    return provision
+
+
+def test_reviewed_runtime_api_queue_and_evidence(api,tmp_path,monkeypatch):
+    from veriops.projects import revision
+    from veriops.qa_results import verify
+    base,store=api
+    ref=revision(store.registry.get("fixture")["root"])
+    provision=reviewed_runtime_fixture(tmp_path,monkeypatch,"fixture")
+    plan,path=provision(ref)
+    assert request(base,"/api/runtime-plans?project=fixture")[1]["plans"][0]["id"]==plan
+    body={"project_id":"fixture","revision":ref,"plan_id":plan,"confirm_isolated":True}
+    for invalid in ({**body,"confirm_isolated":False},{**body,"plan_id":"0"*64},{**body,"path":str(path)}):
+        with pytest.raises(HTTPError) as exc:request(base,"/api/runtime-runs",invalid)
+        assert exc.value.code==400
+    status,job=request(base,"/api/runtime-runs",body)
+    assert status==202
+    for _ in range(100):
+        detail=request(base,"/api/runs/"+job["id"])[1]
+        if detail["status"]!="running":break
+        time.sleep(.02)
+    assert detail["status"]=="scanned",detail
+    assert verify(detail["runtime_evidence"],operation="deep-runtime",revision=ref,project_id="fixture")
+    path.unlink()
+    with pytest.raises(HTTPError) as exc:request(base,"/api/runtime-runs",body)
+    assert exc.value.code==400

@@ -1014,3 +1014,7 @@ The local and enterprise Linux x86_64/aarch64 image definitions now install the 
 ### Reviewed offline runtime integration evidence
 
 For trusted operator-owned Git repositories, use `veriops deep-runtime --root REPO --plan PLAN.json --plan-sha256 REVIEWED_SHA256 --confirm-isolated --output evidence.json`. Plan JSON fields: `revision`, `source_report_sha256` (from the same environment's committed DeepSystemAnalyzer report), `adapter` (pytest/node/maven/gradle), `image` (reviewed local sha256 image configured in the appropriate sandbox environment variable), `expected_test_ids`, `test_paths` (pytest only), `finding_ids`. Review the plan and source before running; exact test identities, no skips or extra tests, exit zero and the approved image are required. No external network, no host target execution, no patch application or production approval. A reviewed suite can test loopback services and disposable DBs inside the container; service dependencies must already be in the reviewed image or fixture.
+
+### Reviewed runtime UI actions
+
+Open **Reviewed runtime** in the local navigation or the runtime panel on Enterprise Projects. Select a host-reviewed digest plan, confirm isolation, queue and inspect Audit history / Evidence. See `docs/DEEP_SYSTEM_ANALYZER.md` for the read-only approval directory convention and worker requirements. No CLI command strings or arbitrary host paths are accepted from the browser.

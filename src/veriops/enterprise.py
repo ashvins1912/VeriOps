@@ -827,6 +827,10 @@ class Store:
     def finish(self,job,result=None,error=None):
         state="scanned" if result is not None and error is None else "blocked"
         with self.connect() as conn:
+            if job.get("operation")=="deep-runtime" and result is not None:
+                from .runtime_plans import approved
+                try:approved(job["project_id"],job["qa_input"]["plan_id"],job["revision"],job["tenant_id"])
+                except (ValueError,OSError):state="blocked";result=None;error="Runtime approval revoked; result discarded."
             if job.get("operation")=="deep-workspace" and result is not None:
                 # Hold membership/project row locks through publication, preventing
                 # a concurrent group edit/archive after the worker's final check.
