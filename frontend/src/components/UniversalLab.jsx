@@ -9,12 +9,12 @@ import CandidateTournament from './CandidateTournament.jsx';
 const basePacks=['hipaa_phi','tenant_isolation','change_guardrails','ai_security'];
 const post=(path,body)=>api(path,{method:'POST',body:JSON.stringify(body)});
 const labels={'deep-workspace':'Deep workspace integration','deep-system':'Deep system analysis','semantic-index':'Semantic dependency index','impact-analysis':'Dependency impact analysis','contract-diff':'OpenAPI compatibility diff','declared-contracts':'Declared service contracts','performance-profile':'Scan performance profile',benchmark:'Synthetic accuracy benchmark',defects:'Static defect diagnosis','scan-comparison':'Compare scan revisions','extended-scan':'Extended static assurance','exact-rule-replay':'Exact static rule replay','remediation-history':'Remediation history','auto-heal':'Scoped zero-test repair','runtime-shield':'Runtime security templates',profile:'Repository profile','integration-gaps':'Integration audit',compliance:'Compliance scan',aibom:'AI bill of materials','supply-chain':'Supply chain review',migrations:'DB migration audit',topology:'Detect topology','jira-verify':'Requirement traceability','incident-guard':'Incident regression plan',pentest:'HTTP security posture','load-test':'Load test','chaos-test':'Chaos simulation'};
-export default function UniversalLab({projects,projectId,canRun,running,onAuditCandidate,onPlanFinding,onOpenVerification,initialTarget}){
+export default function UniversalLab({projects,projectId,canRun,running,onAuditCandidate,onPlanFinding,onOpenVerification,initialTarget,initialKind}){
  const [workspaces,setWorkspaces]=useState([]),[catalog,setCatalog]=useState([]),[ai,setAI]=useState(null);
  const [id,setId]=useState(''),[members,setMembers]=useState([]),[topology,setTopology]=useState('microservices'),[packs,setPacks]=useState(projects.find(p=>p.id===projectId)?.policy_packs||basePacks);
  const selectedProject=projects.find(p=>p.id===projectId);
  const [driver,setDriver]=useState(selectedProject?.ai_profile?.driver||''),[model,setModel]=useState(selectedProject?.ai_profile?.model||'');
- const [workspace,setWorkspace]=useState(''),[kind,setKind]=useState(initialTarget?'auto-heal':'integration-gaps'),[spec,setSpec]=useState(''),[issue,setIssue]=useState(''),[liveJira,setLiveJira]=useState(false);
+ const [workspace,setWorkspace]=useState(''),[kind,setKind]=useState(initialTarget?'auto-heal':initialKind||'integration-gaps'),[spec,setSpec]=useState(''),[issue,setIssue]=useState(''),[liveJira,setLiveJira]=useState(false);
  const [target,setTarget]=useState(''),[consent,setConsent]=useState(false),[vus,setVus]=useState(2),[duration,setDuration]=useState(5),[latency,setLatency]=useState(500),[faultRate,setFaultRate]=useState(20);
  const [base,setBase]=useState('');
  const [healConsent,setHealConsent]=useState(false);

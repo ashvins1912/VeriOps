@@ -571,3 +571,22 @@ def test_runtime_evidence_rehashed_false_pass_rejected():
     report={"revision":"a"*40,"source_report_sha256":"b"*64,"plan_sha256":"c"*64,"image":"sha256:"+"d"*64,"adapter":"pytest","finding_ids":[],"expected_test_ids":["fixture::test"],"runtime_status":"PASSED_REVIEWED_SUITE","evidence":{"exit_code":0,"tests":1,"test_ids":["fixture::test"],"failures":[],"errors":[],"skipped":["fixture::test"]},"full_integration_verified":False,"production_approved":False,"scope":"Synthetic negative control"}
     report["evidence_sha256"]=digest(report)
     with pytest.raises(ValueError,match="pass claim inconsistent"):seal("deep-runtime",report,expected_revision="a"*40)
+
+
+def test_command_catalog_covers_all_cli_parser_entries():
+    import ast
+    from pathlib import Path
+    root=Path(__file__).resolve().parents[1]
+    catalog=json.loads((root/"frontend/src/components/commandCatalog.json").read_text())
+    names=[r["command"] for r in catalog]
+    assert len(names)==len(set(names))
+    expected=set()
+    for file,prefix in (("cli.py",""),("enterprise.py","enterprise ")):
+        tree=ast.parse((root/"src/veriops"/file).read_text())
+        for node in ast.walk(tree):
+            if isinstance(node,ast.Call) and isinstance(node.func,ast.Attribute) and node.func.attr=="add_parser" and node.args and isinstance(node.args[0],ast.Constant):expected.add(prefix+node.args[0].value)
+            if isinstance(node,ast.For) and isinstance(node.iter,ast.Tuple) and any(isinstance(x,ast.Call) and isinstance(x.func,ast.Attribute) and x.func.attr=="add_parser" for x in ast.walk(node)):
+                expected.update(prefix+v.value for v in node.iter.elts if isinstance(v,ast.Constant) and isinstance(v.value,str))
+    assert set(names)==expected
+    row=next(r for r in catalog if r["command"]=="deep-runtime")
+    assert row["local"]=="runtime" and row["enterprise"]=="Projects"

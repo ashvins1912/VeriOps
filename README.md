@@ -1018,3 +1018,7 @@ For trusted operator-owned Git repositories, use `veriops deep-runtime --root RE
 ### Reviewed runtime UI actions
 
 Open **Reviewed runtime** in the local navigation or the runtime panel on Enterprise Projects. Select a host-reviewed digest plan, confirm isolation, queue and inspect Audit history / Evidence. See `docs/DEEP_SYSTEM_ANALYZER.md` for the read-only approval directory convention and worker requirements. No CLI command strings or arbitrary host paths are accepted from the browser.
+
+### Command center
+
+The Command center maps the complete main CLI and enterprise CLI command inventory to registered-project UI workflows or clearly identified host-only controls. UI navigation opens typed forms, not a terminal. Some CLI-only variants (archive input, arbitrary output paths, independent holdout datasets, host backup/recovery and deployment bootstrap) are deliberately not exposed. A regression compares the catalog with parser declarations to catch unmapped new commands.
