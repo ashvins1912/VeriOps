@@ -73,7 +73,10 @@ def analyze_sources(items):
         seen.add(key)
         hits.append({"file":path,"line":line,"rule_id":rule,"severity":"MEDIUM","remediation_principle":description,"automatic_candidate":auto,"column":column})
     for path,source in items:
-        if path.endswith(".py"):
+        if path.lower().endswith(".sql"):
+            from .sql_defects import review
+            rows,_=review(path,source);hits.extend(rows)
+        elif path.endswith(".py"):
             try:tree=parse_source(source)
             except (SyntaxError,ValueError,RecursionError):continue
             for node in _discarded_async_calls(tree):
@@ -105,14 +108,14 @@ def analyze_sources(items):
     return redact_data(sorted(hits,key=lambda f:(f['file'],f['line'],f['column'] or 0,f['rule_id'],f['remediation_principle'])))
 
 def defect_audit(root,ref=None):
-    ref,items,skipped=tracked(root,ref,lambda p:p.endswith((".py",".js",".ts",".jsx",".tsx",".java",".mjs",".cjs",".sql")))
+    ref,items,skipped=tracked(root,ref,lambda p:p.lower().endswith((".py",".js",".ts",".jsx",".tsx",".java",".mjs",".cjs",".sql")))
     parse_errors=[]
     evaluated=[]
-    unsupported=[]
+    unsupported=[];sql_gaps=[];sql_files=0
     for path,source in items:
-        if path.endswith(".sql"):
-            unsupported.append({"file":path,"reason":"no defect rules for SQL; use compliance scan"})
-            continue
+        if path.lower().endswith(".sql"):
+            from .sql_defects import review
+            _,gaps=review(path,source);sql_gaps.extend(gaps);sql_files+=1
         if path.endswith(".py"):
             try:parse_source(source)
             except (SyntaxError,ValueError,RecursionError):
@@ -121,12 +124,13 @@ def defect_audit(root,ref=None):
         evaluated.append((path,source))
     from .unified_findings import defect_target
     findings=analyze_sources(evaluated)
+    from .sql_defects import RULES as SQL_RULES
     by_path=dict(evaluated)
     for row in findings:
         if row["automatic_candidate"] and row["file"] in by_path:
             row["remediation_target"]=defect_target(ref,row,by_path[row["file"]])
     return {"revision":ref,"findings":findings,"skipped":skipped,
             "coverage_details":{"evaluated_files":len(evaluated),"parse_errors":parse_errors,
-                "unsupported_files":unsupported,"skipped_files":skipped,
-                "all_selected_sources_evaluated":not bool(skipped or parse_errors or unsupported)},
-            "coverage":"Bounded AST and lexical review leads; no whole-program control-flow proof. Automatic repair limited to a specific Python mutable-list-default pattern."}
+                "unsupported_files":unsupported,"sql_unresolved_statements":sql_gaps,"sql_files_reviewed":sql_files,"sql_rule_ids":sorted(SQL_RULES),"skipped_files":skipped,
+                "all_selected_sources_evaluated":not bool(skipped or parse_errors or unsupported or sql_gaps)},
+            "coverage":"Bounded AST and lexical review leads including SQL statement rules; no dialect-wide parser or whole-program control-flow proof. Automatic repair limited to a specific Python mutable-list-default pattern."}

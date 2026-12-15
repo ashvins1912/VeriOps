@@ -1026,3 +1026,7 @@ The Command center maps the complete main CLI and enterprise CLI command invento
 ### Reviewed command coverage
 
 Open **Command center → Open operation**, or **Reviewed commands**, select the registered project and approved plan, confirm and queue. The host provisions `VERIOPS_COMMAND_PLAN_DIR` read-only on API and worker. See `docs/DEEP_SYSTEM_ANALYZER.md` for the plan schema, input slots and safety boundaries. Reviewed archive analysis never extracts or executes members. Independent benchmarks require separately reviewed data; the UI does not create independent labels.
+
+### SQL defect analysis
+
+Defect audit, unified committed-source scan and DeepSystemAnalyzer share seven bounded SQL statement rules: unfiltered mutations, literal tautological mutations, NULL comparison, NOT IN with literal NULL, literal zero division, simple INSERT arity and repeated unquoted CREATE TABLE columns. Comments and quoted text are separated from executable tokens; procedural/complex dialect constructs and token-budget limits are explicitly unresolved. SQL is never executed by static analysis. Compliance and migration review remain complementary, not a substitute for defect rules. No automatic SQL repair or dialect-wide accuracy claim.

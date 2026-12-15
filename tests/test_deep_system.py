@@ -636,3 +636,45 @@ def provision_command_plan(tmp_path,monkeypatch,project,ref,tenant=None,command=
     raw=json.dumps(plan).encode();ident=hashlib.sha256(raw).hexdigest()
     path=folder/(ident+".json");path.write_bytes(raw)
     return ident,path,hashes
+
+
+def test_sql_defect_rules_comments_literals_dml_ddl_and_scope(tmp_path):
+    from veriops.sql_defects import review
+    from veriops.defect_analyzer import defect_audit
+    from veriops.projects import inventory
+    from veriops.qa_results import seal,verify
+    sql="""-- UPDATE items SET x=1;
+SELECT 'DELETE FROM items; WHERE x = NULL';
+UPDATE items SET x = (SELECT x FROM other WHERE id=1);
+DELETE FROM items WHERE 1=1;
+SELECT * FROM items WHERE x = NULL;
+SELECT * FROM items WHERE id NOT IN (1,NULL,2);
+SELECT 8 / 0;
+INSERT INTO items (a,b) VALUES (1),(1,2);
+CREATE TABLE example (id integer, id integer);
+UPDATE items SET x = NULL WHERE id=1;
+DELETE FROM items WHERE id=1;
+SELECT * FROM items WHERE x IS NULL;
+"""
+    rows,gaps=review("db/schema.sql",sql)
+    assert not gaps
+    assert {r["rule_id"]:r["line"] for r in rows}=={f"SQL-DEF-{i:03d}":i+2 for i in range(1,8)}
+    assert all(not r["automatic_candidate"] for r in rows)
+    assert not review("a.sql","SELECT 'x = NULL'; /* DELETE FROM table; */ SELECT 1 / 2;")[0]
+    assert review("a.sql","WITH x AS (SELECT 1) SELECT * FROM x;")[1]
+    assert review("a.sql","CREATE FUNCTION f() RETURNS void AS $$ BEGIN DELETE FROM x; END $$ LANGUAGE plpgsql;")[1]
+    root=tmp_path/"sql-repo";root.mkdir();(root/"db").mkdir();(root/"db/schema.sql").write_text(sql)
+    (root/"procedural.sql").write_text("WITH x AS (SELECT 1) SELECT * FROM x;")
+    def git(*args):return subprocess.check_output(["git","-C",str(root),*args],text=True).strip()
+    git("init","-q");git("add",".");git("-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","fixture")
+    ref=git("rev-parse","HEAD");report=defect_audit(root,ref)
+    assert len(report["findings"])==7
+    assert report["coverage_details"]["sql_files_reviewed"]==2
+    assert not report["coverage_details"]["all_selected_sources_evaluated"]
+    assert not report["coverage_details"]["unsupported_files"]
+    assert verify(seal("defects",report,expected_revision=ref))
+    core=inventory(root,ref)["unified_scan"]
+    assert {r["rule_id"] for r in core["findings"] if r["analyzer"]=="defect"}=={r["rule_id"] for r in rows}
+    assert not core["complete_for_core_scope"]
+    graph=build_snapshot("sql-app",[("db/schema.sql",sql)],0,"directory")
+    assert {r["rule_id"] for r in graph["findings"] if r["rule_id"].startswith("SQL-DEF-")}=={r["rule_id"] for r in rows}

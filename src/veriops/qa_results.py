@@ -58,7 +58,7 @@ ACTIVE={"pentest","load-test","chaos-test"}
 MULTI={"integration-gaps","declared-contracts","deep-workspace"}
 UNBOUND={"remediation-history"}
 SPECIALIZED={"security-perimeter","reachability-triage","fullstack-lineage","compliance-verifier","incident-synthesizer","rollout-compatibility"}
-COUNT_KEYS=("skipped","skipped_files","policy_skipped_files","parse_errors","policy_parse_errors","unresolved","unresolved_calls","truncated","omitted_findings","omitted_specialized_findings","invalid_observations","unsupported_files","defect_unsupported_files")
+COUNT_KEYS=("sql_unresolved_statements","skipped","skipped_files","policy_skipped_files","parse_errors","policy_parse_errors","unresolved","unresolved_calls","truncated","omitted_findings","omitted_specialized_findings","invalid_observations","unsupported_files","defect_unsupported_files")
 FLAGS=("complete_for_supported_scope","complete_for_core_scope","complete_for_selected_static_scope","all_selected_sources_evaluated","measurement_complete","comparable")
 def need(condition,message):
     if not condition:raise ValueError(message)
