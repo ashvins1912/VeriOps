@@ -170,7 +170,10 @@ class Builder:
             stack.extend((child,key) for child in reversed(node.named_children))
         # No semantic extraction from an erroneous or truncated syntax tree.
         if not tree.root_node.has_error and not stack:
-            if lang in {"javascript","typescript","tsx"}:self.javascript(path,data,parsed)
+            if lang in {"javascript","typescript","tsx"}:
+                self.javascript(path,data,parsed)
+                from .deep_layout import analyze_jsx
+                analyze_jsx(self,path,data,parsed)
             if lang=="css":self.css(path,data,parsed)
         self.gap(path,"semantic","syntax_and_bounded_rules_no_framework_dataflow")
     def javascript(self,path,data,parsed):

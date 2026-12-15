@@ -59,3 +59,7 @@ The local and enterprise QA Lab now expose `deep-system` for one authorized comm
 ## Additional restricted source-to-sink review
 
 The supplementary pass follows direct Flask request sources through straight-line local assignments and string concatenation/formatting to explicit shell, URL and query-text sink candidates. It deliberately abstains at unmodeled control flow or unknown calls and does not mistake a parameter passed separately to a constant SQL statement for interpolated query text. This is not a general sanitizer, interprocedural taint or BOLA/BFLA proof. The benchmark input ceiling allows the strict minimum per-rule sample counts to fit.
+
+## D1/D2: restricted JSX layout review
+
+Native Tree-sitter JSX extraction recognizes literal inline style objects on intrinsic elements. The pass reports declared intersecting same-mode sibling rectangles, direct child/parent/sibling z-index traps, and dynamic text in fixed-width overflow-hidden containers without local truncation/wrapping declarations. Spreads, class-based styles, dynamic values, unknown selectors, actual browser containing blocks and computed layout remain unverified. Positive and negative native fixtures are required; this is not a computed CSS cascade or visual overlap proof.

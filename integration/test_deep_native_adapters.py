@@ -33,3 +33,22 @@ def test_real_z3_unsat_literal_guard():
     graph=snap("app",[("calc.py","if False:\n    a=1/0\nb=1/0\n")])
     assert len(graph["findings"])==1 and graph["findings"][0]["location"]["line"]==3
     assert any(r["reason"]=="literal_unreachable_branch_pruned" for r in graph["coverage"])
+
+
+def test_real_jsx_inline_layout_leads_and_negative_controls():
+    graph=snap("ui",[("view.tsx",'''const View = ({title}) => <div>
+      <div style={{position:"absolute",left:0,top:0,width:100,height:40}}/>
+      <div style={{position:"absolute",left:10,top:10,width:100,height:40}}/>
+      <div style={{position:"absolute",left:300,top:300,width:100,height:40}}/>
+      <div style={{position:"relative",zIndex:1}}>
+        <div style={{position:"absolute",zIndex:100}}/>
+      </div>
+      <header style={{position:"relative",zIndex:5}}/>
+      <span style={{width:100,overflow:"hidden"}}>{title}</span>
+      <span style={{width:100,overflow:"hidden",textOverflow:"ellipsis"}}>{title}</span>
+    </div>;''')])
+    rows=graph["findings"]
+    assert {f["rule_id"] for f in rows}=={"DSA_JSX_INLINE_OVERLAP","DSA_JSX_STACKING_CONTEXT","DSA_JSX_DYNAMIC_TEXT_CLIP"}
+    assert len(rows)==3
+    assert all(f["runtime_verified"] is False for f in rows)
+    assert any(c["reason"]=="inline_layout_only_computed_cascade_and_viewport_unverified" for c in graph["coverage"])
