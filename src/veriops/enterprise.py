@@ -152,24 +152,6 @@ def candidate_image():
     image=os.environ.get("VERIOPS_HEAL_SANDBOX_IMAGE","")
     return image if os.environ.get("VERIOPS_ENABLE_DISTRIBUTED_CANDIDATES")=="1" and re.fullmatch(r"sha256:[0-9a-f]{64}",image) else None
 
-def candidate_selection(envelope,project,ref,finding_id):
-    """Resolve only a server-stored, validated finding; no client-supplied patch."""
-    from .qa_results import verify
-    verify(envelope,operation="deep-system",revision=ref,project_id=project)
-    rows=[f for f in envelope["result"]["findings"] if f["finding_id"]==finding_id]
-    if len(rows)!=1:raise ValueError("Selected finding unavailable; rerun analysis.")
-    f=rows[0];h=f.get("remediation_handoff")
-    def hash64(v):return type(v) is str and re.fullmatch(r"[a-f0-9]{64}",v) is not None
-    if not isinstance(h,dict) or f.get("rule_id")!="DSA_MUTABLE_LIST_DEFAULT" or h.get("revision")!=ref or h.get("execution_authorized") is not False or h.get("status")!="UNVERIFIED_CANDIDATE_HANDOFF" or not hash64(h.get("target")):
-        raise ValueError("Finding has no supported scoped candidate.")
-    hashes=h.get("candidate_patch_sha256")
-    file=f["location"]["file"]
-    if not isinstance(hashes,list) or not 1<=len(hashes)<=3 or not all(hash64(x) for x in hashes) or len(set(hashes))!=len(hashes) or not re.fullmatch(r"src/[A-Za-z0-9_./-]+\.py",file):
-        raise ValueError("Invalid scoped candidate evidence.")
-    from .deep_ingest import checked_path
-    checked_path(file)
-    return {"finding_id":finding_id,"target":h["target"],"revision":ref,"file":file,"candidate_patch_sha256":hashes}
-
 def public_run(row):
     public={k:v for k,v in row.items() if k not in {"tenant_id","request_key","fingerprint","lease","lease_until","traceparent","approval_epoch","qa_input"}}
     if row.get("kind")=="candidate" and isinstance(row.get("qa_input"),dict):
@@ -615,6 +597,7 @@ class Store:
                     selected=conn.execute("SELECT result,revision,project_id,kind,operation,status FROM runs WHERE tenant_id=%s AND id=%s",(tenant,qa_input["source_run_id"])).fetchone()
                     if not selected:raise NotFound("Source QA run not found.")
                     if selected["kind"]!="qa" or selected["operation"]!="deep-system" or selected["status"]!="scanned" or selected["revision"]!=ref or selected["project_id"]!=project:raise Conflict("Selected finding is not from completed QA evidence for this project and revision.")
+                    from .candidate_selection import candidate_selection
                     try:scope=candidate_selection(selected["result"],project,ref,qa_input["finding_id"])
                     except (ValueError,TypeError,KeyError,RecursionError):raise Conflict("Selected candidate evidence is invalid or unavailable; rerun analysis.") from None
                     qa_input={**scope,"source_run_id":qa_input["source_run_id"]}

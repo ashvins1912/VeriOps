@@ -486,7 +486,7 @@ def test_declared_response_status_and_adjacent_unchecked_json():
 
 
 def test_all_supported_scoped_handoffs_and_exact_enterprise_selection(tmp_path):
-    from veriops.enterprise import candidate_selection
+    from veriops.candidate_selection import candidate_selection
     from veriops.qa_results import seal
     from veriops.autonomous_healer import candidates
     import hashlib
