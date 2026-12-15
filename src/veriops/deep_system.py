@@ -139,11 +139,11 @@ class Builder:
         if a is None or b is None:return
         if len(self.edges)>=MAX_EDGES:self.omitted+=1;return
         self.edges.add((a,b,kind))
-    def finding(self,rule,where,message,*,cwe=None,expected=None,actual=None,steps=None):
+    def finding(self,rule,where,message,*,cwe=None,expected=None,actual=None,steps=None,remediation=None):
         if len(self.findings)>=MAX_FINDINGS:self.omitted+=1;return
         row=_public({"rule_id":rule,"severity":"MEDIUM","confidence":"STATIC_REVIEW_LEAD","location":where,
             "message":message,"cwe":cwe,"expected":expected,"actual":actual,"steps":steps or [where],
-            "runtime_verified":False,"patch":None})
+            "runtime_verified":False,"patch":None,**({"remediation_handoff":remediation} if remediation is not None else {})})
         self.findings.append({"finding_id":digest(row),**row})
     def gap(self,path,layer,reason):
         if len(self.coverage)<5000:self.coverage.append(_public({"file":path,"layer":layer,"reason":reason}))
@@ -448,7 +448,7 @@ class Builder:
                 self.openapi(path,source,f)
         self.resolve_python_links()
         from .deep_passes import run
-        run(self,items,self.file_nodes)
+        run(self,items,self.file_nodes,source_kind,skipped)
         body={"version":VERSION,"project":self.project,"revision":self.revision,"source_kind":source_kind,
              "files":self.files,"nodes":sorted(self.nodes.values(),key=lambda v:v["id"]),
              "edges":[{"from":a,"to":b,"kind":k} for a,b,k in sorted(self.edges)],

@@ -122,7 +122,7 @@ def declared_contracts(b,items,file_nodes):
     except (ValueError,TypeError,KeyError,RecursionError):
         b.gap(path,"integration","invalid_service_contract_manifest")
 
-def run(b,items,file_nodes):
+def run(b,items,file_nodes,source_kind,skipped):
     env=[]
     # Use only already selected and redacted-path sources.
     items={p:s for p,s in items if p in file_nodes}
@@ -139,6 +139,7 @@ def run(b,items,file_nodes):
     if env:b.gap(".env.example","environment","compose_kubernetes_ci_and_runtime_bindings_not_verified")
     lineage(b,items,file_nodes)
     declared_contracts(b,items,file_nodes)
+    if source_kind=="git" and not skipped:repair_handoff(b,items)
 
 def compare_declared(snapshots):
     rows=[row for s in snapshots for row in s.get("service_contracts",[])]
@@ -175,3 +176,27 @@ def compare_functions(old,new):
         if introduced or left["signature_sha256"]!=right["signature_sha256"]:
             changes.append({"file":key[0],"function":key[1],"line":right["line"],"signature_changed":left["signature_sha256"]!=right["signature_sha256"],"introduced_effect_candidates":introduced,"runtime_verified":False})
     return changes
+
+
+def repair_handoff(b,items):
+    """Reuse the existing exact detector and AST candidate generator. Never run code."""
+    from .defect_analyzer import analyze_sources
+    from .unified_findings import defect_target
+    from .autonomous_healer import candidates
+    import hashlib
+    # The downstream trusted execution pipeline enforces existing test-suite,
+    # image, approval, guardrail and sandbox gates. This is only a handoff.
+    for path,source in sorted(items.items()):
+        if not path.startswith("src/") or not path.endswith(".py"):continue
+        for row in analyze_sources([(path,source)]):
+            if row["rule_id"]!="DEF-005" or row["automatic_candidate"] is not True:continue
+            target=defect_target(b.revision,row,source)
+            options=candidates([(path,source)],ref=b.revision,target=target)
+            if not options:continue
+            location={"project":b.project,"revision":b.revision,"file":path,"line":row["line"],"column":row.get("column")}
+            handoff={"target":target,"revision":b.revision,"family":"python_mutable_list_default",
+                     "candidate_patch_sha256":[hashlib.sha256(o["diff"].encode()).hexdigest() for o in options],
+                     "status":"UNVERIFIED_CANDIDATE_HANDOFF","execution_authorized":False,
+                     "verification_required":"existing approved isolated RED/PATCH/GREEN pipeline"}
+            b.finding("DSA_MUTABLE_LIST_DEFAULT",location,row["remediation_principle"],remediation=handoff)
+            return

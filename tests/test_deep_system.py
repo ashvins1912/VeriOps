@@ -176,3 +176,29 @@ def test_invalid_declared_manifest_never_creates_edges():
     graph=snap("app",[("veriops-contracts.json",json.dumps([row]))])
     assert not graph["service_contracts"]
     assert any(x["reason"]=="invalid_service_contract_manifest" for x in graph["coverage"])
+
+
+def test_declared_lineage_reuses_existing_cross_layer_analyzer():
+    from test_fullstack_lineage import MANIFEST,UI,API,DB,event
+    graph=snap("app",[("veriops-lineage.json",json.dumps(MANIFEST)),("frontend/order.ts",UI),
+        ("backend/order.py",API),("db/V1__orders.sql",DB),("events/producer.json",event("integer")),
+        ("events/consumer.json",event("string"))])
+    assert {"DSA_LINEAGE_UI_API_TYPE","DSA_LINEAGE_API_OVERFETCH","DSA_LINEAGE_UNSCOPED_QUERY","DSA_LINEAGE_EVENT_TYPE"}<={f["rule_id"] for f in graph["findings"]}
+    assert any(e["kind"]=="DECLARED_LINEAGE_CANDIDATE" for e in graph["edges"])
+    assert all(f["patch"] is None for f in graph["findings"])
+
+def test_remediation_handoff_requires_git_and_exact_detector():
+    from veriops.autonomous_healer import candidates
+    import hashlib
+    items=[("src/a.py","def f(items=[]):\n    items.append(7)\n    return items\n")]
+    assert not snap("app",items)["findings"]
+    ref="a"*40
+    graph=build_snapshot("app",items,0,"git",ref)
+    assert verify_snapshot(graph)
+    row=next(f for f in graph["findings"] if f["rule_id"]=="DSA_MUTABLE_LIST_DEFAULT")
+    h=row["remediation_handoff"]
+    assert h["execution_authorized"] is False and row["runtime_verified"] is False and row["patch"] is None
+    options=candidates(items,ref=ref,target=h["target"])
+    assert len(options)==2
+    assert h["candidate_patch_sha256"]==[hashlib.sha256(o["diff"].encode()).hexdigest() for o in options]
+    assert not build_snapshot("app",items,1,"git",ref)["findings"]
