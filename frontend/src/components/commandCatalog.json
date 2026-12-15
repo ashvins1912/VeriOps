@@ -18,10 +18,10 @@
   {
     "command": "init-guardrails",
     "label": "Generate/write guardrail files",
-    "local": null,
-    "enterprise": null,
-    "kind": null,
-    "note": "Host-only repository file creation."
+    "local": "reviewed-commands",
+    "enterprise": "Reviewed commands",
+    "kind": "init-guardrails",
+    "note": "Review and download instruction text; repository writes remain host-only."
   },
   {
     "command": "export",
@@ -34,10 +34,10 @@
   {
     "command": "ci-check",
     "label": "CI policy gate",
-    "local": null,
-    "enterprise": null,
-    "kind": null,
-    "note": "CI-managed gate with exact base and build context; not equivalent to a static compliance scan."
+    "local": "reviewed-commands",
+    "enterprise": "Reviewed commands",
+    "kind": "ci-check",
+    "note": "Host-approved exact input and revision digest; typed execution and downloadable evidence."
   },
   {
     "command": "doctor",
@@ -165,7 +165,7 @@
     "local": "universal",
     "enterprise": "QA Lab",
     "kind": "deep-system",
-    "note": "Registered repository or workspace; arbitrary archives, peer registry and base-diff flags remain CLI-only."
+    "note": "Registered repository/workspace analysis; approved archive operation is also available in Reviewed commands. Arbitrary directory, peer registry and base-diff flags remain CLI-only."
   },
   {
     "command": "benchmark",
@@ -173,7 +173,7 @@
     "local": "universal",
     "enterprise": "QA Lab",
     "kind": "benchmark",
-    "note": "Built-in synthetic benchmark only; external holdout files remain CLI-only."
+    "note": "Built-in synthetic benchmark in QA Lab; reviewed independent dataset and policy available in Reviewed commands."
   },
   {
     "command": "pentest",
@@ -210,10 +210,10 @@
   {
     "command": "verify-provenance",
     "label": "Verify supplied manifest/patch",
-    "local": null,
-    "enterprise": null,
-    "kind": null,
-    "note": "Host-only evidence file validation; browser evidence exports are not equivalent."
+    "local": "reviewed-commands",
+    "enterprise": "Reviewed commands",
+    "kind": "verify-provenance",
+    "note": "Host-approved exact input and revision digest; typed execution and downloadable evidence."
   },
   {
     "command": "state-backup",
@@ -226,26 +226,26 @@
   {
     "command": "state-recovery-drill",
     "label": "Isolated state recovery",
-    "local": null,
+    "local": "reviewed-commands",
     "enterprise": null,
-    "kind": null,
-    "note": "Host-only backup verification and temporary database."
+    "kind": "state-recovery-drill",
+    "note": "Host-approved backup digest; temporary isolated restore only, never replaces live state."
   },
   {
     "command": "candidate-benchmark",
     "label": "Independent candidate benchmark",
-    "local": null,
-    "enterprise": null,
-    "kind": null,
-    "note": "Host-reviewed dataset and policy; UI ranking inspection is not benchmark evaluation."
+    "local": "reviewed-commands",
+    "enterprise": "Reviewed commands",
+    "kind": "candidate-benchmark",
+    "note": "Host-approved exact input and revision digest; typed execution and downloadable evidence."
   },
   {
     "command": "performance-acceptance",
     "label": "Frozen performance policy gate",
-    "local": null,
-    "enterprise": null,
-    "kind": null,
-    "note": "Host-reviewed measured report and policy."
+    "local": "reviewed-commands",
+    "enterprise": "Reviewed commands",
+    "kind": "performance-acceptance",
+    "note": "Host-approved exact input and revision digest; typed execution and downloadable evidence."
   },
   {
     "command": "local-scan-queue",
@@ -258,18 +258,18 @@
   {
     "command": "scale-profile",
     "label": "Synthetic scale profile",
-    "local": null,
-    "enterprise": null,
-    "kind": null,
-    "note": "Host-only synthetic load profiling."
+    "local": "reviewed-commands",
+    "enterprise": "Reviewed commands",
+    "kind": "scale-profile",
+    "note": "Host-approved exact input and revision digest; typed execution and downloadable evidence."
   },
   {
     "command": "deep-doctor",
     "label": "Native parser and solver readiness",
     "local": "doctor",
-    "enterprise": null,
-    "kind": null,
-    "note": "Local Environment doctor displays native readiness."
+    "enterprise": "Reviewed commands",
+    "kind": "deep-doctor",
+    "note": "Local doctor or reviewed worker-local native readiness plan."
   },
   {
     "command": "deep-runtime",
@@ -282,10 +282,10 @@
   {
     "command": "deep-benchmark",
     "label": "Frozen DeepSystemAnalyzer benchmark",
-    "local": null,
-    "enterprise": null,
-    "kind": null,
-    "note": "Host-reviewed independent data; not equivalent to built-in smoke benchmark."
+    "local": "reviewed-commands",
+    "enterprise": "Reviewed commands",
+    "kind": "deep-benchmark",
+    "note": "Host-approved exact input and revision digest; typed execution and downloadable evidence."
   },
   {
     "command": "enterprise init",
@@ -315,9 +315,9 @@
     "command": "enterprise key-create",
     "label": "Issue tenant key",
     "local": null,
-    "enterprise": null,
+    "enterprise": "Access management",
     "kind": null,
-    "note": "Existing tenant key management only; tenant bootstrap is host-only."
+    "note": "Tenant admin key management; initial tenant bootstrap remains host-only."
   },
   {
     "command": "enterprise project-add",
