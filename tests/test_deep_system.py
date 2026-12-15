@@ -247,4 +247,4 @@ def guarded():
     rows={f["rule_id"]:f for f in graph["findings"]}
     assert set(rows)=={"DSA_TAINT_COMMAND","DSA_TAINT_QUERY_TEXT"}
     assert all(len(f["steps"])>=3 and not f["runtime_verified"] for f in rows.values())
-    assert rows["DSA_TAINT_QUERY_TEXT"]["location"]["line"]==13
+    assert rows["DSA_TAINT_QUERY_TEXT"]["location"]["line"]==14

@@ -249,14 +249,14 @@ def local_taint(b,path,tree,counts,wildcard):
                 continue
             if isinstance(stmt,(ast.Expr,ast.Return)) and isinstance(stmt.value,ast.Call):
                 call=stmt.value;name=call_name(call.func);root=name.split(".")[0]
-                if root not in shadow and call.args:
+                if call.args:
                     chain=flow(call.args[0])
                     rule=None;cwe=None;message=None
-                    if root in modules and name=="os.system":
+                    if root in modules and root not in shadow and name=="os.system":
                         rule,cwe,message="DSA_TAINT_COMMAND","CWE-78","Request-derived command argument reaches a shell execution candidate."
-                    elif root in modules and name in {"subprocess.run","subprocess.Popen","subprocess.call"} and any(k.arg=="shell" and isinstance(k.value,ast.Constant) and k.value.value is True for k in call.keywords):
+                    elif root in modules and root not in shadow and name in {"subprocess.run","subprocess.Popen","subprocess.call"} and any(k.arg=="shell" and isinstance(k.value,ast.Constant) and k.value.value is True for k in call.keywords):
                         rule,cwe,message="DSA_TAINT_COMMAND","CWE-78","Request-derived command argument reaches an explicit shell execution candidate."
-                    elif root in modules and name in {"requests.get","requests.post","httpx.get","httpx.post"}:
+                    elif root in modules and root not in shadow and name in {"requests.get","requests.post","httpx.get","httpx.post"}:
                         rule,cwe,message="DSA_TAINT_URL","CWE-918","Request-derived URL reaches an outbound HTTP candidate; review destination validation."
                     elif isinstance(call.func,ast.Attribute) and call.func.attr=="execute":
                         rule,cwe,message="DSA_TAINT_QUERY_TEXT","CWE-89","Request-derived query text reaches an execute call; verify parameter binding."
