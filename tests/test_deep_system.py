@@ -483,3 +483,29 @@ def test_declared_response_status_and_adjacent_unchecked_json():
     assert all(f["steps"][-1]["line"]==5 and f["runtime_verified"] is False for f in result["findings"])
     guarded=source.replace("    return response.json()","    if response.status_code == 204:\n        return None\n    response.raise_for_status()\n    return response.json()")
     assert not analyze([snap("client",[("a.py",guarded)]),server])["findings"]
+
+
+def test_all_supported_scoped_handoffs_and_exact_enterprise_selection(tmp_path):
+    from veriops.candidate_selection import candidate_selection
+    from veriops.qa_results import seal
+    from veriops.autonomous_healer import candidates
+    import hashlib
+    items=[("src/a.py","def first(items=[]):\n    items.append(1)\n    return items\n"),
+           ("src/b.py","def second(items=[]):\n    items.append(2)\n    return items\n")]
+    ref="a"*40
+    graph=build_snapshot("app",items,0,"git",ref)
+    report=analyze([graph])
+    report.update(revision=ref,graph_counts={"files":len(graph["files"]),"nodes":len(graph["nodes"]),"edges":len(graph["edges"])},coverage_details={"all_selected_sources_evaluated":False})
+    from veriops.deep_system import digest
+    report["report_sha256"]=digest({k:v for k,v in report.items() if k!="report_sha256"})
+    sealed=seal("deep-system",report,expected_revision=ref,project_id="fixture")
+    rows=[f for f in report["findings"] if f.get("remediation_handoff")]
+    assert {f["location"]["file"] for f in rows}=={"src/a.py","src/b.py"}
+    selected=next(f for f in rows if f["location"]["file"]=="src/b.py")
+    scope=candidate_selection(sealed,"fixture",ref,selected["finding_id"])
+    options=candidates(items,ref=ref,target=scope["target"])
+    assert {o["file"] for o in options}=={"src/b.py"}
+    assert scope["candidate_patch_sha256"]==[hashlib.sha256(o["diff"].encode()).hexdigest() for o in options]
+    with pytest.raises(ValueError):candidate_selection(sealed,"other",ref,selected["finding_id"])
+    with pytest.raises(ValueError):candidate_selection(sealed,"fixture","b"*40,selected["finding_id"])
+    with pytest.raises(ValueError):candidate_selection(sealed,"fixture",ref,"0"*64)

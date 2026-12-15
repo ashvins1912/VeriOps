@@ -154,6 +154,9 @@ def candidate_image():
 
 def public_run(row):
     public={k:v for k,v in row.items() if k not in {"tenant_id","request_key","fingerprint","lease","lease_until","traceparent","approval_epoch","qa_input"}}
+    if row.get("kind")=="candidate" and isinstance(row.get("qa_input"),dict):
+        scope=row["qa_input"]
+        public["candidate_scope"]={k:scope[k] for k in ("source_run_id","finding_id","revision","file") if k in scope}
     if row.get("kind")=="qa" and type(row.get("result")) is dict:
         stored=row["result"]
         if set(stored)=={"result","qa_validation"}:
@@ -570,8 +573,10 @@ class Store:
             from .enterprise_lab import validate_inputs
             if not isinstance(qa_input,dict) or set(qa_input)!={"base","spec"}:raise ValueError("Invalid QA job input.")
             validate_inputs(operation,qa_input["base"],qa_input["spec"])
+        elif kind=="candidate" and qa_input is not None:
+            if operation is not None or type(qa_input) is not dict or set(qa_input)!={"source_run_id","finding_id","confirm_isolated"} or qa_input["confirm_isolated"] is not True or not all(type(qa_input[k]) is str and re.fullmatch(r"[a-f0-9]{"+("32" if k=="source_run_id" else "64")+r"}",qa_input[k]) for k in ("source_run_id","finding_id")):raise ValueError("Exact source run, finding and isolated execution consent required.")
         elif operation is not None or qa_input is not None:raise ValueError("Unexpected job inputs.")
-        fingerprint=digest(json.dumps([project,ref,trigger,pr_number]+([kind] if kind!="scan" else [])+([operation,qa_input] if kind=="qa" else []),separators=(",",":"),sort_keys=True))
+        fingerprint=digest(json.dumps([project,ref,trigger,pr_number]+([kind] if kind!="scan" else [])+([operation,qa_input] if kind=="qa" else [qa_input] if kind=="candidate" and qa_input is not None else []),separators=(",",":"),sort_keys=True))
         with self.tenant_connection(tenant) as conn:
             # Tenant advisory lock avoids granting tenant roles access to the tenants table.
             conn.execute("SELECT pg_advisory_xact_lock(1283261002,hashtext(%s))",(tenant,))
@@ -588,6 +593,14 @@ class Store:
                 row=conn.execute("SELECT image,epoch FROM candidate_approvals WHERE tenant_id=%s AND project_id=%s AND revision=%s",(tenant,project,ref)).fetchone()
                 if not image or not row or row["image"]!=image or not row["epoch"]:raise Conflict("Candidate execution requires administrator approval for this revision and image.")
                 epoch=row["epoch"]
+                if qa_input is not None:
+                    selected=conn.execute("SELECT result,revision,project_id,kind,operation,status FROM runs WHERE tenant_id=%s AND id=%s",(tenant,qa_input["source_run_id"])).fetchone()
+                    if not selected:raise NotFound("Source QA run not found.")
+                    if selected["kind"]!="qa" or selected["operation"]!="deep-system" or selected["status"]!="scanned" or selected["revision"]!=ref or selected["project_id"]!=project:raise Conflict("Selected finding is not from completed QA evidence for this project and revision.")
+                    from .candidate_selection import candidate_selection
+                    try:scope=candidate_selection(selected["result"],project,ref,qa_input["finding_id"])
+                    except (ValueError,TypeError,KeyError,RecursionError):raise Conflict("Selected candidate evidence is invalid or unavailable; rerun analysis.") from None
+                    qa_input={**scope,"source_run_id":qa_input["source_run_id"]}
             cap=int(os.environ.get("VERIOPS_TENANT_PENDING_SCANS","200"))
             if not 1<=cap<=10000:raise ValueError("Tenant pending scan cap must be 1–10000.")
             if conn.execute("SELECT count(*) AS n FROM runs WHERE tenant_id=%s AND status IN ('queued','running')",(tenant,)).fetchone()["n"]>=cap:
@@ -809,16 +822,33 @@ def _execute_claimed(store,job,lease_seconds):
             image=candidate_image()
             if not image or store.approved_image(job)!=image:raise ValueError("Candidate approval unavailable.")
             from .autonomous_healer import auto_heal
-            proof=auto_heal(root,True,ref=ref)
+            scope=job.get("qa_input")
+            if scope is not None:
+                if not isinstance(scope,dict) or scope.get("revision")!=ref or not isinstance(scope.get("target"),str) or not re.fullmatch(r"[a-f0-9]{64}",scope["target"]):raise ValueError("Invalid persisted candidate scope.")
+                # Reproduce the candidate set from immutable committed bytes before
+                # calling the executor. A rehashed report alone cannot authorize
+                # an altered patch, different defect or a fallback to the first.
+                from .tracked import tracked
+                from .autonomous_healer import candidates
+                _,items,skipped=tracked(root,ref,lambda p:p.endswith(".py"))
+                options=candidates(items,ref=ref,target=scope["target"])
+                hashes=[hashlib.sha256(o["diff"].encode()).hexdigest() for o in options]
+                if skipped or not options or any(o["file"]!=scope["file"] for o in options) or hashes!=scope["candidate_patch_sha256"]:raise ValueError("Selected committed candidate set changed; rerun QA evidence.")
+                proof=auto_heal(root,True,ref=ref,target=scope["target"])
+            else:proof=auto_heal(root,True,ref=ref)
             # No patch, source, raw harness or host path is published.
             result={k:proof[k] for k in ("status","revision","patch_sha256","coverage") if k in proof}
             from .closed_loop import valid_scoped_replay
             replay=proof.get("original_probe_replay")
             result["winner_verified"]=(proof.get("status")=="verified_scoped" and valid_scoped_replay(replay,ref,proof.get("patch_sha256")) and redact_data(replay)==replay)
+            if scope is not None:
+                result["candidate_scope"]={k:scope[k] for k in ("source_run_id","finding_id","revision","file")}
+                result["winner_verified"]=bool(result["winner_verified"] and proof.get("remediation_target")==scope["target"] and proof.get("patch_sha256") in scope["candidate_patch_sha256"] and replay.get("file")==scope["file"])
             if result["winner_verified"]:
                 result["original_probe_replay"]=replay
                 from .remediation_receipts import candidate_metadata
-                result["ranked_candidate_metadata"]=candidate_metadata(proof,ref)
+                rows=candidate_metadata(proof,ref)
+                result["ranked_candidate_metadata"]=[v for v in rows if v["patch_sha256"] in scope["candidate_patch_sha256"]] if scope is not None else rows
             else:result["status"]="blocked"
             if not lost.is_set():
                 store.finish(job,result=result,error=None if result["winner_verified"] else "No scoped candidate verified.")
@@ -885,6 +915,13 @@ class ScanRequest(BaseModel):
     model_config=ConfigDict(extra="forbid")
     project_id: str=Field(min_length=1,max_length=64)
     revision: str=Field(min_length=40,max_length=40)
+
+
+class CandidateRequest(ScanRequest):
+    source_run_id:str|None=Field(default=None,pattern=r"^[a-f0-9]{32}$")
+    finding_id:str|None=Field(default=None,pattern=r"^[a-f0-9]{64}$")
+    confirm_isolated:bool=Field(default=False,strict=True)
+
 
 def create_app(store,webhook_secret=None,dist=None):
     @asynccontextmanager
@@ -1078,8 +1115,13 @@ def create_app(store,webhook_secret=None,dist=None):
             raise error(exc) from None
 
     @app.post("/v1/candidate-runs",status_code=202)
-    def enqueue_candidate(body:ScanRequest,idempotency_key:Annotated[str,Header(min_length=1,max_length=110)],p=Depends(operator)):
-        try:return store.enqueue(p["tenant_id"],body.project_id,body.revision,"candidate:"+idempotency_key,p["actor"],kind="candidate")
+    def enqueue_candidate(body:CandidateRequest,idempotency_key:Annotated[str,Header(min_length=1,max_length=110)],p=Depends(operator)):
+        if "candidate" not in CAPABILITIES.get(p["role"],[]):raise HTTPException(403,"Candidate permission required.")
+        scope=None
+        if body.source_run_id is not None or body.finding_id is not None:
+            if not body.source_run_id or not body.finding_id or not body.confirm_isolated:raise HTTPException(400,"Select an exact QA finding and confirm isolated verification.")
+            scope={"source_run_id":body.source_run_id,"finding_id":body.finding_id,"confirm_isolated":True}
+        try:return store.enqueue(p["tenant_id"],body.project_id,body.revision,"candidate:"+idempotency_key,p["actor"],kind="candidate",qa_input=scope)
         except ValueError as exc:raise error(exc) from None
 
     @app.post("/v1/runs/{run_id}/cancel")
