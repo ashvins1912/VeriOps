@@ -799,13 +799,23 @@ def test_enterprise_role_import_and_access_lifecycle(tmp_path,monkeypatch):
         from veriops.enterprise_lab import OPERATIONS
         for operation in OPERATIONS:
             lab={**payload,"operation":operation}
-            if operation in ("impact-analysis","contract-diff","perimeter-recheck","lineage-recheck","rollout-compatibility"):lab["base"]=ref
+            if operation in ("impact-analysis","contract-diff","perimeter-recheck","lineage-recheck","rollout-compatibility","scan-comparison","exact-rule-replay"):lab["base"]=ref
+            if operation=="exact-rule-replay":
+                lab["spec"]=json.dumps({"finding_id":"0"*64,"patch_sha256":"1"*64})
             if operation=="jira-verify":lab["spec"]="AC-1: verify answer"
             if operation=="incident-guard":lab["spec"]="app.py:1"
             result=client.post("/v1/qa-lab",json=lab,headers=qa)
             assert result.status_code==200,(operation,result.status_code,result.text[:1000])
             assert result.json()["operation"]==operation and result.json()["revision"]==ref
             assert "result" in result.json()
+            if operation=="scan-comparison":
+                assert result.json()["result"]["resolved_findings"]==0
+                assert result.json()["result"]["base"]==ref
+                assert client.post("/v1/qa-lab",json={**lab,"base":None},headers=qa).status_code==400
+            if operation=="exact-rule-replay":
+                assert result.json()["result"]["status"]=="ORIGINAL_EVIDENCE_UNAVAILABLE"
+                assert result.json()["result"]["production_approved"] is False
+                assert client.post("/v1/qa-lab",json={**lab,"spec":"{}"},headers=qa).status_code==400
             # The browser submits durable QA jobs, not the synchronous API.
             # Exercise every operation via the actual worker and all role boundaries.
             submitter=("admin","qa","operator")[OPERATIONS.index(operation)%3]
