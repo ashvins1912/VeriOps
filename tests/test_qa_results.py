@@ -1,0 +1,58 @@
+import copy
+import subprocess
+import pytest
+from veriops.qa_results import seal,verify,CATALOG
+from veriops.accuracy_benchmark import benchmark
+from veriops.enterprise_lab import OPERATIONS
+from veriops.universal import KINDS,checked_audit
+from veriops.projects import ProjectRegistry
+from veriops.assurance_models import digest
+
+def test_operation_catalog_complete():
+    assert set(CATALOG)==set(OPERATIONS)|set(KINDS)-{"project-profile","remove-workspace"}
+
+def test_benchmark_recomputed_not_merely_hashed():
+    native=benchmark()
+    envelope=seal("benchmark",native)
+    assert verify(envelope)
+    assert envelope["qa_validation"]["scope"]=="SYNTHETIC"
+    assert envelope["qa_validation"]["observed_revision"] is None
+    bad=copy.deepcopy(native);bad["metrics"]["precision"]=0.1
+    with pytest.raises(ValueError,match="metric"):seal("benchmark",bad)
+    altered=copy.deepcopy(envelope);altered["result"]["cases"]+=1
+    with pytest.raises(ValueError,match="digest"):verify(altered)
+    altered=copy.deepcopy(envelope);altered["qa_validation"]["coverage_status"]="COMPLETE"
+    altered["qa_validation"]["validation_sha256"]=digest({k:v for k,v in altered["qa_validation"].items() if k!="validation_sha256"})
+    with pytest.raises(ValueError,match="claims"):verify(altered)
+
+def test_revision_and_partial_coverage():
+    ref="a"*40
+    native={"revision":ref,"findings":[],"coverage_details":{"skipped_files":2,"parse_errors":[],"all_selected_sources_evaluated":False}}
+    env=seal("defects",native,expected_revision=ref,project_id="a")
+    assert env["qa_validation"]["coverage_status"]=="PARTIAL"
+    assert env["qa_validation"]["record_counts"]["findings"]==0
+    assert verify(env,operation="defects",revision=ref,project_id="a")
+    with pytest.raises(ValueError,match="revision"):seal("defects",native,expected_revision="b"*40)
+    with pytest.raises(ValueError,match="project"):verify(env,project_id="b")
+    with pytest.raises(ValueError,match="Missing"):seal("defects",{"revision":ref,"findings":[]})
+
+def test_load_metrics_and_no_false_certification():
+    data={"requests":20,"errors":2,"error_rate":.1,"measurement_complete":False,"sla_passed":False}
+    assert seal("load-test",data)["qa_validation"]["coverage_status"]=="PARTIAL"
+    with pytest.raises(ValueError):seal("load-test",{**data,"error_rate":0})
+    with pytest.raises(ValueError):seal("load-test",{**data,"sla_passed":True})
+    with pytest.raises(ValueError):seal("load-test",{**data,"production_approved":True})
+
+def test_pinned_local_native_reports(tmp_path):
+    root=tmp_path/"repo";root.mkdir()
+    def git(*args):return subprocess.check_output(["git","-C",str(root),*args],text=True).strip()
+    git("init","-q");(root/"src").mkdir();(root/"src/a.py").write_text("value=None.foo\n")
+    git("add",".");git("-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","fixture")
+    registry=ProjectRegistry(tmp_path/"projects.json");registry.add("a",root)
+    ref=git("rev-parse","HEAD")
+    result=checked_audit(registry,"defects",{"project_id":"a"})
+    assert verify(result,revision=ref,project_id="a")
+    assert result["result"]["findings"][0]["rule_id"]=="DEF-002"
+    bom=checked_audit(registry,"aibom",{"project_id":"a"})
+    assert verify(bom,revision=ref,project_id="a")
+    assert "qa_validation" not in bom["result"] and bom["result"]["bomFormat"]=="CycloneDX"

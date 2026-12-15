@@ -1,3 +1,4 @@
+import QAValidation from './QAValidation.jsx';
 import ExtendedScan from './ExtendedScan.jsx';
 import React,{useEffect,useState} from 'react';
 import {api,download} from '../api.js';
@@ -37,7 +38,9 @@ export default function UniversalLab({projects,projectId,canRun,running,onAuditC
     if(kind==='load-test')Object.assign(body,{vus,duration_sec:duration});
     if(kind==='chaos-test')Object.assign(body,{latency_ms:latency,error_rate_pct:faultRate});
    }
-   setResult({kind,data:kind==='benchmark'?await api('/accuracy-benchmark'):await post('/audit/'+kind,body)});
+   const report=kind==='benchmark'?await api('/accuracy-benchmark?validated=1'):await post('/audit/'+kind,{...body,include_validation:true});
+   // Older deployments may return native reports. Never label them validated.
+   setResult({kind,data:report.qa_validation?report.result:report,validation:report.qa_validation});
   }catch(e){setError(e.message)}finally{setBusy(false)}
  }
  async function saveProjectProfile(){
@@ -87,6 +90,8 @@ export default function UniversalLab({projects,projectId,canRun,running,onAuditC
   <p className="ux-inline-status" role="status" aria-live="polite">{busy?'Audit running…':result?'Audit evidence received.':''}</p>
   {data&&<section className="panel"><div className="section-head"><h3>{labels[result.kind]} results</h3><button onClick={()=>download(result.kind+'.json',JSON.stringify(data,null,2))}>Download report</button></div>
     {data.coverage&&typeof data.coverage==='string'&&<p>{data.coverage}</p>}
+    {result.kind!=='profile'&&<QAValidation validation={result.validation}/>}
+    {result.validation&&<button onClick={()=>download(result.kind+'-validated-evidence.json',JSON.stringify({result:data,qa_validation:result.validation},null,2))}>Download validated evidence envelope</button>}
     {result.kind==='benchmark'&&<><p>{data.scope}</p><div className="stats">{[['Cases',data.cases],['Precision',data.metrics.precision],['Recall',data.metrics.recall],['F1',data.metrics.f1]].map(([name,value])=><article className="stat" key={name}><span>{name}</span><strong>{value==null?'Not measured':name==='Cases'?value:(value*100).toFixed(1)+'%'}</strong></article>)}</div><p>True positives: {data.metrics.tp} · False positives: {data.metrics.fp} · False negatives: {data.metrics.fn} · True negatives: {data.metrics.tn}</p></>}
     {result.kind==='semantic-index'&&<p>{data.files.length} parsed Python files · {data.symbols.length} symbols · {data.calls.length} direct call candidates · {data.unresolved_calls} unresolved calls</p>}
     {result.kind==='impact-analysis'&&<><p>{data.changed.length} changed paths · {data.affected.length} affected paths. Full regression remains mandatory.</p>{data.suggested_tests.map(p=><p key={p}><code>{p}</code></p>)}</>}
