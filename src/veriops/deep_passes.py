@@ -138,7 +138,7 @@ def run(b,items,file_nodes,source_kind,skipped):
             from .sql_defects import review
             rows,gaps=review(path,source)
             from .deep_system import loc
-            for row in rows:b.finding(row["rule_id"],loc(b.project,b.revision,path,row["line"],row["column"]),row["remediation_principle"])
+            for row in rows:b.finding(row["rule_id"],loc(b.project,b.revision,path,row["line"],row["column"]),row["remediation_principle"],severity=row["severity"])
             for gap in gaps:b.gap(path,"sql_defects",gap["reason"])
         if path.rsplit("/",1)[-1] in {".env.example",".env.sample",".env.template"}:
             for line in source.splitlines():

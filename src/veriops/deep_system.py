@@ -193,9 +193,9 @@ class Builder:
         if a is None or b is None:return
         if len(self.edges)>=MAX_EDGES:self.omitted+=1;return
         self.edges.add((a,b,kind))
-    def finding(self,rule,where,message,*,cwe=None,expected=None,actual=None,steps=None,remediation=None):
+    def finding(self,rule,where,message,*,cwe=None,expected=None,actual=None,steps=None,remediation=None,severity="MEDIUM"):
         if len(self.findings)>=MAX_FINDINGS:self.omitted+=1;return
-        row=_public({"rule_id":rule,"severity":"MEDIUM","confidence":"STATIC_REVIEW_LEAD","location":where,
+        row=_public({"rule_id":rule,"severity":severity,"confidence":"STATIC_REVIEW_LEAD","location":where,
             "message":message,"cwe":cwe,"expected":expected,"actual":actual,"steps":steps or [where],
             "runtime_verified":False,"patch":None,**({"remediation_handoff":remediation} if remediation is not None else {})})
         self.findings.append({"finding_id":digest(row),**row})

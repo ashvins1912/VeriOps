@@ -678,3 +678,17 @@ SELECT * FROM items WHERE x IS NULL;
     assert not core["complete_for_core_scope"]
     graph=build_snapshot("sql-app",[("db/schema.sql",sql)],0,"directory")
     assert {r["rule_id"] for r in graph["findings"] if r["rule_id"].startswith("SQL-DEF-")}=={r["rule_id"] for r in rows}
+
+
+def test_sql_benchmark_positive_negative_and_complex_abstention(tmp_path):
+    from veriops.deep_benchmark import evaluate,REQUIRED_SCOPES
+    import hashlib
+    rule="SQL-DEF-001"
+    cases=[{"id":name,"rule":rule,"expected":expected,"projects":{"app":{"query.sql":source}}} for name,expected,source in (
+        ("bad",True,"DELETE FROM orders;"),("good",False,"DELETE FROM orders WHERE id=1;"),("complex",False,"WITH x AS (SELECT 1) SELECT * FROM x;"))]
+    raw=json.dumps(cases).encode();path=tmp_path/"holdout.json";path.write_bytes(raw)
+    report=evaluate(path,hashlib.sha256(raw).hexdigest())
+    scope=report["by_rule_language"][rule+"/sql"]
+    assert scope["tp"]==1 and scope["tn"]==1 and scope["negative_abstentions"]==1
+    assert len(REQUIRED_SCOPES)==38
+    assert not report["observed_thresholds_met"]

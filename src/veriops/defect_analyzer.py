@@ -76,7 +76,7 @@ def analyze_sources(items):
         if path.lower().endswith(".sql"):
             from .sql_defects import review
             rows,_=review(path,source);hits.extend(rows)
-        elif path.endswith(".py"):
+        elif path.lower().endswith(".py"):
             try:tree=parse_source(source)
             except (SyntaxError,ValueError,RecursionError):continue
             for node in _discarded_async_calls(tree):
@@ -101,7 +101,7 @@ def analyze_sources(items):
                         add(path,node.lineno,"DEF-005","Async function mutates global state and suspends; review synchronization and reentrancy.")
                 if isinstance(node,ast.Attribute) and isinstance(node.value,ast.Constant) and node.value.value is None:
                     add(path,node.lineno,"DEF-002","Attribute access on a literal None.")
-        elif path.endswith((".js",".ts",".jsx",".tsx",".java",".mjs",".cjs")):
+        elif path.lower().endswith((".js",".ts",".jsx",".tsx",".java",".mjs",".cjs")):
             code=_lexical_code(source)
             for pattern,rule,message in [(r"\bcatch\s*\([^)]*\)\s*\{\s*\}","DEF-001","Review empty catch block."),(r"\bnull\s*\.\s*[A-Za-z_]","DEF-002","Review literal null dereference.")]:
                 for match in re.finditer(pattern,code):add(path,source.count("\n",0,match.start())+1,rule,message,column=match.start()-source.rfind("\n",0,match.start()))

@@ -328,3 +328,24 @@ test('enterprise reviewed runtime action',async({page,repositoryServer})=>{
  await expect.poll(()=>submitted.length).toBe(1);
  expect(submitted[0]).toEqual({project_id:project.id,revision:SHA,plan_id:plan.id,confirm_isolated:true});
 });
+
+
+test('enterprise reviewed command selection and consent',async({page,repositoryServer})=>{
+ const {origin}=await fixture(page,repositoryServer.base);
+ const plan={id:'c'.repeat(64),revision:SHA,command:'verify-provenance',inputs:{manifest:'b'.repeat(64)},parameters:{}};
+ const reply=(route,body,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(body)});
+ await page.route(origin+'/v1/projects/'+project.id+'/command-plans?revision='+SHA,route=>reply(route,{enabled:true,can_execute:true,plans:[plan]}));
+ const submitted=[];
+ await page.route(origin+'/v1/command-runs',route=>{submitted.push(route.request().postDataJSON());return reply(route,{id:'f'.repeat(32),status:'queued'},202)});
+ await login(page,origin);await nav(page,'Command center');
+ await page.getByLabel('Find command').fill('verify-provenance');
+ await page.getByRole('button',{name:'Open operation'}).click();
+ await page.getByLabel('Repository',{exact:true}).selectOption(project.id);
+ await page.getByLabel('Reviewed command plan').selectOption(plan.id);
+ const queue=page.getByRole('button',{name:'Queue reviewed command'});
+ await expect(queue).toBeDisabled();
+ await page.getByLabel('I authorize this reviewed command and its exact inputs.').check();
+ await queue.click();
+ await expect.poll(()=>submitted.length).toBe(1);
+ expect(submitted[0]).toEqual({project_id:project.id,revision:SHA,plan_id:plan.id,confirm_reviewed:true});
+});
