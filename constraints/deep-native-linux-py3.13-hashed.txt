@@ -1,0 +1,8 @@
+# Candidate-only native parser/SMT QA, CPython 3.13 Linux x86_64.
+# Wheel digests transcribed from the exact PyPI release file details.
+# No source builds, dependency resolution, deployment or provenance certification.
+tree-sitter==0.25.2 --hash=sha256:b878e296e63661c8e124177cc3084b041ba3f5936b43076d57c487822426f614
+tree-sitter-javascript==0.25.0 --hash=sha256:9dc04ba91fc8583344e57c1f1ed5b2c97ecaaf47480011b92fbeab8dda96db75
+tree-sitter-typescript==0.23.2 --hash=sha256:e96d36b85bcacdeb8ff5c2618d75593ef12ebaf1b4eace3477e2bdb2abb1752c
+tree-sitter-css==0.25.0 --hash=sha256:4f5e1135bfd01bce24e2fc7bca1381f52bdd6c6282ee28f7aa77185340bcd135
+z3-solver==4.15.3.0 --hash=sha256:a9afd9ceb290482097474d43f08415bcc1874f433189d1449f6c1508e9c68384

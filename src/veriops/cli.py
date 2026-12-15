@@ -122,6 +122,23 @@ def main():
     declared=commands.add_parser("declared-contracts")
     declared.add_argument("--workspace",required=True)
     declared.add_argument("--output")
+    deep=commands.add_parser("deep-system",help="Build bounded source graph and verify explicit integration contracts")
+    scope=deep.add_mutually_exclusive_group(required=True)
+    scope.add_argument("--root",help="Committed local Git checkout")
+    scope.add_argument("--project",help="Existing registered Git project")
+    scope.add_argument("--archive",help="Local ZIP or tar archive; never extracted")
+    scope.add_argument("--directory",help="Read-only non-Git local directory snapshot")
+    deep.add_argument("--name",default="local")
+    deep.add_argument("--revision")
+    deep.add_argument("--base")
+    deep.add_argument("--knowledge-registry",help="Explicit private directory for graph snapshots")
+    deep.add_argument("--peer",action="append",help="Existing registry snapshot PROJECT:REVISION")
+    deep.add_argument("--format",choices=["json","sarif","graph"],default="json")
+    deep.add_argument("--output")
+    deep_bench=commands.add_parser("deep-benchmark",help="Evaluate digest-pinned DeepSystemAnalyzer fixtures")
+    deep_bench.add_argument("--dataset",required=True)
+    deep_bench.add_argument("--dataset-sha256",required=True)
+    deep_bench.add_argument("--output")
     args = parser.parse_args()
     try:
         from .projects import ProjectRegistry
@@ -138,6 +155,13 @@ def main():
                 text=stream.read(100001)
             if len(text)>100000:raise ValueError("Spec exceeds limit.")
             return text
+        if args.command=="deep-benchmark":
+            from .deep_benchmark import evaluate
+            report=evaluate(args.dataset,args.dataset_sha256)
+            emit(report,args.output);return 0 if report["observed_thresholds_met"] else 1
+        if args.command=="deep-system":
+            from .deep_cli import run
+            emit(run(args),args.output);return 0
         if args.command=="candidate-benchmark":
             from .candidate_acceptance import evaluate_candidates
             result=evaluate_candidates(args.dataset,args.acceptance)
