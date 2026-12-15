@@ -480,23 +480,77 @@ def build_snapshot(project,items,skipped,source_kind,revision=None):
     return Builder(project,revision or snapshot_identity(validated,skipped)).build(validated,skipped,source_kind)
 
 def verify_snapshot(snapshot):
-    if type(snapshot) is not dict or snapshot.get("version")!=VERSION or snapshot.get("production_approved") is not False or snapshot.get("complete_for_all_integrations") is not False:raise ValueError("Invalid graph snapshot.")
-    body={k:v for k,v in snapshot.items() if k!="snapshot_sha256"}
-    if len(canonical(body))>MAX_REPORT or snapshot.get("snapshot_sha256")!=digest(body) or _public(body)!=body:raise ValueError("Graph integrity mismatch.")
-    ident(snapshot["project"])
-    if not SHA.fullmatch(snapshot["revision"]):raise ValueError("Invalid graph revision.")
-    nodes={n["id"] for n in snapshot["nodes"]}
-    if len(nodes)!=len(snapshot["nodes"]) or len(nodes)>MAX_NODES or len(snapshot["edges"])>MAX_EDGES:raise ValueError("Invalid graph cardinality.")
-    for n in snapshot["nodes"]:
-        if n["id"]!=digest({k:v for k,v in n.items() if k!="id"}) or n["location"]["project"]!=snapshot["project"] or n["location"]["revision"]!=snapshot["revision"]:raise ValueError("Invalid graph node identity.")
-        checked_path(n["location"]["file"])
-    if any(e["from"] not in nodes or e["to"] not in nodes for e in snapshot["edges"]):raise ValueError("Dangling graph edge.")
-    if len(snapshot["http_calls"])>MAX_CONTRACTS or len(snapshot["http_contracts"])>MAX_CONTRACTS or len(snapshot["findings"])>MAX_FINDINGS:raise ValueError("Graph evidence budget exceeded.")
-    for row in snapshot["findings"]:
-        if row.get("runtime_verified") is not False or row.get("patch") is not None or row.get("finding_id")!=digest({k:v for k,v in row.items() if k!="finding_id"}):raise ValueError("Invalid static finding identity.")
-    for row in snapshot["http_calls"]+snapshot["http_contracts"]+snapshot.get("service_contracts",[]):
-        if row["node"] not in nodes or row["location"]["project"]!=snapshot["project"] or row["location"]["revision"]!=snapshot["revision"]:raise ValueError("Invalid integration identity.")
-    return True
+    """Check internal identity and graph invariants, not independent truth."""
+    def need(ok):
+        if not ok:raise ValueError("Invalid graph evidence.")
+    def hex64(v):return type(v) is str and re.fullmatch(r"[a-f0-9]{64}",v) is not None
+    try:
+        required={"version","project","revision","source_kind","files","nodes","edges","http_calls","http_contracts","service_contracts","function_summaries","findings","coverage","skipped_sources","omitted_graph_records","complete_for_all_integrations","production_approved","snapshot_sha256"}
+        need(type(snapshot) is dict and set(snapshot)==required)
+        need(snapshot["version"]==VERSION and snapshot["source_kind"] in {"git","archive","directory"} and snapshot["production_approved"] is False and snapshot["complete_for_all_integrations"] is False)
+        stack=[(snapshot,0)];visited=0
+        while stack:
+            value,depth=stack.pop();visited+=1
+            need(visited<=1000000 and depth<=32)
+            if type(value) is dict:
+                need(len(value)<=40000 and all(type(k) is str for k in value));stack.extend((v,depth+1) for v in value.values())
+            elif type(value) is list:
+                need(len(value)<=40000);stack.extend((v,depth+1) for v in value)
+            else:need(type(value) in {str,int,float,bool,type(None)})
+        body={k:v for k,v in snapshot.items() if k!="snapshot_sha256"}
+        need(len(canonical(body))<=MAX_REPORT and snapshot["snapshot_sha256"]==digest(body) and _public(body)==body)
+        ident(snapshot["project"])
+        need(type(snapshot["revision"]) is str and SHA.fullmatch(snapshot["revision"]) is not None)
+        need(all(type(snapshot[k]) is int and snapshot[k]>=0 for k in ("skipped_sources","omitted_graph_records")))
+        files=snapshot["files"]
+        need(type(files) is dict and len(files)<=1500 and len({p.casefold() for p in files})==len(files))
+        for p,h in files.items():checked_path(p);need(hex64(h))
+        def coord(w):
+            need(type(w) is dict and set(w)=={"project","revision","file","line","column"})
+            need(w["project"]==snapshot["project"] and w["revision"]==snapshot["revision"] and w["file"] in files)
+            need(all(w[k] is None or type(w[k]) is int and w[k]>=1 for k in ("line","column")))
+        limits={"nodes":MAX_NODES,"edges":MAX_EDGES,"http_calls":MAX_CONTRACTS,"http_contracts":MAX_CONTRACTS,"service_contracts":100,"function_summaries":2000,"findings":MAX_FINDINGS,"coverage":5000}
+        for k,limit in limits.items():need(type(snapshot[k]) is list and len(snapshot[k])<=limit)
+        nodes={}
+        for n in snapshot["nodes"]:
+            need(type(n) is dict and set(n)=={"id","kind","location","attributes"})
+            need(hex64(n["id"]) and n["id"] not in nodes and type(n["kind"]) is str and type(n["attributes"]) is dict)
+            need(n["id"]==digest({k:v for k,v in n.items() if k!="id"}));coord(n["location"]);nodes[n["id"]]=n
+        edges=set()
+        for e in snapshot["edges"]:
+            need(type(e) is dict and set(e)=={"from","to","kind"} and e["from"] in nodes and e["to"] in nodes)
+            need(e["kind"] in {"AST_CHILD","DECLARES","CFG_POSSIBLE_NEXT","DIRECT_CALL_CANDIDATE","LOCAL_DEF_USE_CANDIDATE","DECLARED_LINEAGE_CANDIDATE"})
+            key=(e["from"],e["to"],e["kind"]);need(key not in edges);edges.add(key)
+        seen=set()
+        for row in snapshot["findings"]:
+            need(type(row) is dict and row.get("runtime_verified") is False and row.get("patch") is None)
+            need(type(row.get("rule_id")) is str and row["rule_id"].startswith("DSA_") and type(row.get("message")) is str)
+            fid=row.get("finding_id");need(hex64(fid) and fid not in seen and fid==digest({k:v for k,v in row.items() if k!="finding_id"}));seen.add(fid)
+            coord(row["location"]);need(type(row["steps"]) is list and 1<=len(row["steps"])<=1000)
+            for step in row["steps"]:coord(step)
+            if "remediation_handoff" in row:
+                h=row["remediation_handoff"];need(type(h) is dict and h.get("execution_authorized") is False and h.get("revision")==snapshot["revision"] and h.get("status")=="UNVERIFIED_CANDIDATE_HANDOFF" and hex64(h.get("target")))
+                need(type(h.get("candidate_patch_sha256")) is list and 1<=len(h["candidate_patch_sha256"])<=3 and all(hex64(v) for v in h["candidate_patch_sha256"]))
+        for group in ("http_calls","http_contracts","service_contracts"):
+            for row in snapshot[group]:
+                need(type(row) is dict and row["node"] in nodes);coord(row["location"])
+                need(row["location"]==nodes[row["node"]]["location"])
+                if group=="http_calls":
+                    need(row["method"].lower() in METHODS and type(row["origin"]) is str and type(row["path"]) is str)
+                    need(all(row[k] is None or type(row[k]) is dict for k in ("body","headers","query")))
+                    need(all(type(row[k]) is bool for k in ("body_supplied","auth_unknown","timeout_declared")))
+                elif group=="http_contracts":
+                    need(nodes[row["node"]]["kind"]=="http_contract" and row["method"].lower() in METHODS and type(row["path"]) is str and type(row["origin"]) is str)
+                    need(type(row["required"]) is dict and set(row["required"])=={"header","query","path","cookie"} and all(type(v) is list and all(type(n) is str for n in v) for v in row["required"].values()))
+                    need(row["body"] is None or type(row["body"]) is dict)
+                    need(all(type(row[k]) is bool for k in ("body_required","unresolved_schema")))
+                else:
+                    from .service_contracts import PROTOCOLS
+                    need(nodes[row["node"]]["kind"]=="declared_service_contract" and row["protocol"] in PROTOCOLS and row["role"] in {"producer","consumer"} and type(row["name"]) is str)
+                    need(type(row["fields"]) is dict and type(row["required"]) is list and all(type(v) is str and v in row["fields"] for v in row["required"]))
+        return True
+    except (KeyError,TypeError,AttributeError,RecursionError,OverflowError,UnicodeError) as exc:
+        raise ValueError("Invalid graph evidence shape.") from exc
 
 def match_path(template,path):
     # Whole segment placeholders only. No arbitrary regex supplied by target.

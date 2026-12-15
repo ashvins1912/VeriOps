@@ -292,3 +292,25 @@ def test_snapshot_input_order_and_duplicate_rejected():
     a=[("b.py","b=2\n"),("a.py","a=1\n")]
     assert snap("app",a)==snap("app",list(reversed(a)))
     with pytest.raises(ValueError):snap("app",[("a.py","a=1"),("A.py","a=2")])
+
+
+def test_rehashed_graph_and_report_claims_fail_closed():
+    from veriops.deep_system import digest
+    from veriops.qa_results import seal
+    from copy import deepcopy
+    graph=snap("app",[("a.py","x=1/0\n")])
+    def rehash(g):
+        g["snapshot_sha256"]=digest({k:v for k,v in g.items() if k!="snapshot_sha256"})
+        return g
+    bad=deepcopy(graph);bad["edges"].append({"from":"0"*64,"to":bad["nodes"][0]["id"],"kind":"AST_CHILD"})
+    with pytest.raises(ValueError):verify_snapshot(rehash(bad))
+    bad=deepcopy(graph);bad["findings"][0]["runtime_verified"]=True
+    bad["findings"][0]["finding_id"]=digest({k:v for k,v in bad["findings"][0].items() if k!="finding_id"})
+    with pytest.raises(ValueError):verify_snapshot(rehash(bad))
+    bad=deepcopy(graph);bad["nodes"]=None
+    with pytest.raises(ValueError):verify_snapshot(rehash(bad))
+    report=analyze([graph])
+    report.update(revision=graph["revision"],graph_counts={"files":1,"nodes":1,"edges":0},coverage_details={"all_selected_sources_evaluated":False})
+    report["findings"][0]["runtime_verified"]=True
+    report["report_sha256"]=digest({k:v for k,v in report.items() if k!="report_sha256"})
+    with pytest.raises(ValueError,match="Unsupported runtime"):seal("deep-system",report,expected_revision=graph["revision"])

@@ -67,3 +67,7 @@ Native Tree-sitter JSX extraction recognizes literal inline style objects on int
 ## Restricted local abstract interpretation and SMT
 
 `deep_abstract.py` tracks straight-line known integer, None and empty sequence local domains. It detects local zero divisors, null dereferences and empty sequence indexing with definition-to-use coordinates. With the locked Z3 dependency, simple known-integer branch comparisons are checked for satisfiability before traversing a branch. Unknown calls, nonlocal/global bindings, unsupported statements, post-branch merges and excessive depth abstain. This is not general symbolic execution. Direct snapshot input now has deterministic source ordering, case-insensitive path uniqueness and byte/file bounds.
+
+## Evidence integrity gate
+
+The graph verifier now validates graph cardinalities, expected fields, node identity, location membership, edge kinds and referential integrity, finding uniqueness, source/revision binding, non-execution claims and scoped handoff identity. Rehashing a malformed object does not establish valid evidence. The QA envelope also rejects unsupported runtime and repair-authorization claims even when its internal report digest is recomputed. This is structural integrity, not an independent signature or proof that source analysis is correct.
