@@ -16,7 +16,7 @@ from .production_acceptance import canonical
 from .security import redact_data
 from .contract_compatibility import parse as parse_contract, METHODS
 
-VERSION="deep-system-v2"
+VERSION="deep-system-v3"
 MAX_NODES=20000
 MAX_EDGES=40000
 MAX_FINDINGS=2000
@@ -65,21 +65,53 @@ def endpoint(url):
         if not re.fullmatch(r"[A-Za-z0-9.-]+",u.hostname):return None
         return u.scheme+"://"+u.hostname.lower()+((":"+str(u.port)) if u.port else ""),u.path or "/"
     except ValueError:return None
-def schema_summary(s):
-    if not isinstance(s,dict) or any(k in s for k in ("$ref","oneOf","anyOf","allOf","not","$dynamicRef","if","then","else")):
+def resolve_local(value,doc,section):
+    """Resolve only same-document component references. No remote reads."""
+    seen=set()
+    for _ in range(8):
+        if type(value) is not dict:return None
+        if "$ref" not in value:return value
+        # Sibling semantics differ across OpenAPI versions. Abstain.
+        if set(value)!={"$ref"}:return None
+        ref=value["$ref"]
+        if type(ref) is not str or not ref.startswith("#/components/"+section+"/") or ref in seen:return None
+        seen.add(ref)
+        name=ref.removeprefix("#/components/"+section+"/")
+        if not name or "/" in name or not re.fullmatch(r"[A-Za-z0-9._-]{1,128}",name):return None
+        components=doc.get("components")
+        group=components.get(section) if type(components) is dict else None
+        if type(group) is not dict:return None
+        value=group.get(name)
+    return None
+
+def schema_summary(s,doc):
+    s=resolve_local(s,doc,"schemas")
+    if not isinstance(s,dict) or any(k in s for k in ("oneOf","anyOf","allOf","not","$dynamicRef","if","then","else")):
         return {"type":"unknown","complex":True}
-    t=s.get("type","unknown")
-    if type(t) is not str:t="unknown"
-    out={"type":t,"nullable":s.get("nullable") is True}
-    for k in ("minLength","maxLength"):
-        if type(s.get(k)) is int and 0<=s[k]<=1000000:out[k]=s[k]
-    out["unverified_constraints"]=sorted(k for k in ("enum","format","pattern","minimum","maximum","items","properties","additionalProperties") if k in s)
+    t=s.get("type","unknown");nullable=s.get("nullable") is True
+    if type(t) is list and len(t)==2 and all(type(v) is str for v in t) and "null" in t:
+        t=next(v for v in t if v!="null") if t.count("null")==1 else "unknown";nullable=True
+    if type(t) is not str or t not in {"string","integer","number","boolean","array","object","null"}:t="unknown"
+    out={"type":t,"nullable":nullable}
+    allowed={"type","nullable","title","description","example","examples","default","deprecated","readOnly","writeOnly"}
+    # Only constraints with explicit evaluators are declared supported.
+    for k in ("minLength","maxLength","minItems","maxItems"):
+        if k in s and type(s[k]) is int and 0<=s[k]<=1000000:
+            out[k]=s[k];allowed.add(k)
+    out["unverified_constraints"]=sorted(set(s)-allowed)
+    # readOnly/writeOnly affect request/response semantics; do not imply verification.
+    if s.get("readOnly") is True or s.get("writeOnly") is True:out["unverified_constraints"].append("directionality")
     return out
-def object_schema(s):
-    if not isinstance(s,dict) or s.get("type")!="object" or any(k in s for k in ("$ref","oneOf","anyOf","allOf","not","if","then","else","patternProperties")):return None
+
+def object_schema(s,doc):
+    s=resolve_local(s,doc,"schemas")
+    if not isinstance(s,dict) or s.get("type")!="object" or any(k in s for k in ("oneOf","anyOf","allOf","not","if","then","else","patternProperties")):return None
     required=s.get("required",[]);props=s.get("properties",{})
     if not isinstance(required,list) or not isinstance(props,dict) or len(props)>200 or not all(type(k) is str for k in required) or not set(required)<=set(props) or not all(type(k) is str for k in props):return None
-    return {"required":sorted(set(required)),"properties":{k:schema_summary(v) for k,v in sorted(props.items())},"strict":s.get("additionalProperties") is False}
+    allowed={"type","required","properties","additionalProperties","title","description","example","examples"}
+    unknown=sorted(set(s)-allowed)
+    if type(s.get("additionalProperties",True)) is not bool:unknown.append("additionalProperties")
+    return {"required":sorted(set(required)),"properties":{k:schema_summary(v,doc) for k,v in sorted(props.items())},"strict":s.get("additionalProperties") is False,"unverified_constraints":unknown}
 def ts_text(node,data):
     if node is None:return None
     return data[node.start_byte:node.end_byte].decode("utf-8")
@@ -404,20 +436,22 @@ class Builder:
                     params={};unknown=False
                     for group in (methods.get("parameters",[]),op.get("parameters",[])):
                         if not isinstance(group,list) or len(group)>200:unknown=True;continue
-                        for p in group:
+                        for raw_parameter in group:
+                            p=resolve_local(raw_parameter,doc,"parameters")
                             if not isinstance(p,dict) or "$ref" in p or type(p.get("name")) is not str or p.get("in") not in {"header","query","path","cookie"}:unknown=True;continue
                             params[(p["in"],p["name"])]=p.get("required") is True
                             # Parameter type/format/style and dynamic serialization are not verified.
                             if "schema" in p or "content" in p or "style" in p:unknown=True
                     required={k:sorted(n for (place,n),v in params.items() if place==k and v) for k in ("header","query","path","cookie")}
-                    request=op.get("requestBody")
+                    raw_request=op.get("requestBody")
+                    request=resolve_local(raw_request,doc,"requestBodies")
                     body=None;body_required=False
-                    if request is not None:
-                        if isinstance(request,dict) and "$ref" not in request:
+                    if raw_request is not None:
+                        if isinstance(request,dict):
                             body_required=request.get("required") is True
                             content=request.get("content")
-                            if isinstance(content,dict) and isinstance(content.get("application/json"),dict):body=object_schema(content["application/json"].get("schema"))
-                        if body is None:unknown=True
+                            if isinstance(content,dict) and isinstance(content.get("application/json"),dict):body=object_schema(content["application/json"].get("schema"),doc)
+                        if body is None or body["unverified_constraints"]:unknown=True
                     security=op.get("security",doc.get("security",[]))
                     # No inference of token values or validity. Recognize only
                     # unambiguous single HTTP bearer or header API-key scheme.
@@ -593,6 +627,7 @@ def analyze(snapshots):
             lead(call,c,"DSA_REQUIRED_BODY",{"required":True},{"supplied":False},"Required request body is absent.")
         body=c["body"];actual=call["body"]
         if body is not None:
+            if body.get("unverified_constraints"):unknown=True
             if actual is None:unknown=True
             elif call["body_supplied"] or c["body_required"]:
                 for name in body["required"]:
@@ -608,9 +643,14 @@ def analyze(snapshots):
                     if t=="unknown" or et=="unknown" or target.get("unverified_constraints"):unknown=True
                     if t!="unknown" and et!="unknown" and not (t==et or t=="integer" and et=="number" or t=="null" and target.get("nullable")):
                         lead(call,c,"DSA_FIELD_TYPE",{"name":name,"type":et},{"type":t},"Literal JSON property type differs from declared schema.")
+                    if t=="array":
+                        for bound,violates in (("maxItems",lambda n:v["length"]>n),("minItems",lambda n:v["length"]<n)):
+                            if bound in target:
+                                if type(v.get("length")) is not int:unknown=True
+                                elif violates(target[bound]):lead(call,c,"DSA_FIELD_ARRAY_SIZE",{"name":name,bound:target[bound]},{"length":v["length"]},"Literal array size violates declared bound.")
                     if t=="string":
                         for bound,violates in (("maxLength",lambda n:v["length"]>n),("minLength",lambda n:v["length"]<n)):
-                            if bound in target and violates(target[bound]):
+                            if bound in target and type(v.get("length")) is int and violates(target[bound]):
                                 lead(call,c,"DSA_FIELD_LENGTH",{"name":name,bound:target[bound]},{"length":v["length"]},"Literal JSON string violates declared length bound.")
         status="REVIEW_LEADS" if len(findings)>before else "UNRESOLVED" if unknown else "CHECKED_LITERAL_SUBSET"
         checks.append({"call":call["node"],"contract":c["node"],"status":status,"runtime_verified":False,"unsupported_constraints":bool(unknown)})

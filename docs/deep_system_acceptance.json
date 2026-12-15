@@ -16,10 +16,12 @@
     {
       "id": "A2",
       "priority": "P0",
-      "implemented": "Flat contract field/type/length and declared SQL lineage",
+      "implemented": "Flat contract field/type/length and declared SQL lineage; bounded same-document OpenAPI references and array length constraints",
       "tests": [
         "test_deep_system::test_cross_project_contract_and_sarif",
-        "test_deep_system::test_declared_lineage_reuses_existing_cross_layer_analyzer"
+        "test_deep_system::test_declared_lineage_reuses_existing_cross_layer_analyzer",
+        "test_deep_system::test_local_openapi_refs_and_array_bounds_with_unresolved_cycles",
+        "test_deep_system::test_unsupported_schema_constraints_never_mark_literal_subset_checked"
       ],
       "remaining": "Effective migration schema, precision, nullable DTOs, defaults and ORM mappings across real supported dialects.",
       "acceptance_closed": false
@@ -27,10 +29,12 @@
     {
       "id": "A3",
       "priority": "P0",
-      "implemented": "Declared HTTP and event contracts",
+      "implemented": "Declared HTTP and event contracts; bounded same-document OpenAPI references and array length constraints",
       "tests": [
         "test_deep_system::test_deep_declared_broker_contracts_and_ambiguity",
-        "test_deep_system::test_missing_field_positive_and_ambiguous_target"
+        "test_deep_system::test_missing_field_positive_and_ambiguous_target",
+        "test_deep_system::test_local_openapi_refs_and_array_bounds_with_unresolved_cycles",
+        "test_deep_system::test_unsupported_schema_constraints_never_mark_literal_subset_checked"
       ],
       "remaining": "Actual IDL and broker definitions, enum and HTTP response handling, version compatibility.",
       "acceptance_closed": false
@@ -175,11 +179,13 @@
     {
       "id": "F2",
       "priority": "P0",
-      "implemented": "Literal payload and declared producer/consumer checks",
+      "implemented": "Literal payload and declared producer/consumer checks; bounded same-document OpenAPI references and array length constraints",
       "tests": [
         "test_deep_system::test_cross_project_contract_and_sarif",
         "test_deep_system::test_deep_declared_broker_contracts_and_ambiguity",
-        "test_deep_native_adapters::test_real_js_ts_tsx_parser_and_http_integration"
+        "test_deep_native_adapters::test_real_js_ts_tsx_parser_and_http_integration",
+        "test_deep_system::test_local_openapi_refs_and_array_bounds_with_unresolved_cycles",
+        "test_deep_system::test_unsupported_schema_constraints_never_mark_literal_subset_checked"
       ],
       "remaining": "Actual SDK/IDL/webhooks, complete schema constraints, UI props/providers and form binding.",
       "acceptance_closed": false

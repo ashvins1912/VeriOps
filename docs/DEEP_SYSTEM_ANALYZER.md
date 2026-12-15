@@ -79,3 +79,7 @@ The graph verifier now validates graph cardinalities, expected fields, node iden
 ## Resource and deployment declaration review
 
 The bounded runtime pass adds builtin file handle acquisition/return, explicit close after potentially throwing operations, and context-manager/finally negative controls. Escaped handles, complex ownership, locks and DB transaction lifecycle remain unresolved. Selected Compose and single-document Kubernetes declarations produce name-only candidate environment links; no dotenv values, secret contents, external requests or effective service binding proof. Existing perimeter configuration rules are reused for selected configuration sources. Runtime deployment and authorization acceptance remain open.
+
+## Same-document OpenAPI component resolution
+
+The v3 graph schema adds bounded local `components/schemas`, `components/requestBodies` and `components/parameters` references, simple nullable type unions and literal array size review. Remote, recursive, sibling-bearing and unsupported references abstain; unfamiliar schema constraints explicitly block a checked-subset status. Registry v2 snapshots must be regenerated, not silently reused. Full recursive JSON Schema/IDL conformance and runtime serialization are still pending.

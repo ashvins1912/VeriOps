@@ -372,3 +372,31 @@ def test_deployment_names_and_security_configuration():
     assert any(e["kind"]=="DECLARED_ENV_BINDING_CANDIDATE" for e in graph["edges"])
     assert "private-value-not-exported" not in json.dumps(graph)
     assert verify_snapshot(graph)
+
+
+def test_local_openapi_refs_and_array_bounds_with_unresolved_cycles():
+    doc={"openapi":"3.0.3","servers":[{"url":"https://example.test"}],
+         "paths":{"/items":{"post":{"requestBody":{"$ref":"#/components/requestBodies/Request"}}}},
+         "components":{"requestBodies":{"Request":{"required":True,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Body"}}}}},
+                       "schemas":{"Body":{"type":"object","required":["items","label"],"properties":{"items":{"$ref":"#/components/schemas/Items"},"label":{"type":["string","null"]}}},
+                                  "Items":{"type":"array","minItems":2,"maxItems":3}}}}
+    def caller(body):
+        return snap("caller",[("a.py","import requests\nrequests.post('https://example.test/items',json="+body+",timeout=1)\n")])
+    def provider():return snap("provider",[("openapi.json",json.dumps(doc))])
+    result=analyze([caller("{'items':[1], 'label':None}"),provider()])
+    assert {f["rule_id"] for f in result["findings"]}=={"DSA_FIELD_ARRAY_SIZE"}
+    good=analyze([caller("{'items':[1,2], 'label':None}"),provider()])
+    assert good["integration_checks"][0]["status"]=="CHECKED_LITERAL_SUBSET"
+    doc["components"]["schemas"]["Items"]={"$ref":"#/components/schemas/Items"}
+    cycle=analyze([caller("{'items':[1,2], 'label':None}"),provider()])
+    assert cycle["integration_checks"][0]["status"]=="UNRESOLVED"
+    doc["components"]["schemas"]["Items"]={"$ref":"https://untrusted.invalid/schema"}
+    remote=analyze([caller("{'items':[1,2], 'label':None}"),provider()])
+    assert remote["integration_checks"][0]["status"]=="UNRESOLVED"
+
+def test_unsupported_schema_constraints_never_mark_literal_subset_checked():
+    doc={"openapi":"3.0.3","servers":[{"url":"https://example.test"}],
+         "paths":{"/items":{"post":{"requestBody":{"required":True,"content":{"application/json":{"schema":{"type":"object","properties":{"x":{"type":"string"}},"dependentRequired":{"x":["y"]}}}}}}}}}
+    caller=snap("caller",[("a.py","import requests\nrequests.post('https://example.test/items',json={'x':'v'},timeout=1)\n")])
+    result=analyze([caller,snap("provider",[("openapi.json",json.dumps(doc))])])
+    assert result["integration_checks"][0]["status"]=="UNRESOLVED"
