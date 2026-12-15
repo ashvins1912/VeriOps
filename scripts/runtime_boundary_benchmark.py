@@ -187,8 +187,12 @@ def main():
         candidate=asyncio.run(benchmark(revision,executor=pool))
     with ThreadPoolExecutor(max_workers=8,thread_name_prefix="veriops-approval") as pool:
         split=asyncio.run(benchmark(revision,executor=pool,split_fast_path=True))
-    result={**split,"baseline":baseline,"dedicated_pool":candidate,"comparison_scope":"Same closed-loop workload and concurrency limit; separate synthetic runs, not comparable to the prior queued-task load generator or statistical production proof.",
-            "functional_gate":baseline["functional_gate"] and candidate["functional_gate"] and split["functional_gate"]}
+    # Compare a smaller approval executor without skipping signatures, replay,
+    # scope checks or changing the closed-loop request workload.
+    with ThreadPoolExecutor(max_workers=2,thread_name_prefix="veriops-approval-bounded") as pool:
+        bounded=asyncio.run(benchmark(revision,executor=pool,split_fast_path=True))
+    result={**split,"baseline":baseline,"dedicated_pool":candidate,"bounded_approval_pool":bounded,"comparison_scope":"Same closed-loop workload and concurrency limit; separate synthetic runs, not comparable to the prior queued-task load generator or statistical production proof.",
+            "functional_gate":baseline["functional_gate"] and candidate["functional_gate"] and split["functional_gate"] and bounded["functional_gate"]}
     # Bind the exact source tree, not an invented image identity.
     result.pop("artifact_sha256")
     result["source_tree"]=_git("rev-parse","HEAD^{tree}")

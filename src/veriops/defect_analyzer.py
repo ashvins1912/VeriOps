@@ -35,6 +35,35 @@ def _loop_body_nodes(loop):
         yield node
         stack.extend(ast.iter_child_nodes(node))
 
+def _discarded_async_calls(tree):
+    # Reuse the semantic index binding inventory. Abstain from shadowed,
+    # decorated, rebound and dynamically imported function names.
+    from .semantic_index import _module_bindings, _BindingWrites
+    _,safe,wildcard=_module_bindings(tree)
+    if wildcard:return
+    names={n.name:n.lineno for n in tree.body if isinstance(n,ast.AsyncFunctionDef) and n.name in safe}
+    global_writes={name for n in ast.walk(tree) if isinstance(n,ast.Global) for name in n.names}
+    names={name:line for name,line in names.items() if name not in global_writes}
+    def call_name(node):
+        if isinstance(node,ast.Expr) and isinstance(node.value,ast.Call) and isinstance(node.value.func,ast.Name):
+            return node.value.func.id
+    for node in tree.body:
+        name=call_name(node)
+        if name in names and names[name]<node.lineno:yield node
+        if not isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef)):continue
+        writes=_BindingWrites()
+        for child in node.body:writes.visit(child)
+        shadow=set(writes.counts)|{a.arg for a in ast.walk(node.args) if isinstance(a,ast.arg)}
+        # Only the current executable scope; comprehensions and nested
+        # definitions can have different binding rules.
+        stack=list(node.body)
+        while stack:
+            child=stack.pop()
+            if isinstance(child,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef,ast.Lambda,ast.ListComp,ast.SetComp,ast.DictComp,ast.GeneratorExp)):continue
+            name=call_name(child)
+            if name in names and name not in shadow:yield child
+            stack.extend(ast.iter_child_nodes(child))
+
 def analyze_sources(items):
     hits=[]
     seen=set()
@@ -47,10 +76,9 @@ def analyze_sources(items):
         if path.endswith(".py"):
             try:tree=parse_source(source)
             except (SyntaxError,ValueError,RecursionError):continue
-            async_names={n.name for n in tree.body if isinstance(n,ast.AsyncFunctionDef)}
+            for node in _discarded_async_calls(tree):
+                add(path,node.lineno,"DEF-001","Discarded result of a same-module async function call; review missing await or task scheduling.",column=node.col_offset+1)
             for node in ast.walk(tree):
-                if isinstance(node,ast.Expr) and isinstance(node.value,ast.Call) and isinstance(node.value.func,ast.Name) and node.value.func.id in async_names:
-                    add(path,node.lineno,"DEF-001","Discarded result of a same-module async function call; review missing await or task scheduling.")
                 if isinstance(node,ast.ExceptHandler) and len(node.body)==1 and isinstance(node.body[0],ast.Pass):
                     add(path,node.lineno,"DEF-001","Review swallowed exception and expected failure handling.")
                 if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef)):
@@ -70,14 +98,14 @@ def analyze_sources(items):
                         add(path,node.lineno,"DEF-005","Async function mutates global state and suspends; review synchronization and reentrancy.")
                 if isinstance(node,ast.Attribute) and isinstance(node.value,ast.Constant) and node.value.value is None:
                     add(path,node.lineno,"DEF-002","Attribute access on a literal None.")
-        elif path.endswith((".js",".ts",".jsx",".tsx",".java")):
+        elif path.endswith((".js",".ts",".jsx",".tsx",".java",".mjs",".cjs")):
             code=_lexical_code(source)
             for pattern,rule,message in [(r"\bcatch\s*\([^)]*\)\s*\{\s*\}","DEF-001","Review empty catch block."),(r"\bnull\s*\.\s*[A-Za-z_]","DEF-002","Review literal null dereference.")]:
                 for match in re.finditer(pattern,code):add(path,source.count("\n",0,match.start())+1,rule,message,column=match.start()-source.rfind("\n",0,match.start()))
     return redact_data(sorted(hits,key=lambda f:(f['file'],f['line'],f['column'] or 0,f['rule_id'],f['remediation_principle'])))
 
 def defect_audit(root,ref=None):
-    ref,items,skipped=tracked(root,ref,lambda p:p.endswith((".py",".js",".ts",".jsx",".tsx",".java",".sql")))
+    ref,items,skipped=tracked(root,ref,lambda p:p.endswith((".py",".js",".ts",".jsx",".tsx",".java",".mjs",".cjs",".sql")))
     parse_errors=[]
     evaluated=[]
     unsupported=[]
@@ -91,7 +119,13 @@ def defect_audit(root,ref=None):
                 parse_errors.append({"file":path,"reason":"Python source could not be parsed"})
                 continue
         evaluated.append((path,source))
-    return {"revision":ref,"findings":analyze_sources(evaluated),"skipped":skipped,
+    from .unified_findings import defect_target
+    findings=analyze_sources(evaluated)
+    by_path=dict(evaluated)
+    for row in findings:
+        if row["automatic_candidate"] and row["file"] in by_path:
+            row["remediation_target"]=defect_target(ref,row,by_path[row["file"]])
+    return {"revision":ref,"findings":findings,"skipped":skipped,
             "coverage_details":{"evaluated_files":len(evaluated),"parse_errors":parse_errors,
                 "unsupported_files":unsupported,"skipped_files":skipped,
                 "all_selected_sources_evaluated":not bool(skipped or parse_errors or unsupported)},

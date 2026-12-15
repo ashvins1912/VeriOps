@@ -1,7 +1,7 @@
 name: T-02 extended tar migration regression
 on:
   push:
-    branches: [main, hardening/tar8-extended-regression, hardening/release-regression-main]
+    branches: [main, hardening/tar8-extended-regression, hardening/release-regression-main, enhancement/exact-multirule-replay]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:

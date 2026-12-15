@@ -802,7 +802,10 @@ def _execute_claimed(store,job,lease_seconds):
             from .closed_loop import valid_scoped_replay
             replay=proof.get("original_probe_replay")
             result["winner_verified"]=(proof.get("status")=="verified_scoped" and valid_scoped_replay(replay,ref,proof.get("patch_sha256")) and redact_data(replay)==replay)
-            if result["winner_verified"]:result["original_probe_replay"]=replay
+            if result["winner_verified"]:
+                result["original_probe_replay"]=replay
+                from .remediation_receipts import candidate_metadata
+                result["ranked_candidate_metadata"]=candidate_metadata(proof,ref)
             else:result["status"]="blocked"
             if not lost.is_set():
                 store.finish(job,result=result,error=None if result["winner_verified"] else "No scoped candidate verified.")

@@ -26,7 +26,11 @@ from .mutation_checks import check_mutations
 from .remediation_guard import verify_scoped
 from .closed_loop import replay_scoped
 
-def candidates(items):
+def candidates(items,*,ref=None,target=None):
+    from .unified_findings import defect_target
+    from .defect_analyzer import analyze_sources
+    if target is not None and (not isinstance(target,str) or not re.fullmatch(r'[a-f0-9]{64}',target) or not isinstance(ref,str) or not re.fullmatch(r'[a-f0-9]{40}|[a-f0-9]{64}',ref)):
+        raise ValueError('Exact finding and revision required.')
     results=[]
     for path,source in sorted(items):
         if not path.startswith("src/") or not re.fullmatch(r"[A-Za-z0-9_./-]+\.py",path) or redact_secrets(source)!=source:continue
@@ -39,6 +43,9 @@ def candidates(items):
         fn=body[0];pattern=list_default(fn)
         if not pattern or fn.returns or fn.args.args[0].annotation or getattr(fn,"type_params",[]):continue
         name,default,first,value=pattern
+        if target is not None:
+            hits=[r for r in analyze_sources([(path,source)]) if r['rule_id']=='DEF-005' and r['automatic_candidate'] is True]
+            if len(hits)!=1 or defect_target(ref,hits[0],source)!=target:continue
         if type(value) is int and abs(value)>100:continue
         if not source.isascii() or "\t" in source or not source.endswith("\n") or first.col_offset!=4:continue
         lines=source.splitlines(keepends=True)
@@ -104,7 +111,7 @@ sys.exit(0 if first is not second and first==[value] and second==[value] else 17
         finally:
             subprocess.run([*docker,"rm","-f",name],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=15,check=False)
 
-def auto_heal(root,confirm_trusted_code=False,packs=None,ref=None):
+def auto_heal(root,confirm_trusted_code=False,packs=None,ref=None,*,target=None):
     if confirm_trusted_code is not True:raise ValueError("Explicit trusted execution consent required.")
     root=Path(root).resolve();ref=ref or revision(root)
     if not isinstance(ref,str) or not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}",ref) or git(root,"cat-file","-t",ref).strip()!=b"commit":raise ValueError("Committed revision required.")
@@ -112,7 +119,7 @@ def auto_heal(root,confirm_trusted_code=False,packs=None,ref=None):
     if any(re.search(r"(^|/)(?:tests?|e2e|__tests__)/|(?:^|/)test_|_test\.py$|\.test\.|\.spec\.",p,re.I) for p in paths):
         return {"status":"blocked","revision":ref,"reason":"Existing test suite detected; use the full reviewed RED/GREEN recipe."}
     _,items,skipped=tracked(root,ref,lambda p:p.endswith(".py"))
-    options=candidates(items)
+    options=candidates(items,ref=ref,target=target)
     if skipped or not options:return {"status":"blocked","revision":ref,"reason":"No supported complete zero-test reproduction pattern."}
     image=os.environ.get("VERIOPS_HEAL_SANDBOX_IMAGE","")
     if not re.fullmatch(r"sha256:[0-9a-f]{64}",image):
@@ -142,6 +149,7 @@ def auto_heal(root,confirm_trusted_code=False,packs=None,ref=None):
                 if not replay["passed"]:return rejected("original_detector_replay_failed")
                 if sandbox_test(image,changed.decode("utf-8"),option)!=0:return rejected("green_failed")
                 record["gates"].update(green=True,characterization=True)
+                record["replay"]=replay
                 diff=option["diff"]
                 if redact_secrets(diff)!=diff:return rejected("sensitive_patch_blocked")
                 digest=hashlib.sha256(diff.encode()).hexdigest()
@@ -158,7 +166,7 @@ def auto_heal(root,confirm_trusted_code=False,packs=None,ref=None):
     records=[x["record"] for x in outcomes]
     evidence=[{**x["evidence"],"elapsed_ms":x["elapsed_ms"]} for x in outcomes]
     verified=[x["verified"] for x in outcomes if "verified" in x]
-    ranking=rank_candidates(records)
+    ranking=rank_candidates(records,require_verified_replay=True)
     if not ranking["winner"]:return {"status":"blocked","revision":ref,"candidates":evidence,"execution":execution,"ranking":ranking,"reason":"No candidate passed the isolated scoped checks."}
     file,diff,digest=next(v for v in verified if v[2]==ranking["winner"]["patch_sha256"])
     proof=next(x["original_probe_replay"] for x in evidence if x.get("patch_sha256")==digest and x["status"]=="verified_scoped")
@@ -167,10 +175,10 @@ def auto_heal(root,confirm_trusted_code=False,packs=None,ref=None):
     # A UI selection is not authorization to execute, apply or publish.
     selectable=[]
     for row in ranking["ranked"]:
-        target,patch,sha=next(v for v in verified if v[2]==row["patch_sha256"])
+        target_file,patch,sha=next(v for v in verified if v[2]==row["patch_sha256"])
         checked=next(x for x in evidence if x.get("patch_sha256")==sha and x["status"]=="verified_scoped")
         selectable.append({"candidate_id":row["candidate_id"],"defect_id":row["defect_id"],
-            "revision":ref,"file":target,"patch_sha256":sha,"patch":patch,
+            "revision":ref,"file":target_file,"patch_sha256":sha,"patch":patch,
             "original_probe_replay":checked["original_probe_replay"],
             "provenance":manifest(root,ref,packs,patch.encode())})
-    return {"selectable_candidates":selectable,"original_probe_replay":proof,"status":"verified_scoped","revision":ref,"file":file,"provenance":manifest(root,ref,packs,diff.encode()),"patch":diff,"patch_sha256":digest,"candidates":evidence,"execution":execution,"ranking":ranking,"coverage":"Fixed characterization and reproduction for one simple Python function; not a full application regression or semantic approval. Review manually before applying."}
+    return {"remediation_target":target,"selectable_candidates":selectable,"original_probe_replay":proof,"status":"verified_scoped","revision":ref,"file":file,"provenance":manifest(root,ref,packs,diff.encode()),"patch":diff,"patch_sha256":digest,"candidates":evidence,"execution":execution,"ranking":ranking,"coverage":"Fixed characterization and reproduction for one simple Python function; not a full application regression or semantic approval. Review manually before applying."}
