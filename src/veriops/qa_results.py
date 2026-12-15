@@ -224,7 +224,7 @@ def seal(operation,raw,*,expected_revision=None,project_id=None):
     need(expected_revision is None or immutable(expected_revision),"Invalid requested revision.")
     need(type(raw) is dict,"QA result object required.")
     # JSON roundtrip supports legacy tuple arrays without accepting default=str.
-    data=json.loads(json.dumps(redact_data(raw),allow_nan=False))
+    data=redact_data(json.loads(json.dumps(raw,allow_nan=False)))
     _json(data,MAX_REPORT_BYTES-32768)
     fields,limit=CATALOG[operation]
     need(all(k in data for k in fields),"Missing required QA result fields.")

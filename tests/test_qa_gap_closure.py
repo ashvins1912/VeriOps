@@ -162,3 +162,14 @@ def test_invalid_unicode_and_revision_rejected():
         validate_inputs("jira-verify",spec="AC-1: \ud800")
     with pytest.raises(ValueError,match="requested revision"):
         seal("benchmark",benchmark(),expected_revision="main")
+
+
+def test_legacy_tuple_evidence_redacted_after_normalization(monkeypatch):
+    from veriops.qa_results import seal, verify
+    monkeypatch.setenv("VERIOPS_AI_API_KEY","synthetic-credential-not-real")
+    ref="a"*40
+    native={"revision":ref,"findings":[{"rule_id":"DEF-002","evidence":("synthetic-credential-not-real",)}],"coverage_details":{}}
+    envelope=seal("defects",native,expected_revision=ref)
+    assert envelope["result"]["findings"][0]["evidence"]==["[REDACTED]"]
+    assert "synthetic-credential-not-real" not in json.dumps(envelope)
+    assert verify(envelope)

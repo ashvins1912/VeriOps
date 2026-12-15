@@ -116,7 +116,8 @@
       "owner": "Frontend/QA",
       "tests": [
         "tests.test_qa_export_quality::test_actual_report_all_export_formats_and_tamper",
-        "tests.test_qa_export_quality::test_sarif_exact_dedup_and_distinct_columns"
+        "tests.test_qa_export_quality::test_sarif_exact_dedup_and_distinct_columns",
+        "tests.test_qa_gap_closure::test_legacy_tuple_evidence_redacted_after_normalization"
       ],
       "remaining": "All operation export schemas, redaction and format interoperability"
     },
