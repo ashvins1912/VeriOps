@@ -83,3 +83,7 @@ The bounded runtime pass adds builtin file handle acquisition/return, explicit c
 ## Same-document OpenAPI component resolution
 
 The v3 graph schema adds bounded local `components/schemas`, `components/requestBodies` and `components/parameters` references, simple nullable type unions and literal array size review. Remote, recursive, sibling-bearing and unsupported references abstain; unfamiliar schema constraints explicitly block a checked-subset status. Registry v2 snapshots must be regenerated, not silently reused. Full recursive JSON Schema/IDL conformance and runtime serialization are still pending.
+
+## Incremental parse reuse and impact ranking
+
+A bounded request-local Python ParseSession reuses exact-content ASTs across the base and head of CLI diff analysis and across supplementary passes. The graph is still rebuilt with the current revision and all rules re-run; regression tests compare shared-session results with independent full builds. No cross-tenant or persistent source cache is introduced. Reverse impact candidates are ranked by cross-project status and shortest observed graph distance, not a probability or complete transitive risk score. Native incremental parsing, broader graph reuse and historical effects remain open.

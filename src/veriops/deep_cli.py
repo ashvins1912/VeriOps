@@ -1,7 +1,7 @@
 """CLI orchestration. Reuses registered Git checkouts; never fetches implicitly."""
 from pathlib import Path
 from .deep_ingest import archive,directory,committed
-from .deep_system import build_snapshot,analyze,impact,sarif
+from .deep_system import build_snapshot,analyze,impact,sarif,ParseSession
 from .deep_registry import KnowledgeRegistry
 
 def run(args):
@@ -16,7 +16,8 @@ def run(args):
     else:
         items,skipped=directory(args.directory);root=None;ref=None;kind="directory"
     if kind!="git" and (args.revision or args.base):raise ValueError("Revision and base require a committed Git checkout.")
-    snapshot=build_snapshot(args.project or args.name,items,skipped,kind,ref)
+    session=ParseSession()
+    snapshot=build_snapshot(args.project or args.name,items,skipped,kind,ref,parse_session=session)
     if args.knowledge_registry and (root is not None or args.directory):
         source_root=Path(root if root is not None else args.directory).resolve()
         if Path(args.knowledge_registry).resolve().is_relative_to(source_root):raise ValueError("Knowledge registry must be outside analyzed source.")
@@ -31,8 +32,8 @@ def run(args):
     report=analyze([snapshot,*peers])
     if args.base:
         old_ref,old_items,old_skipped=committed(root,args.base)
-        old=build_snapshot(snapshot["project"],old_items,old_skipped,"git",old_ref)
-        report={"analysis":report,"impact":impact(old,snapshot,peers)}
+        old=build_snapshot(snapshot["project"],old_items,old_skipped,"git",old_ref,parse_session=session)
+        report={"analysis":report,"impact":impact(old,snapshot,peers),"parse_reuse":{"python_parses":session.parses,"python_reuses":session.reuses,"scope":"request_local_exact_content_only"}}
     if registry:registry.put(snapshot)
     if args.format=="sarif":
         if args.base:raise ValueError("Use JSON for combined diff impact and analysis.")

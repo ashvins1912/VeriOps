@@ -89,7 +89,7 @@ def schema_summary(s,doc):
     if not isinstance(s,dict) or any(k in s for k in ("oneOf","anyOf","allOf","not","$dynamicRef","if","then","else")):
         return {"type":"unknown","complex":True}
     t=s.get("type","unknown");nullable=s.get("nullable") is True
-    if type(t) is list and len(t)==2 and all(type(v) is str for v in t) and "null" in t:
+    if str(doc.get("openapi","")).startswith("3.1.") and type(t) is list and len(t)==2 and all(type(v) is str for v in t) and "null" in t:
         t=next(v for v in t if v!="null") if t.count("null")==1 else "unknown";nullable=True
     if type(t) is not str or t not in {"string","integer","number","boolean","array","object","null"}:t="unknown"
     out={"type":t,"nullable":nullable}
@@ -154,9 +154,29 @@ def ts_fields(node,data):
     return {k:ts_literal(v,data) for k,v in values.items()} if values is not None else None
 def ts_args(node):
     return [n for n in node.named_children if n.type!="comment"] if node is not None else []
+class ParseSession:
+    """Bounded in-memory Python AST reuse for one authorized analysis session.
+
+    Not a persistent/shared cache. Only exact source hashes are reused.
+    Rebuild all revision-bound graph nodes, edges and rule evidence.
+    """
+    def __init__(self):
+        self._trees={};self._nodes=0;self.parses=0;self.reuses=0
+    def parse(self,source):
+        key=hashlib.sha256(source.encode("utf-8")).hexdigest()
+        if key in self._trees:
+            self.reuses+=1
+            return self._trees[key]
+        tree=ast.parse(source);self.parses+=1
+        count=sum(1 for _ in ast.walk(tree))
+        if count<=20000 and len(self._trees)<1500 and self._nodes+count<=100000:
+            self._trees[key]=tree;self._nodes+=count
+        return tree
+
 class Builder:
-    def __init__(self,project,revision):
+    def __init__(self,project,revision,parse_session=None):
         self.project=ident(project);self.revision=revision
+        self.parse_session=parse_session if parse_session is not None else ParseSession()
         if type(revision) is not str or not SHA.fullmatch(revision):raise ValueError("Invalid source revision.")
         self.nodes={};self.edges=set();self.calls=[];self.contracts=[];self.findings=[];self.coverage=[];self.files={};self.omitted=0;self.service_contracts=[];self.function_summaries=[];self.file_nodes={};self.python_modules=defaultdict(list);self.python_symbols={};self.pending_calls=[]
     def node(self,kind,path,line=None,column=None,**attrs):
@@ -268,7 +288,7 @@ class Builder:
                 if re.fullmatch(r"height\s*:\s*100vh",value,re.I) and not has_dvh:
                     self.finding("DSA_CSS_VIEWPORT_HEIGHT",where,"100vh without a local 100dvh declaration; mobile viewport behavior requires browser verification.")
     def python(self,path,source,file_id):
-        try:tree=ast.parse(source)
+        try:tree=self.parse_session.parse(source)
         except (SyntaxError,ValueError,RecursionError):self.gap(path,"parser","syntax_errors");return
         stack=[(tree,file_id,())]; mapping={}
         # Bounded AST; never serialize literal values or arbitrary source.
@@ -416,6 +436,7 @@ class Builder:
             if not isinstance(exc,yaml.YAMLError):raise
             self.gap(path,"contract","invalid_yaml");return
         if "openapi" not in doc:return
+        if type(doc["openapi"]) is not str or not re.fullmatch(r"3\.[01]\.\d+",doc["openapi"]):self.gap(path,"contract","unsupported_openapi_version");return
         if not isinstance(doc.get("paths"),dict):self.gap(path,"contract","paths_unavailable");return
         for route,methods in sorted(doc["paths"].items(),key=lambda p:str(p[0])):
             if type(route) is not str or not route.startswith("/") or not isinstance(methods,dict):continue
@@ -497,7 +518,7 @@ class Builder:
         if len(canonical(body))>MAX_REPORT:raise ValueError("Graph exceeds serialized size budget.")
         return {**body,"snapshot_sha256":digest(body)}
 
-def build_snapshot(project,items,skipped,source_kind,revision=None):
+def build_snapshot(project,items,skipped,source_kind,revision=None,*,parse_session=None):
     if source_kind not in {"git","archive","directory"}:raise ValueError("Invalid source kind.")
     if source_kind=="git" and revision is None:raise ValueError("Commit required.")
     from .deep_ingest import MAX_FILES,MAX_FILE,MAX_BYTES
@@ -511,7 +532,7 @@ def build_snapshot(project,items,skipped,source_kind,revision=None):
         if size>MAX_FILE or total>MAX_BYTES or "\x00" in source:raise ValueError("Graph source exceeds input bounds.")
         validated.append((path,source))
     validated.sort()
-    return Builder(project,revision or snapshot_identity(validated,skipped)).build(validated,skipped,source_kind)
+    return Builder(project,revision or snapshot_identity(validated,skipped),parse_session).build(validated,skipped,source_kind)
 
 def verify_snapshot(snapshot):
     """Check internal identity and graph invariants, not independent truth."""
@@ -690,7 +711,7 @@ def impact(old,new,peers=()):
     verify_snapshot(old);verify_snapshot(new)
     if old["project"]!=new["project"]:raise ValueError("Compare revisions of the same project.")
     changed=sorted(p for p in old["files"].keys()|new["files"].keys() if old["files"].get(p)!=new["files"].get(p))
-    affected=set()
+    affected=set();distances={}
     for version in (old,new):
         graphs=[version,*peers];report=analyze(graphs)
         nodes={n["id"]:n for g in graphs for n in g["nodes"]}
@@ -701,16 +722,20 @@ def impact(old,new,peers=()):
             for e in g["edges"]:
                 if e["kind"] in {"AST_CHILD","DECLARES","DIRECT_CALL_CANDIDATE"}:reverse[e["to"]].add(e["from"])
         todo=deque((n["id"],0) for n in version["nodes"] if n["location"]["file"] in changed)
-        seen=set()
+        queued={key for key,_ in todo};seen=set()
         while todo:
             key,depth=todo.popleft()
             if key in seen:continue
             seen.add(key)
             n=nodes[key];where=n["location"]
-            if where["project"]!=version["project"] or where["file"] not in changed:affected.add((where["project"],where["file"]))
-            todo.extend((v,depth+1) for v in reverse[key] if v not in seen)
+            if where["project"]!=version["project"] or where["file"] not in changed:
+                identity=(where["project"],where["file"]);affected.add(identity)
+                distances[identity]=min(depth,distances.get(identity,depth))
+            for v in sorted(reverse[key]):
+                if v not in queued:queued.add(v);todo.append((v,depth+1))
     from .deep_passes import compare_functions
-    return {"function_changes":compare_functions(old,new),"project":new["project"],"base":old["revision"],"revision":new["revision"],"changed_files":changed,"affected_local_files":[f for p,f in sorted(affected) if p==new["project"]],"affected_peer_files":[{"project":p,"file":f} for p,f in sorted(affected) if p!=new["project"]],"full_regression_required":True,"complete":False}
+    ranked=[{"project":p,"file":f,"graph_distance":distances[(p,f)],"cross_project":p!=new["project"],"rank":i+1} for i,(p,f) in enumerate(sorted(affected,key=lambda k:(k[0]==new["project"],distances[k],k)))]
+    return {"ranked_impact_candidates":ranked,"ranking_scope":"Cross-project candidates first, then shortest observed reverse graph distance. Not a calibrated risk score.","function_changes":compare_functions(old,new),"project":new["project"],"base":old["revision"],"revision":new["revision"],"changed_files":changed,"affected_local_files":[f for p,f in sorted(affected) if p==new["project"]],"affected_peer_files":[{"project":p,"file":f} for p,f in sorted(affected) if p!=new["project"]],"full_regression_required":True,"complete":False}
 
 
 def committed_report(root,ref):

@@ -28,7 +28,7 @@ def own_nodes(fn):
         stack.extend(reversed(list(ast.iter_child_nodes(n))))
 
 def python_pass(b,path,source,env):
-    try:tree=ast.parse(source)
+    try:tree=b.parse_session.parse(source)
     except (ValueError,SyntaxError,RecursionError):return
     from .semantic_index import _module_bindings
     counts,_,wildcard=_module_bindings(tree)

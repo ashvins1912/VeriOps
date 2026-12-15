@@ -4,11 +4,12 @@
     {
       "id": "A1",
       "priority": "P0",
-      "implemented": "Declared cross-layer mapping and direct call candidates",
+      "implemented": "Declared cross-layer mapping and direct call candidates; request-local exact-content Python parse reuse and full graph parity regression",
       "tests": [
         "test_deep_system::test_declared_lineage_reuses_existing_cross_layer_analyzer",
         "test_deep_system::test_direct_call_and_local_def_use_graph",
-        "test_deep_native_adapters::test_real_js_ts_tsx_parser_and_http_integration"
+        "test_deep_native_adapters::test_real_js_ts_tsx_parser_and_http_integration",
+        "test_deep_system::test_request_local_python_parse_reuse_and_full_graph_parity"
       ],
       "remaining": "Binding-aware interprocedural controller/service/ORM/DB dataflow across supported frameworks and dynamic call abstentions.",
       "acceptance_closed": false
@@ -74,10 +75,11 @@
     {
       "id": "C1",
       "priority": "P0",
-      "implemented": "Reverse file and direct call impact",
+      "implemented": "Reverse file and direct call impact; request-local exact-content Python parse reuse and full graph parity regression",
       "tests": [
         "test_deep_system::test_diff_reverse_http_impact",
-        "test_deep_system::test_direct_call_and_local_def_use_graph"
+        "test_deep_system::test_direct_call_and_local_def_use_graph",
+        "test_deep_system::test_request_local_python_parse_reuse_and_full_graph_parity"
       ],
       "remaining": "Incremental full parity, complete supported reverse dependencies, ranked function-level blast radius.",
       "acceptance_closed": false

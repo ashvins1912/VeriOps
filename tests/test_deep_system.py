@@ -375,7 +375,7 @@ def test_deployment_names_and_security_configuration():
 
 
 def test_local_openapi_refs_and_array_bounds_with_unresolved_cycles():
-    doc={"openapi":"3.0.3","servers":[{"url":"https://example.test"}],
+    doc={"openapi":"3.1.0","servers":[{"url":"https://example.test"}],
          "paths":{"/items":{"post":{"requestBody":{"$ref":"#/components/requestBodies/Request"}}}},
          "components":{"requestBodies":{"Request":{"required":True,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Body"}}}}},
                        "schemas":{"Body":{"type":"object","required":["items","label"],"properties":{"items":{"$ref":"#/components/schemas/Items"},"label":{"type":["string","null"]}}},
@@ -400,3 +400,20 @@ def test_unsupported_schema_constraints_never_mark_literal_subset_checked():
     caller=snap("caller",[("a.py","import requests\nrequests.post('https://example.test/items',json={'x':'v'},timeout=1)\n")])
     result=analyze([caller,snap("provider",[("openapi.json",json.dumps(doc))])])
     assert result["integration_checks"][0]["status"]=="UNRESOLVED"
+
+
+def test_request_local_python_parse_reuse_and_full_graph_parity():
+    from veriops.deep_system import ParseSession
+    before=[("a.py","def f():\n    return 1\n"),("b.py","from a import f\ndef call():\n    return f()\n")]
+    after=[("a.py","def f():\n    return 2\n"),before[1]]
+    session=ParseSession()
+    old=build_snapshot("app",before,0,"git","a"*40,parse_session=session)
+    new=build_snapshot("app",after,0,"git","b"*40,parse_session=session)
+    assert session.parses==3 and session.reuses>=5
+    assert old==build_snapshot("app",before,0,"git","a"*40)
+    assert new==build_snapshot("app",after,0,"git","b"*40)
+    result=impact(old,new)
+    assert result["affected_local_files"]==["b.py"]
+    assert result["ranked_impact_candidates"][0]["file"]=="b.py"
+    assert result["ranked_impact_candidates"][0]["rank"]==1
+    assert result["complete"] is False
