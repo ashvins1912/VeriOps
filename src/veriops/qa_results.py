@@ -91,7 +91,7 @@ def metrics(op,data):
         need(data.get("production_approved") is False and type(data["command"]) is str and data["command"] in SCHEMAS and type(data["result"]) is dict and (data["gate_passed"] is None or type(data["gate_passed"]) is bool),"Invalid reviewed command claims.")
         need(type(data["plan_sha256"]) is str and HASH.fullmatch(data["plan_sha256"]) and type(data["input_sha256"]) is dict and all(type(v) is str and HASH.fullmatch(v) for v in data["input_sha256"].values()),"Invalid input digest binding.")
         key={"ci-check":"passed","verify-provenance":"valid","benchmark":"passed","candidate-benchmark":"passed","performance-acceptance":"passed","deep-benchmark":"observed_thresholds_met","deep-doctor":"bundled_ready","scale-profile":"full_scan_equivalent","state-recovery-drill":"valid","state-backup":"valid"}.get(data["command"])
-        need(data["gate_passed"] is (data["result"].get(key) if key else None),"Reviewed command gate mismatch.")
+        need((type(data["result"].get(key)) is bool and data["gate_passed"] is data["result"][key]) if key else data["gate_passed"] is None,"Reviewed command gate mismatch.")
 
     if op=="deep-runtime":
         from .deep_system import digest as graph_digest

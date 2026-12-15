@@ -677,7 +677,10 @@ SELECT * FROM items WHERE x IS NULL;
     assert {r["rule_id"] for r in core["findings"] if r["analyzer"]=="defect"}=={r["rule_id"] for r in rows}
     assert not core["complete_for_core_scope"]
     graph=build_snapshot("sql-app",[("db/schema.sql",sql)],0,"directory")
-    assert {r["rule_id"] for r in graph["findings"] if r["rule_id"].startswith("SQL-DEF-")}=={r["rule_id"] for r in rows}
+    verify_snapshot(graph)
+    assert {r["rule_id"]:r["severity"] for r in analyze([graph])["findings"] if r["rule_id"].startswith("SQL-DEF-")}=={r["rule_id"]:r["severity"] for r in rows}
+    from veriops.deep_system import committed_report
+    assert verify(seal("deep-system",committed_report(root,ref),expected_revision=ref))
 
 
 def test_sql_benchmark_positive_negative_and_complex_abstention(tmp_path):

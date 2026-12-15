@@ -594,7 +594,9 @@ def verify_snapshot(snapshot):
         seen=set()
         for row in snapshot["findings"]:
             need(type(row) is dict and row.get("runtime_verified") is False and row.get("patch") is None)
-            need(type(row.get("rule_id")) is str and row["rule_id"].startswith("DSA_") and type(row.get("message")) is str)
+            from .sql_defects import RULES as SQL_RULES
+            need(type(row.get("rule_id")) is str and (row["rule_id"].startswith("DSA_") or row["rule_id"] in SQL_RULES) and type(row.get("message")) is str)
+            if row["rule_id"] in SQL_RULES:need(row.get("severity")==SQL_RULES[row["rule_id"]][0])
             fid=row.get("finding_id");need(hex64(fid) and fid not in seen and fid==digest({k:v for k,v in row.items() if k!="finding_id"}));seen.add(fid)
             coord(row["location"]);need(type(row["steps"]) is list and 1<=len(row["steps"])<=1000)
             for step in row["steps"]:coord(step)
