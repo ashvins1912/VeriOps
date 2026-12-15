@@ -14,6 +14,7 @@ from .security import redact_data
 REV=re.compile(r"[a-f0-9]{40}|[a-f0-9]{64}")
 # Required native fields and the actual limits of each supported operation.
 CATALOG={
+ "reviewed-command":(("revision","plan_sha256","command","input_sha256","parameters","gate_passed","result","evidence_sha256"),"Host-reviewed typed operation; no independent production certification."),
  "deep-runtime":(("revision","source_report_sha256","plan_sha256","image","adapter","finding_ids","expected_test_ids","runtime_status","evidence","evidence_sha256","full_integration_verified"),"Reviewed offline execution only; no production approval or proof of all integrations."),
  "deep-workspace":(("findings","integration_checks","integration_links","graph_counts","snapshots","revisions","workspace_id","report_sha256"),"Bounded cross-project static graph; no application runtime execution."),
  "deep-system":(("findings","integration_checks","integration_links","graph_counts","snapshots","report_sha256"),"Bounded static graph and declared contract checks; no full integration or runtime verification."),
@@ -83,6 +84,15 @@ def native_revision(op,data,expected):
     return actual
 
 def metrics(op,data):
+    if op=="reviewed-command":
+        from .deep_system import digest as graph_digest
+        from .reviewed_commands import SCHEMAS,HASH
+        need(data["evidence_sha256"]==graph_digest({k:v for k,v in data.items() if k!="evidence_sha256"}),"Reviewed command evidence digest mismatch.")
+        need(data.get("production_approved") is False and type(data["command"]) is str and data["command"] in SCHEMAS and type(data["result"]) is dict and (data["gate_passed"] is None or type(data["gate_passed"]) is bool),"Invalid reviewed command claims.")
+        need(type(data["plan_sha256"]) is str and HASH.fullmatch(data["plan_sha256"]) and type(data["input_sha256"]) is dict and all(type(v) is str and HASH.fullmatch(v) for v in data["input_sha256"].values()),"Invalid input digest binding.")
+        key={"ci-check":"passed","verify-provenance":"valid","benchmark":"passed","candidate-benchmark":"passed","performance-acceptance":"passed","deep-benchmark":"observed_thresholds_met","deep-doctor":"bundled_ready","scale-profile":"full_scan_equivalent","state-recovery-drill":"valid"}.get(data["command"])
+        need(data["gate_passed"] is (data["result"].get(key) if key else None),"Reviewed command gate mismatch.")
+
     if op=="deep-runtime":
         from .deep_system import digest as graph_digest
         need(data.get("evidence_sha256")==graph_digest({k:v for k,v in data.items() if k!="evidence_sha256"}),"Runtime evidence digest mismatch.")
@@ -200,6 +210,7 @@ def metrics(op,data):
     if op=="contract-diff":need(data["compatibility_proven"] is False,"Unsupported compatibility claim.")
 
 def coverage(op,data):
+    if op=="reviewed-command":return [],"BOUNDED_REVIEW_ONLY"
     if op=="deep-runtime":return [{"field":"full_integration_verified","value":False,"incomplete":True}],"PARTIAL"
     observations=[]
     scopes=[("",data)]
@@ -284,7 +295,7 @@ def seal(operation,raw,*,expected_revision=None,project_id=None):
     body={"schema_version":1,"operation":operation,"project_id":project_id,
           "requested_revision":expected_revision,"observed_revision":actual,
           "observed_at":datetime.now(timezone.utc).isoformat(),
-          "scope":"REVIEWED_OFFLINE_RUNTIME" if operation=="deep-runtime" else "SYNTHETIC" if operation in SYNTHETIC else "AUTHORIZED_HTTP" if operation in ACTIVE else "HISTORY" if operation in UNBOUND else "WORKSPACE" if operation in MULTI else "COMMITTED_SOURCE",
+          "scope":"REVIEWED_TYPED_OPERATION" if operation=="reviewed-command" else "REVIEWED_OFFLINE_RUNTIME" if operation=="deep-runtime" else "SYNTHETIC" if operation in SYNTHETIC else "AUTHORIZED_HTTP" if operation in ACTIVE else "HISTORY" if operation in UNBOUND else "WORKSPACE" if operation in MULTI else "COMMITTED_SOURCE",
           "validation_status":"CONTRACT_VALIDATED","coverage_status":status,"required_fields":list(fields),
           "coverage_observations":observations,"record_counts":summary,"result_quality":result_quality(data),"limitations":limit,
           "report_sha256":digest(data),"production_approved":False,"independently_verified":False}

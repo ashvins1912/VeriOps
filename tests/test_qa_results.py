@@ -9,7 +9,7 @@ from veriops.projects import ProjectRegistry
 from veriops.assurance_models import digest
 
 def test_operation_catalog_complete():
-    assert set(CATALOG)==(set(OPERATIONS)|set(KINDS)-{"project-profile","remove-workspace"}|{"deep-runtime"})
+    assert set(CATALOG)==(set(OPERATIONS)|set(KINDS)-{"project-profile","remove-workspace"}|{"deep-runtime","reviewed-command"})
 
 def test_benchmark_recomputed_not_merely_hashed():
     native=benchmark()

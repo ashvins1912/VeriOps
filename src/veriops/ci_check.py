@@ -4,12 +4,13 @@ from pathlib import Path
 import re
 from .projects import git,inventory,revision
 
-def ci_check(root,base=None,fail_on="BLOCKER,HIGH"):
+def ci_check(root,base=None,fail_on="BLOCKER,HIGH",*,ref=None):
     root=Path(root).resolve()
     levels=set(fail_on.split(","))
     if not levels or levels-{"BLOCKER","HIGH","MEDIUM"}:
         raise ValueError("Invalid severity threshold.")
-    head=revision(root)
+    head=ref or revision(root)
+    if ref is not None and (type(ref) is not str or not re.fullmatch(r"[a-f0-9]{40}",ref) or git(root,"cat-file","-t",ref).strip()!=b"commit"):raise ValueError("Immutable revision required.")
     configured=base or os.environ.get("CI_MERGE_REQUEST_DIFF_BASE_SHA")
     if not configured and os.environ.get("GITHUB_BASE_REF"):
         configured="refs/remotes/origin/"+os.environ["GITHUB_BASE_REF"]

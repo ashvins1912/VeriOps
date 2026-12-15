@@ -141,7 +141,14 @@ class AuditStore:
                     verify(result['runtime_evidence'],operation='deep-runtime',revision=result['baseline_ref'],project_id=result['project_id'])
                 except (ValueError,KeyError,TypeError):result.update(status='blocked',runtime_evidence=None,error='Invalid stored runtime evidence.')
             if result.get('mode')=='runtime' and result['status']=='scanned' and not result.get('runtime_evidence'):result.update(status='blocked',error='Runtime evidence missing.')
-            if result['status']=='scanned' and result.get('mode')!='runtime' and not isinstance(result.get('after'),dict):
+            if result.get('mode')=='reviewed-command' and result['status']!='running':
+                try:
+                    from .qa_results import verify
+                    envelope=result['command_evidence']
+                    verify(envelope,operation='reviewed-command',revision=result['baseline_ref'],project_id=result['project_id'])
+                    if envelope['result']['plan_sha256']!=result['plan_id']:raise ValueError('Plan mismatch.')
+                except (ValueError,KeyError,TypeError):result.update(status='blocked',command_evidence=None,error='Reviewed command evidence missing or invalid.')
+            if result['status']=='scanned' and result.get('mode') not in {'runtime','reviewed-command'} and not isinstance(result.get('after'),dict):
                 result['status']='blocked'
                 result['error']='Scan evidence missing or invalid; rerun discovery.'
             if result.get('mode','').startswith('propose_') and result['status'] != 'running':
@@ -217,6 +224,36 @@ class AuditStore:
             result=execute(current["root"],record["project_id"],record["baseline_ref"],record["plan_id"])
             self._progress(record,"report")
             final={**record,"status":"scanned" if result["runtime_status"]=="PASSED_REVIEWED_SUITE" else "blocked","runtime_evidence":seal("deep-runtime",result,expected_revision=record["baseline_ref"],project_id=record["project_id"])}
+        except Exception:pass
+        finally:self._finish_run(record,final)
+
+    def start_reviewed_command(self,body):
+        if type(body) is not dict or set(body)!={"project_id","revision","plan_id","confirm_reviewed"} or body["confirm_reviewed"] is not True:raise ValueError("Reviewed command selection and consent required.")
+        with self.lock:
+            if self.is_busy():raise RuntimeError("An audit is already running.")
+            project=self.registry.get(body["project_id"]);ref=body["revision"]
+            if ref!=revision(project["root"]):raise ValueError("Refresh project revision.")
+            from .reviewed_commands import approved
+            _,plan=approved(body["project_id"],body["plan_id"],ref)
+            run_id=uuid4().hex;folder=self.directory/run_id;folder.mkdir()
+            record={"id":run_id,"recipe":body["project_id"],"project_id":body["project_id"],"mode":"reviewed-command","status":"running","created_at":now(),"owner_pid":os.getpid(),"owner_identity":inspect_owner(os.getpid())[1],"baseline_ref":ref,"plan_id":body["plan_id"],"command":plan["command"],"progress":initial("reviewed-command")}
+            try:self._save(record)
+            except Exception:folder.rmdir();raise
+            self._launch(record,self._run_reviewed_command,(record,project))
+            return record
+
+    def _run_reviewed_command(self,record,project):
+        final={**record,"status":"blocked","error":"Reviewed command unavailable or evidence invalid."}
+        try:
+            self._progress(record,"prepare")
+            current=self.registry.get(record["project_id"])
+            if current["root"]!=project["root"] or revision(current["root"])!=record["baseline_ref"]:raise ValueError("Project changed.")
+            self._progress(record,"command_suite")
+            from .reviewed_commands import execute
+            from .qa_results import seal
+            report=execute(current["root"],record["project_id"],record["baseline_ref"],record["plan_id"])
+            self._progress(record,"report")
+            final={**record,"status":"blocked" if report["gate_passed"] is False else "scanned","command_evidence":seal("reviewed-command",report,expected_revision=record["baseline_ref"],project_id=record["project_id"])}
         except Exception:pass
         finally:self._finish_run(record,final)
 
@@ -522,6 +559,12 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
                     self.send_data(200,providers())
                 except ValueError:
                     self.error(503,'Invalid Git host configuration.')
+            elif path == '/api/command-plans':
+                try:
+                    project=store.registry.get(project_id)
+                    from .reviewed_commands import listing
+                    self.send_data(200,{**listing(project_id,revision(project["root"])),"can_execute":access.permits(role,"run")})
+                except (ValueError,OSError,subprocess.SubprocessError):self.error(400,"Reviewed command catalog unavailable.")
             elif path == '/api/runtime-plans':
                 query=parse_qs(urlsplit(self.path).query)
                 try:
@@ -722,7 +765,7 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
             match=re.fullmatch(r'/api/projects/([A-Za-z0-9][A-Za-z0-9._-]{0,62})/(sync|authorize-execution|scaffold-recipe)',self.path)
             if match:
                 return self.git_request(match[2],match[1])
-            if self.path not in ('/api/runs','/api/proposals','/api/guardrail/audit-diff','/api/runtime-runs'):
+            if self.path not in ('/api/runs','/api/proposals','/api/guardrail/audit-diff','/api/runtime-runs','/api/command-runs'):
                 return self.error(404, 'Not found.')
             if self.headers.get_content_type() != 'application/json':
                 return self.error(415, 'JSON required.')
@@ -749,6 +792,11 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
                         finally:
                             store.state.end_operation(store.namespace,owner)
                     self.send_data(200,result)
+                    return
+                if self.path == '/api/command-runs':
+                    try:self.send_data(202,store.start_reviewed_command(body))
+                    except (ValueError,TypeError,OSError):self.error(400,'Select an approved command and confirm the reviewed inputs.')
+                    except RuntimeError:self.error(409,'An audit is already running.')
                     return
                 if self.path == '/api/runtime-runs':
                     try:self.send_data(202,store.start_runtime(body))

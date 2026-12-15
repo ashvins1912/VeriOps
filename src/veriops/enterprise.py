@@ -167,7 +167,7 @@ def public_run(row):
             from .qa_results import verify
             try:
                 verify(stored,operation=row["operation"],revision=None if row["operation"]=="deep-workspace" else row["revision"],project_id=row["project_id"])
-                if row["operation"]=="deep-runtime" and stored["result"]["plan_sha256"]!=row["qa_input"]["plan_id"]:raise ValueError("Runtime plan mismatch.")
+                if row["operation"] in {"deep-runtime","reviewed-command"} and stored["result"]["plan_sha256"]!=row["qa_input"]["plan_id"]:raise ValueError("Runtime plan mismatch.")
                 if row["operation"]=="deep-workspace":
                     scope=row["qa_input"]
                     if stored["result"]["revisions"]!=scope["revisions"] or stored["result"]["workspace_id"]!=scope["workspace_id"] or stored["result"]["workspace_version"]!=scope["version"]:raise ValueError("Workspace scope mismatch.")
@@ -600,6 +600,8 @@ class Store:
             refs=qa_input["revisions"]
             if type(qa_input["workspace_id"]) is not str or not re.fullmatch(r"[a-f0-9]{32}",qa_input["workspace_id"]) or type(qa_input["version"]) is not int or not 1<=qa_input["version"]<2147483647 or type(refs) is not dict or not 1<=len(refs)<=16 or not all(type(k) is str and re.fullmatch(r"[a-f0-9]{32}",k) and type(v) is str and SHA.fullmatch(v) for k,v in refs.items()):raise ValueError("Invalid workspace selection.")
             if project!=min(refs) or ref!=refs[project]:raise ValueError("Invalid workspace run anchor.")
+        elif kind=="qa" and operation=="reviewed-command":
+            if type(qa_input) is not dict or set(qa_input)!={"plan_id","confirm_reviewed"} or qa_input["confirm_reviewed"] is not True or type(qa_input["plan_id"]) is not str or not re.fullmatch(r"[a-f0-9]{64}",qa_input["plan_id"]):raise ValueError("Approved command plan and consent required.")
         elif kind=="qa" and operation=="deep-runtime":
             if type(qa_input) is not dict or set(qa_input)!={"plan_id","confirm_isolated"} or qa_input["confirm_isolated"] is not True or type(qa_input["plan_id"]) is not str or not re.fullmatch(r"[a-f0-9]{64}",qa_input["plan_id"]):raise ValueError("Reviewed runtime plan and explicit consent required.")
         elif kind=="qa":
@@ -630,6 +632,10 @@ class Store:
                 from .runtime_plans import approved
                 try:approved(project,qa_input["plan_id"],ref,tenant)
                 except (ValueError,OSError):raise Conflict("Reviewed runtime approval unavailable.") from None
+            if kind=="qa" and operation=="reviewed-command":
+                from .reviewed_commands import approved
+                try:approved(project,qa_input["plan_id"],ref,tenant)
+                except (ValueError,OSError):raise Conflict("Reviewed command approval unavailable.") from None
             epoch=None
             if kind=="candidate":
                 image=candidate_image()
@@ -827,6 +833,10 @@ class Store:
     def finish(self,job,result=None,error=None):
         state="scanned" if result is not None and error is None else "blocked"
         with self.connect() as conn:
+            if job.get("operation")=="reviewed-command" and result is not None:
+                from .reviewed_commands import approved
+                try:approved(job["project_id"],job["qa_input"]["plan_id"],job["revision"],job["tenant_id"])
+                except (ValueError,OSError):state="blocked";result=None;error="Reviewed command approval revoked; result discarded."
             if job.get("operation")=="deep-runtime" and result is not None:
                 from .runtime_plans import approved
                 try:approved(job["project_id"],job["qa_input"]["plan_id"],job["revision"],job["tenant_id"])
@@ -918,14 +928,17 @@ def _execute_claimed(store,job,lease_seconds):
                 result=seal("deep-workspace",report,project_id=job["project_id"])
                 # Recheck membership and archive state after analysis.
                 store.workspace_sources(job["tenant_id"],inputs)
+            elif job["operation"]=="reviewed-command":
+                from .reviewed_commands import execute
+                result=seal("reviewed-command",execute(root,job["project_id"],ref,inputs["plan_id"],job["tenant_id"]),expected_revision=ref,project_id=job["project_id"])
             elif job["operation"]=="deep-runtime":
                 from .runtime_plans import execute
                 result=seal("deep-runtime",execute(root,job["project_id"],ref,inputs["plan_id"],job["tenant_id"]),expected_revision=ref,project_id=job["project_id"])
             else:result=seal(job["operation"],run(root,ref,job["operation"],inputs["base"],inputs["spec"]),expected_revision=ref,project_id=job["project_id"])
             if len(json.dumps(result).encode())>4*1024*1024:raise ValueError("QA evidence exceeds export budget.")
             if not lost.is_set():
-                failed=job["operation"]=="deep-runtime" and result["result"]["runtime_status"]!="PASSED_REVIEWED_SUITE"
-                store.finish(job,result=result,error="Reviewed runtime suite failed or was incomplete." if failed else None)
+                failed=(job["operation"]=="deep-runtime" and result["result"]["runtime_status"]!="PASSED_REVIEWED_SUITE") or (job["operation"]=="reviewed-command" and result["result"]["gate_passed"] is False)
+                store.finish(job,result=result,error="Reviewed operation did not pass its gate." if failed else None)
         else:
             result=inventory(root,ref)
             if not lost.is_set():store.finish(job,result=result)
@@ -964,6 +977,13 @@ class RemoteImportRequest(BaseModel):
     url:str=Field(min_length=1,max_length=2048)
     branch:str=Field(min_length=1,max_length=128)
     access_token:str|None=Field(default=None,max_length=4096)
+
+class ReviewedCommandRequest(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    project_id:str=Field(pattern=r"^[a-f0-9]{32}$")
+    revision:str=Field(pattern=r"^[a-f0-9]{40}$")
+    plan_id:str=Field(pattern=r"^[a-f0-9]{64}$")
+    confirm_reviewed:bool=Field(strict=True)
 
 class RuntimeRequest(BaseModel):
     model_config=ConfigDict(extra="forbid")
@@ -1127,6 +1147,23 @@ def create_app(store,webhook_secret=None,dist=None):
     def queue_workspace(ident:str,body:WorkspaceAnalysisRequest,idempotency_key:Annotated[str,Header(min_length=1,max_length=100)],p=Depends(operator)):
         refs=body.revisions;anchor=min(refs)
         try:return store.enqueue(p["tenant_id"],anchor,refs[anchor],"workspace:"+idempotency_key,p["actor"],kind="qa",operation="deep-workspace",qa_input={"workspace_id":ident,"version":body.version,"revisions":refs})
+        except ValueError as exc:raise error(exc) from None
+
+    @app.get("/v1/projects/{project_id}/command-plans")
+    def command_plans(project_id:str,revision:str,p=Depends(principal)):
+        try:
+            ref=require_sha(revision)
+            with store.tenant_connection(p["tenant_id"]) as conn:
+                row=conn.execute("SELECT archived_at FROM projects WHERE tenant_id=%s AND id=%s",(p["tenant_id"],project_id)).fetchone()
+                if not row:raise NotFound("Project not found.")
+            from .reviewed_commands import listing
+            return {**listing(project_id,ref,p["tenant_id"]),"can_execute":row["archived_at"] is None and "qa_lab" in CAPABILITIES[p["role"]]}
+        except ValueError as exc:raise error(exc) from None
+        except OSError:raise HTTPException(409,"Reviewed command catalog unavailable.") from None
+
+    @app.post("/v1/command-runs",status_code=202)
+    def queue_command(body:ReviewedCommandRequest,idempotency_key:Annotated[str,Header(min_length=1,max_length=100)],p=Depends(operator)):
+        try:return store.enqueue(p["tenant_id"],body.project_id,body.revision,"command:"+idempotency_key,p["actor"],kind="qa",operation="reviewed-command",qa_input={"plan_id":body.plan_id,"confirm_reviewed":body.confirm_reviewed})
         except ValueError as exc:raise error(exc) from None
 
     @app.get("/v1/projects/{project_id}/runtime-plans")
