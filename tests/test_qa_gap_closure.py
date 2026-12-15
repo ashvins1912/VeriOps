@@ -117,3 +117,48 @@ def test_requirement_result_rejects_inconsistent_references():
         invalid["criteria"][0].update(change)
         with pytest.raises(ValueError):
             seal("jira-verify", invalid, expected_revision=ref)
+
+
+def test_assurance_manifest_rechecked():
+    from copy import deepcopy
+    from veriops.release_attestation import build
+    from veriops.qa_results import seal, verify
+    ref="a"*40
+    reports={"perimeter":{"revision":ref,"findings":[]}}
+    data={"revision":ref,"reports":reports,**build(ref,"2026-01-01T00:00:00Z",reports)}
+    assert verify(seal("assurance-report",data,expected_revision=ref))
+    altered=deepcopy(data)
+    altered["reports"]["perimeter"]["findings"].append({"rule_id":"synthetic"})
+    with pytest.raises(ValueError,match="integrity"):
+        seal("assurance-report",altered,expected_revision=ref)
+    altered=deepcopy(data)
+    altered["sha256"]="0"*64
+    with pytest.raises(ValueError):
+        seal("assurance-report",altered,expected_revision=ref)
+    with pytest.raises(ValueError):
+        seal("assurance-report",{**data,"revision":"b"*40},expected_revision="b"*40)
+
+def test_ai_inventory_identity_and_boundary():
+    from copy import deepcopy
+    from veriops.qa_results import seal, verify
+    ref="a"*40
+    data={"bomFormat":"CycloneDX","metadata":{"properties":[{"name":"veriops:revision","value":ref}]},"components":[{"bom-ref":"asset-1","name":"synthetic"}]}
+    assert verify(seal("aibom",data,expected_revision=ref))
+    altered=deepcopy(data)
+    altered["components"]*=2
+    with pytest.raises(ValueError,match="Duplicate"):
+        seal("aibom",altered,expected_revision=ref)
+    for meta in (None,{"properties":[None]},{"properties":"invalid"}):
+        with pytest.raises(ValueError):
+            seal("aibom",{**data,"metadata":meta},expected_revision=ref)
+
+def test_invalid_unicode_and_revision_rejected():
+    from veriops.qa_inputs import validate_local
+    from veriops.qa_results import seal
+    from veriops.accuracy_benchmark import benchmark
+    with pytest.raises(ValueError):
+        validate_local("jira-verify",{"spec":"AC-1: \ud800"})
+    with pytest.raises(ValueError):
+        validate_inputs("jira-verify",spec="AC-1: \ud800")
+    with pytest.raises(ValueError,match="requested revision"):
+        seal("benchmark",benchmark(),expected_revision="main")

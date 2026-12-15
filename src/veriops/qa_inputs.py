@@ -12,7 +12,9 @@ def need(ok,message):
 def matches(value,pattern):
     return type(value) is str and pattern.fullmatch(value) is not None
 def text(value):
-    return type(value) is str and bool(value.strip()) and len(value)<=100000 and len(value.encode("utf-8"))<=400000
+    if type(value) is not str or not value.strip() or len(value)>100000:return False
+    try:return len(value.encode("utf-8"))<=400000
+    except UnicodeError:return False
 def validate_local(kind,body):
     need(type(body) is dict and all(type(k) is str for k in body),"Object required.")
     for key in ("project_id","workspace_id"):

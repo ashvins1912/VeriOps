@@ -64,7 +64,9 @@ def immutable(value):
 def native_revision(op,data,expected):
     if op in SYNTHETIC|ACTIVE|UNBOUND:return None
     if op=="aibom":
+        need(type(data["metadata"]) is dict and type(data["metadata"].get("properties")) is list,"Invalid AIBOM metadata.")
         properties=data["metadata"]["properties"]
+        need(all(type(v) is dict and type(v.get("name")) is str and type(v.get("value")) is str for v in properties),"Invalid AIBOM properties.")
         refs=[v["value"] for v in properties if v.get("name")=="veriops:revision"]
         need(len(refs)==1,"Missing AIBOM revision.")
         actual=refs[0]
@@ -78,6 +80,17 @@ def native_revision(op,data,expected):
     return actual
 
 def metrics(op,data):
+    if op=="assurance-report":
+        from .release_attestation import verify_bundle
+        verify_bundle(data["manifest"],data["sha256"],data["reports"])
+        need(data["manifest"]["revision"]==data["revision"],"Assurance manifest revision mismatch.")
+    if op=="aibom":
+        need(data["bomFormat"]=="CycloneDX","Invalid AI inventory format.")
+        refs=[]
+        for component in data["components"]:
+            need(type(component) is dict and type(component.get("bom-ref")) is str and bool(component["bom-ref"]) and type(component.get("name")) is str and bool(component["name"]),"Invalid AI component identity.")
+            refs.append(component["bom-ref"])
+        need(len(refs)==len(set(refs)),"Duplicate AI component identity.")
     if op=="compliance":need(type(data["scanned_files"]) is int and data["scanned_files"]>=0,"Invalid scanned file count.")
     if op=="benchmark":
         from .accuracy_benchmark import summarize
@@ -207,7 +220,8 @@ def result_quality(data):
     return totals
 
 def seal(operation,raw,*,expected_revision=None,project_id=None):
-    need(operation in CATALOG,"Unsupported QA result contract.")
+    need(type(operation) is str and operation in CATALOG,"Unsupported QA result contract.")
+    need(expected_revision is None or immutable(expected_revision),"Invalid requested revision.")
     need(type(raw) is dict,"QA result object required.")
     # JSON roundtrip supports legacy tuple arrays without accepting default=str.
     data=json.loads(json.dumps(redact_data(raw),allow_nan=False))

@@ -38,7 +38,8 @@
         "tests.test_qa_gap_closure::test_enterprise_input_contract[lineage-recheck]",
         "tests.test_qa_gap_closure::test_enterprise_input_contract[compliance-verifier]",
         "tests.test_qa_gap_closure::test_enterprise_input_contract[incident-synthesizer]",
-        "tests.test_qa_gap_closure::test_enterprise_input_contract[rollout-compatibility]"
+        "tests.test_qa_gap_closure::test_enterprise_input_contract[rollout-compatibility]",
+        "tests.test_qa_gap_closure::test_invalid_unicode_and_revision_rejected"
       ],
       "remaining": "Complete endpoint-level RBAC, malformed, boundary and idempotency matrix"
     },
@@ -49,7 +50,8 @@
       "owner": "Architecture",
       "tests": [
         "tests.test_shared_analysis::test_report_shared_reads_preserve_evidence",
-        "tests.test_qa_results::test_revision_and_partial_coverage"
+        "tests.test_qa_results::test_revision_and_partial_coverage",
+        "tests.test_qa_gap_closure::test_assurance_manifest_rechecked"
       ],
       "remaining": "Independent same-revision deployed image and policy provenance"
     },
@@ -91,7 +93,8 @@
         "tests.test_qa_results::test_every_enterprise_operation_produces_validated_native_evidence[incident-synthesizer]",
         "tests.test_qa_results::test_every_enterprise_operation_produces_validated_native_evidence[rollout-compatibility]",
         "tests.test_qa_gap_closure::test_enterprise_catalog_readme_ui_parity",
-        "tests.test_qa_gap_closure::test_traceability_requires_each_operation"
+        "tests.test_qa_gap_closure::test_traceability_requires_each_operation",
+        "tests.test_qa_gap_closure::test_ai_inventory_identity_and_boundary"
       ],
       "remaining": "All local and enterprise HTTP/worker routes and error cases"
     },

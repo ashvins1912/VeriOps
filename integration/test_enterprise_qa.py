@@ -824,6 +824,11 @@ def test_enterprise_role_import_and_access_lifecycle(tmp_path,monkeypatch):
             # Exercise every operation via the actual worker and all role boundaries.
             submitter=("admin","qa","operator")[OPERATIONS.index(operation)%3]
             qheaders=headers(tokens[submitter])
+            # Invalid input must not reserve the idempotency key or create a job.
+            before_ids={r["id"] for r in client.get("/v1/runs",headers=qa).json()}
+            assert client.post("/v1/qa-runs",json={**lab,"base":"g"*40},headers=qheaders).status_code==400
+            assert client.post("/v1/qa-runs",json={**lab,"unexpected":True},headers=qheaders).status_code==422
+            assert {r["id"] for r in client.get("/v1/runs",headers=qa).json()}==before_ids
             queued=client.post("/v1/qa-runs",json=lab,headers=qheaders)
             assert queued.status_code==202,(operation,queued.text)
             job=queued.json();qid=job["id"]
