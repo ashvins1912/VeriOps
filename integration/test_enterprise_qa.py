@@ -820,6 +820,14 @@ def test_enterprise_role_import_and_access_lifecycle(tmp_path,monkeypatch):
                 assert result.json()["result"]["status"]=="ORIGINAL_EVIDENCE_UNAVAILABLE"
                 assert result.json()["result"]["production_approved"] is False
                 assert client.post("/v1/qa-lab",json={**lab,"spec":"{}"},headers=qa).status_code==400
+            # Exercise every operation with every authorized role through the
+            # real synchronous API, in addition to the durable worker below.
+            for role in ("admin","operator"):
+                allowed=client.post("/v1/qa-lab",json=lab,headers=headers(tokens[role]))
+                assert allowed.status_code==200,(operation,role,allowed.text[:500])
+                body=allowed.json()
+                assert verify({"result":body["result"],"qa_validation":body["qa_validation"]},operation=operation,revision=ref,project_id=project)
+            assert client.post("/v1/qa-lab",json=lab,headers=headers(tokens["viewer"])).status_code==403
             # The browser submits durable QA jobs, not the synchronous API.
             # Exercise every operation via the actual worker and all role boundaries.
             submitter=("admin","qa","operator")[OPERATIONS.index(operation)%3]
@@ -1374,6 +1382,15 @@ def test_enterprise_exact_selected_candidate_role_and_worker_binding(tmp_path,mo
             done=client.get("/v1/runs/"+job["id"],headers=headers(tokens["viewer"])).json()
             assert done["status"]=="scanned" and done["result"]["winner_verified"] is True
             assert done["candidate_scope"]["finding_id"]==b["finding_id"] and "patch" not in done["result"]
+        assert calls==[target]*3
+        # Change only a disposable queued job claim to simulate stale candidate
+        # evidence. The worker must refuse before entering the executor.
+        queued=submit("admin").json();claim=store.claim()
+        assert claim["id"]==queued["id"]
+        claim["qa_input"]={**claim["qa_input"],"candidate_patch_sha256":["0"*64]}
+        from veriops.enterprise import _execute_claimed
+        assert _execute_claimed(store,claim,1800)
+        assert store.run(tenant,queued["id"])["status"]=="blocked"
         assert calls==[target]*3
         # A returned proof for a different target must never be published as verified.
         def wrong(*args,**kwargs):

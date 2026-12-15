@@ -842,6 +842,15 @@ def _execute_claimed(store,job,lease_seconds):
             scope=job.get("qa_input")
             if scope is not None:
                 if not isinstance(scope,dict) or scope.get("revision")!=ref or not isinstance(scope.get("target"),str) or not re.fullmatch(r"[a-f0-9]{64}",scope["target"]):raise ValueError("Invalid persisted candidate scope.")
+                # Reproduce the candidate set from immutable committed bytes before
+                # calling the executor. A rehashed report alone cannot authorize
+                # an altered patch, different defect or a fallback to the first.
+                from .tracked import tracked
+                from .autonomous_healer import candidates
+                _,items,skipped=tracked(root,ref,lambda p:p.endswith(".py"))
+                options=candidates(items,ref=ref,target=scope["target"])
+                hashes=[hashlib.sha256(o["diff"].encode()).hexdigest() for o in options]
+                if skipped or not options or any(o["file"]!=scope["file"] for o in options) or hashes!=scope["candidate_patch_sha256"]:raise ValueError("Selected committed candidate set changed; rerun QA evidence.")
                 proof=auto_heal(root,True,ref=ref,target=scope["target"])
             else:proof=auto_heal(root,True,ref=ref)
             # No patch, source, raw harness or host path is published.

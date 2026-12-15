@@ -103,3 +103,5 @@ A literal bound Python HTTP call assigned to a local followed immediately by `re
 ## Enterprise exact finding handoff
 
 All eligible narrow mutable-default findings (bounded to 100) are selectable. Admin, QA and operator can select a finding from validated completed DeepSystemAnalyzer evidence and queue exact scoped verification. The API binds the source run, project, revision, finding and candidate patch digests; the worker passes the selected target and refuses any mismatched replay or patch. Viewer is read-only. Existing independent revision/image approval, isolated worker configuration, consent and lease/revocation gates are unchanged. No automatic patch application. Legacy candidate queue remains supported without an explicit selected finding.
+
+The worker also regenerates the exact selected candidate patch digest set from committed source before any isolated execution. A different digest, unsupported source, skipped Python files or changed target blocks the job; no implicit fallback. Enterprise regression exercises every operation through all three authorized roles and the durable QA queue; viewer and foreign-tenant denials remain required.
