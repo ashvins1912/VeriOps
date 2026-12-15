@@ -78,6 +78,7 @@ def native_revision(op,data,expected):
     return actual
 
 def metrics(op,data):
+    if op=="compliance":need(type(data["scanned_files"]) is int and data["scanned_files"]>=0,"Invalid scanned file count.")
     if op=="benchmark":
         from .accuracy_benchmark import summarize
         outcomes=data["outcomes"]
@@ -123,6 +124,22 @@ def coverage(op,data):
             if k in source:
                 need(type(source[k]) is bool,"Invalid completeness flag.")
                 observations.append({"field":prefix+k,"value":source[k],"incomplete":not source[k]})
+    if op=="contract-diff":
+        for i,row in enumerate(data["contracts"]):
+            need(type(row) is dict and type(row.get("findings")) is list and type(row.get("unresolved")) is list,"Invalid contract result.")
+            observations.append({"field":"contracts["+str(i)+"].unresolved","count":len(row["unresolved"]),"incomplete":bool(row["unresolved"])})
+    if op=="extended-scan":
+        for i,row in enumerate(data["sections"]):
+            need(type(row) is dict,"Invalid specialized coverage section.")
+            if "complete" in row:
+                need(type(row["complete"]) is bool,"Invalid analyzer completeness.")
+                observations.append({"field":"sections["+str(i)+"].complete","value":row["complete"],"incomplete":not row["complete"]})
+    if op=="aibom":
+        for row in data["metadata"]["properties"]:
+            if row.get("name")=="veriops:skipped":
+                value=row.get("value")
+                need(type(value) is str and value.isdecimal(),"Invalid AIBOM skipped count.")
+                observations.append({"field":"aibom.skipped","count":int(value),"incomplete":int(value)>0})
     # Empty result arrays do not establish a complete detector scope.
     incomplete=any(v["incomplete"] for v in observations)
     return observations,"PARTIAL" if incomplete else "BOUNDED_REVIEW_ONLY"

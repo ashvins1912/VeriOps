@@ -56,3 +56,23 @@ def test_pinned_local_native_reports(tmp_path):
     bom=checked_audit(registry,"aibom",{"project_id":"a"})
     assert verify(bom,revision=ref,project_id="a")
     assert "qa_validation" not in bom["result"] and bom["result"]["bomFormat"]=="CycloneDX"
+
+
+@pytest.mark.parametrize("operation",OPERATIONS)
+def test_every_enterprise_operation_produces_validated_native_evidence(tmp_path,operation):
+    import json
+    from veriops.enterprise_lab import run
+    root=tmp_path/"repo";root.mkdir()
+    def git(*args):return subprocess.check_output(["git","-C",str(root),*args],text=True).strip()
+    git("init","-q");(root/"src").mkdir()
+    (root/"src/a.py").write_text("def f(items=[]):\n    items.append(7)\n    return items\n")
+    git("add",".");git("-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","fixture")
+    ref=git("rev-parse","HEAD")
+    base=ref if operation in {"scan-comparison","exact-rule-replay","impact-analysis","contract-diff","perimeter-recheck","lineage-recheck","rollout-compatibility"} else None
+    spec={"jira-verify":"AC-1: review function","incident-guard":"src/a.py:1","exact-rule-replay":json.dumps({"finding_id":"0"*64,"patch_sha256":"1"*64})}.get(operation)
+    result=run(root,ref,operation,base,spec)
+    envelope=seal(operation,result,expected_revision=ref,project_id="fixture")
+    assert verify(envelope,operation=operation,revision=ref,project_id="fixture")
+    assert envelope["qa_validation"]["independently_verified"] is False
+    assert envelope["qa_validation"]["production_approved"] is False
+    assert git("status","--porcelain")==""
