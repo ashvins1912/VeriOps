@@ -56,10 +56,10 @@ def evaluated_absence(rule,graphs,report):
 
 def evaluate(path,expected_sha):
     if type(expected_sha) is not str or not re.fullmatch(r"[a-f0-9]{64}",expected_sha):raise ValueError("Frozen dataset SHA-256 required.")
-    raw=_read(path,8*1024*1024)
+    raw=_read(path,32*1024*1024)
     if hashlib.sha256(raw).hexdigest()!=expected_sha:raise ValueError("Dataset digest mismatch.")
     cases=_decode(raw)
-    if type(cases) is not list or not 1<=len(cases)<=2000:raise ValueError("Bounded dataset required.")
+    if type(cases) is not list or not 1<=len(cases)<=4000:raise ValueError("Bounded dataset required.")
     seen=set();ids=set();out=[]
     for case in cases:
         if type(case) is not dict or set(case)!={"id","rule","expected","projects"}:raise ValueError("Invalid case.")

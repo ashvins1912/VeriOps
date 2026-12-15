@@ -55,3 +55,7 @@ The local and enterprise QA Lab now expose `deep-system` for one authorized comm
 ## Frozen fixture benchmark
 
 `veriops deep-benchmark --dataset /private/holdout.json --dataset-sha256 FULL_SHA256 --output benchmark.json` evaluates operator-supplied bounded source fixtures without executing target code. Each record has `id`, `rule`, `expected` (boolean), and `projects` (object mapping project IDs to file-path/source objects). Duplicate/contradictory cases are rejected. Reports per-rule TP/FP/FN/TN, positive/negative abstentions, precision, recall, FPR, coverage and conservative Wilson endpoints. The strict observed gate requires all supported benchmark rules and at least 100 positive and negative cases per rule, >=95% Wilson lower recall, <=5% conservative negative-failure upper bound, and >=99% coverage. No label independence or production approval is asserted. Independent reviewed corpus and expanded rule/language coverage remain external acceptance requirements.
+
+## Additional restricted source-to-sink review
+
+The supplementary pass follows direct Flask request sources through straight-line local assignments and string concatenation/formatting to explicit shell, URL and query-text sink candidates. It deliberately abstains at unmodeled control flow or unknown calls and does not mistake a parameter passed separately to a constant SQL statement for interpolated query text. This is not a general sanitizer, interprocedural taint or BOLA/BFLA proof. The benchmark input ceiling allows the strict minimum per-rule sample counts to fit.

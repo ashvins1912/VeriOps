@@ -46,6 +46,7 @@ def python_pass(b,path,source,env):
             if type(key) is str and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}",key):
                 env.append((path,n,key))
     # Existing binding-aware async call and per-iteration DB review.
+    local_taint(b,path,tree,counts,wildcard)
     from .defect_analyzer import _discarded_async_calls,_loop_body_nodes
     for n in _discarded_async_calls(tree):
         b.finding("DSA_DISCARDED_COROUTINE",where(b,path,n),"Discarded same-module coroutine candidate; review await or scheduling.")
@@ -200,3 +201,67 @@ def repair_handoff(b,items):
                      "verification_required":"existing approved isolated RED/PATCH/GREEN pipeline"}
             b.finding("DSA_MUTABLE_LIST_DEFAULT",location,row["remediation_principle"],remediation=handoff)
             return
+
+
+def local_taint(b,path,tree,counts,wildcard):
+    """Restricted Flask request-source, straight-line string propagation.
+
+    Findings are review leads; no sanitization/whole-program reachability claim.
+    Never treats positional bound SQL parameters as interpolated query text.
+    """
+    if wildcard:return
+    from .semantic_index import _BindingWrites
+    flask_request=any(isinstance(n,ast.ImportFrom) and n.level==0 and n.module=="flask" and
+        any(a.name=="request" and a.asname is None for a in n.names) for n in tree.body)
+    if not flask_request or counts["request"]!=1:return
+    modules={a.name for n in tree.body if isinstance(n,ast.Import) for a in n.names
+             if a.asname is None and a.name in {"os","subprocess","requests","httpx"} and counts[a.name]==1}
+    for fn in tree.body:
+        if not isinstance(fn,(ast.FunctionDef,ast.AsyncFunctionDef)):continue
+        writes=_BindingWrites()
+        for stmt in fn.body:writes.visit(stmt)
+        shadow=set(writes.counts)|{a.arg for a in ast.walk(fn.args) if isinstance(a,ast.arg)}
+        if "request" in shadow:continue
+        bindings={}
+        def flow(n):
+            if isinstance(n,ast.Name):return bindings.get(n.id)
+            if isinstance(n,ast.Call) and call_name(n.func) in {"request.args.get","request.form.get","request.cookies.get","request.headers.get"}:
+                return [where(b,path,n)]
+            if isinstance(n,ast.Subscript) and call_name(n.value) in {"request.args","request.form","request.cookies","request.headers"}:
+                return [where(b,path,n)]
+            parts=[]
+            if isinstance(n,ast.BinOp) and isinstance(n.op,ast.Add):parts=[n.left,n.right]
+            elif isinstance(n,ast.JoinedStr):parts=[v.value for v in n.values if isinstance(v,ast.FormattedValue)]
+            for v in parts:
+                result=flow(v)
+                if result:return result+[where(b,path,n)]
+            return None
+        # Stop on any control flow, unknown assignment or side-effectful call
+        # rather than propagate through unmodeled state.
+        for stmt in fn.body:
+            if isinstance(stmt,ast.Assign) and len(stmt.targets)==1 and isinstance(stmt.targets[0],ast.Name):
+                value=stmt.value
+                result=flow(value)
+                if result:bindings[stmt.targets[0].id]=result+[where(b,path,stmt)]
+                else:bindings.pop(stmt.targets[0].id,None)
+                # Unknown calls may have side effects or change bindings.
+                if not result and any(isinstance(n,ast.Call) for n in ast.walk(value)):break
+                continue
+            if isinstance(stmt,(ast.Expr,ast.Return)) and isinstance(stmt.value,ast.Call):
+                call=stmt.value;name=call_name(call.func);root=name.split(".")[0]
+                if root not in shadow and call.args:
+                    chain=flow(call.args[0])
+                    rule=None;cwe=None;message=None
+                    if root in modules and name=="os.system":
+                        rule,cwe,message="DSA_TAINT_COMMAND","CWE-78","Request-derived command argument reaches a shell execution candidate."
+                    elif root in modules and name in {"subprocess.run","subprocess.Popen","subprocess.call"} and any(k.arg=="shell" and isinstance(k.value,ast.Constant) and k.value.value is True for k in call.keywords):
+                        rule,cwe,message="DSA_TAINT_COMMAND","CWE-78","Request-derived command argument reaches an explicit shell execution candidate."
+                    elif root in modules and name in {"requests.get","requests.post","httpx.get","httpx.post"}:
+                        rule,cwe,message="DSA_TAINT_URL","CWE-918","Request-derived URL reaches an outbound HTTP candidate; review destination validation."
+                    elif isinstance(call.func,ast.Attribute) and call.func.attr=="execute":
+                        rule,cwe,message="DSA_TAINT_QUERY_TEXT","CWE-89","Request-derived query text reaches an execute call; verify parameter binding."
+                    if chain and rule:
+                        b.finding(rule,where(b,path,call),message,cwe=cwe,steps=chain+[where(b,path,call)])
+                break
+            if isinstance(stmt,ast.Pass):continue
+            break

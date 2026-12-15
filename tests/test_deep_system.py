@@ -221,3 +221,30 @@ def test_frozen_deep_benchmark_reports_abstentions_and_no_certification(tmp_path
     assert report["overall"]["recall"]==.5
     assert not report["observed_thresholds_met"] and not report["independent_labels_verified"] and not report["production_approved"]
     with pytest.raises(ValueError):evaluate(path,"0"*64)
+
+
+def test_straight_line_taint_and_parameterized_negative():
+    source="""from flask import request
+import subprocess
+import requests
+def command():
+    raw=request.args.get('name')
+    cmd='tool '+raw
+    return subprocess.run(cmd,shell=True)
+def sql(cursor):
+    name=request.args['name']
+    return cursor.execute('SELECT * FROM fixture WHERE name = ?', (name,))
+def bad_sql(cursor):
+    name=request.args['name']
+    query='SELECT * FROM fixture WHERE name = '+name
+    return cursor.execute(query)
+def guarded():
+    value=request.args.get('url')
+    if valid(value):
+        return requests.get(value)
+"""
+    graph=snap("app",[("a.py",source)])
+    rows={f["rule_id"]:f for f in graph["findings"]}
+    assert set(rows)=={"DSA_TAINT_COMMAND","DSA_TAINT_QUERY_TEXT"}
+    assert all(len(f["steps"])>=3 and not f["runtime_verified"] for f in rows.values())
+    assert rows["DSA_TAINT_QUERY_TEXT"]["location"]["line"]==13
