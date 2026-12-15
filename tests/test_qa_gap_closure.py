@@ -25,7 +25,7 @@ def test_enterprise_catalog_readme_ui_parity():
     form = source.split('aria-label="QA operation"', 1)[1].split("</select>", 1)[0]
     groups = re.findall(r"\['(?:Architecture|Security and quality|Verification and measurement)',\[(.*?)\]\]", form)
     ui = [op for group in groups for op in re.findall(r"'([a-z-]+)'", group)]
-    assert len(OPERATIONS) == len(set(OPERATIONS)) == 28
+    assert len(OPERATIONS) == len(set(OPERATIONS)) == 29
     assert len(documented) == len(ui) == len(OPERATIONS)
     assert set(documented) == set(ui) == set(OPERATIONS)
 

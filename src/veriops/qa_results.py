@@ -14,6 +14,7 @@ from .security import redact_data
 REV=re.compile(r"[a-f0-9]{40}|[a-f0-9]{64}")
 # Required native fields and the actual limits of each supported operation.
 CATALOG={
+ "deep-system":(("findings","integration_checks","integration_links","graph_counts","snapshots","report_sha256"),"Bounded static graph and declared contract checks; no full integration or runtime verification."),
  "compliance":(("findings","policy_violations","scanned_files"),"Static inventory and policy leads; not regulatory certification."),
  "defects":(("findings","coverage_details"),"AST and lexical defect leads; no general runtime reproduction."),
  "scan-comparison":(("comparisons","comparable","resolved_findings"),"Observation comparison; absent findings are not proven resolved."),
@@ -80,6 +81,11 @@ def native_revision(op,data,expected):
     return actual
 
 def metrics(op,data):
+    if op=="deep-system":
+        need(data.get("report_sha256")==digest({k:v for k,v in data.items() if k!="report_sha256"}),"Deep system report digest mismatch.")
+        need(data.get("complete_for_all_integrations") is False and type(data["integration_checks"]) is list and type(data["integration_links"]) is list,"Invalid deep system claims.")
+        need(type(data["graph_counts"]) is dict and all(type(v) is int and v>=0 for v in data["graph_counts"].values()),"Invalid graph counts.")
+        need(type(data["snapshots"]) is list and len(data["snapshots"])==1 and data["snapshots"][0].get("revision")==data["revision"],"Graph snapshot revision mismatch.")
     if op=="assurance-report":
         from .release_attestation import verify_bundle
         verify_bundle(data["manifest"],data["sha256"],data["reports"])

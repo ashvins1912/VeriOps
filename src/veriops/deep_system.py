@@ -16,7 +16,7 @@ from .production_acceptance import canonical
 from .security import redact_data
 from .contract_compatibility import parse as parse_contract, METHODS
 
-VERSION="deep-system-v1"
+VERSION="deep-system-v2"
 MAX_NODES=20000
 MAX_EDGES=40000
 MAX_FINDINGS=2000
@@ -603,3 +603,16 @@ def impact(old,new,peers=()):
             todo.extend((v,depth+1) for v in reverse[key] if v not in seen)
     from .deep_passes import compare_functions
     return {"function_changes":compare_functions(old,new),"project":new["project"],"base":old["revision"],"revision":new["revision"],"changed_files":changed,"affected_local_files":[f for p,f in sorted(affected) if p==new["project"]],"affected_peer_files":[{"project":p,"file":f} for p,f in sorted(affected) if p!=new["project"]],"full_regression_required":True,"complete":False}
+
+
+def committed_report(root,ref):
+    """Single authorized checkout; no persistent cross-tenant registry access."""
+    from .deep_ingest import committed
+    actual,items,skipped=committed(root,ref)
+    snapshot=build_snapshot("selected",items,skipped,"git",actual)
+    report=analyze([snapshot])
+    report={k:v for k,v in report.items() if k!="report_sha256"}
+    report["revision"]=actual
+    report["graph_counts"]={"files":len(snapshot["files"]),"nodes":len(snapshot["nodes"]),"edges":len(snapshot["edges"])}
+    report["coverage_details"]={"all_selected_sources_evaluated":False,"skipped_files":skipped}
+    return {**report,"report_sha256":digest(report)}
