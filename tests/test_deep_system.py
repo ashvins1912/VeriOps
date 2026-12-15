@@ -417,3 +417,31 @@ def test_request_local_python_parse_reuse_and_full_graph_parity():
     assert result["ranked_impact_candidates"][0]["file"]=="b.py"
     assert result["ranked_impact_candidates"][0]["rank"]==1
     assert result["complete"] is False
+
+
+def test_registered_workspace_pins_members_and_excludes_other_projects(tmp_path):
+    from veriops.projects import ProjectRegistry
+    from veriops.deep_cli import workspace_report
+    registry=ProjectRegistry(tmp_path/"registry.json")
+    refs={}
+    def make_repo(name,files):
+        root=tmp_path/name;root.mkdir()
+        for file,source in files:
+            p=root/file;p.parent.mkdir(parents=True,exist_ok=True);p.write_text(source)
+        def git(*args):return subprocess.check_output(["git","-C",str(root),*args],text=True).strip()
+        git("init","-q");git("add",".");git("-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","fixture")
+        refs[name]=git("rev-parse","HEAD")
+        registry.add(name,root)
+        return root
+    client=make_repo("client",[("client.py",consumer("{'name':'ok','quantity':'two'}"))])
+    make_repo("orders",[("openapi.json",schema())])
+    make_repo("excluded",[("openapi.json",schema())])
+    registry.save_workspace({"id":"pair","projects":["client","orders"],"topology":"fullstack_pair"})
+    (client/"client.py").write_text("uncommitted = True\n")
+    report=workspace_report(registry,"pair")
+    assert report["revisions"]=={k:refs[k] for k in ("client","orders")}
+    assert len(report["integration_links"])==1
+    assert {f["rule_id"] for f in report["findings"]}=={"DSA_FIELD_TYPE"}
+    assert report["production_approved"] is False
+    registry.remove("orders")
+    with pytest.raises(ValueError):workspace_report(registry,"pair")

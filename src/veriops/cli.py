@@ -126,6 +126,7 @@ def main():
     scope=deep.add_mutually_exclusive_group(required=True)
     scope.add_argument("--root",help="Committed local Git checkout")
     scope.add_argument("--project",help="Existing registered Git project")
+    scope.add_argument("--workspace",help="Existing local workspace; analyze pinned committed members")
     scope.add_argument("--archive",help="Local ZIP or tar archive; never extracted")
     scope.add_argument("--directory",help="Read-only non-Git local directory snapshot")
     deep.add_argument("--name",default="local")

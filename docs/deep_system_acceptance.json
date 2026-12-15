@@ -169,11 +169,12 @@
     {
       "id": "F1",
       "priority": "P0",
-      "implemented": "Explicit private registry and committed/archived sources",
+      "implemented": "Explicit private registry and committed/archived sources; pinned registered local workspace member analysis",
       "tests": [
         "test_deep_system::test_graph_integrity_and_registry",
         "test_deep_system::test_archive_and_directory_no_extraction",
-        "test_deep_system::test_git_snapshot_reads_committed_not_worktree"
+        "test_deep_system::test_git_snapshot_reads_committed_not_worktree",
+        "test_deep_system::test_registered_workspace_pins_members_and_excludes_other_projects"
       ],
       "remaining": "Tenant-aware registry, provider PR/MR, SSH/App auth and authorized workspace discovery.",
       "acceptance_closed": false

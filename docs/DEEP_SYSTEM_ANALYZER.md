@@ -87,3 +87,7 @@ The v3 graph schema adds bounded local `components/schemas`, `components/request
 ## Incremental parse reuse and impact ranking
 
 A bounded request-local Python ParseSession reuses exact-content ASTs across the base and head of CLI diff analysis and across supplementary passes. The graph is still rebuilt with the current revision and all rules re-run; regression tests compare shared-session results with independent full builds. No cross-tenant or persistent source cache is introduced. Reverse impact candidates are ranked by cross-project status and shortest observed graph distance, not a probability or complete transitive risk score. Native incremental parsing, broader graph reuse and historical effects remain open.
+
+## Registered workspace analysis
+
+`veriops deep-system --workspace WORKSPACE_ID --format json --output workspace-report.json` selects only members in the configured local ProjectRegistry namespace, pins their committed revisions before scanning, rejects duplicate roots and enforces combined graph budgets. SARIF is supported. This mode does not accept arbitrary peers or graph-registry writes, fetch remote repositories, execute projects or grant enterprise tenant access. It does not represent a completed tenant-facing workspace API.
