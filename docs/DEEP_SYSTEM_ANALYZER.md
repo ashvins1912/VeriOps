@@ -71,3 +71,7 @@ Native Tree-sitter JSX extraction recognizes literal inline style objects on int
 ## Evidence integrity gate
 
 The graph verifier now validates graph cardinalities, expected fields, node identity, location membership, edge kinds and referential integrity, finding uniqueness, source/revision binding, non-execution claims and scoped handoff identity. Rehashing a malformed object does not establish valid evidence. The QA envelope also rejects unsupported runtime and repair-authorization claims even when its internal report digest is recomputed. This is structural integrity, not an independent signature or proof that source analysis is correct.
+
+## Task-level acceptance register
+
+`docs/deep_system_acceptance.json` covers all 21 A1–G3 tasks and all 12 prioritized phases, with the implemented subset, exact regression test IDs and remaining acceptance. `scripts/deep_acceptance.py` reads both unit and native JUnit evidence for the exact revision and rejects missing, failed, skipped or ambiguous mapped tests. Its CI artifact is `scan-validation/deep-acceptance.json`. Even a fully green mapped regression gate does not close the broader tasks or approve release; independent evidence and remaining engineering are required.

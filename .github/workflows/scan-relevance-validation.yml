@@ -39,6 +39,7 @@ jobs:
         run: |
           python -m pip --isolated install --require-hashes --only-binary=:all: --no-deps --index-url https://pypi.org/simple -r constraints/deep-native-linux-py3.13-hashed.txt
           python -m pytest -q integration/test_deep_native_adapters.py --junitxml=scan-validation/deep-native.xml
+          python scripts/deep_acceptance.py --matrix docs/deep_system_acceptance.json --unit scan-validation/tests.xml --native scan-validation/deep-native.xml --revision "$GITHUB_SHA" --output scan-validation/deep-acceptance.json
       - name: Build and test candidate selection and scan filters
         working-directory: frontend
         run: |

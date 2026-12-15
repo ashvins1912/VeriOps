@@ -314,3 +314,25 @@ def test_rehashed_graph_and_report_claims_fail_closed():
     report["findings"][0]["runtime_verified"]=True
     report["report_sha256"]=digest({k:v for k,v in report.items() if k!="report_sha256"})
     with pytest.raises(ValueError,match="Unsupported runtime"):seal("deep-system",report,expected_revision=graph["revision"])
+
+
+def test_module_acceptance_missing_native_evidence_is_not_completion(tmp_path):
+    import importlib.util
+    import xml.etree.ElementTree as ET
+    root=Path(__file__).resolve().parents[1]
+    spec=importlib.util.spec_from_file_location("deep_acceptance",root/"scripts/deep_acceptance.py")
+    mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
+    matrix=root/"docs/deep_system_acceptance.json"
+    data=json.loads(matrix.read_text())
+    assert len(data["tasks"])==21 and len(data["phases"])==12
+    unit=ET.Element("testsuite");native=ET.Element("testsuite")
+    ids=set(data["benchmark_tests"])|{test for row in data["tasks"] for test in row["tests"]}
+    for ident in sorted(ids):
+        module,name=ident.split("::")
+        if module=="test_deep_system":ET.SubElement(unit,"testcase",classname=module,name=name)
+    u=tmp_path/"unit.xml";n=tmp_path/"native.xml"
+    ET.ElementTree(unit).write(u);ET.ElementTree(native).write(n)
+    report=mod.evaluate(matrix,u,n,"a"*40)
+    assert not report["bounded_regression_passed"] and report["tasks_closed"]==0 and report["phases_closed"]==0
+    assert next(r for r in report["tasks"] if r["id"]=="D1")["checks"][0]["status"]=="MISSING"
+    assert not report["production_approved"]
