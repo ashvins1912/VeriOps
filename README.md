@@ -57,6 +57,10 @@ flowchart LR
 
 Local and enterprise modes have different databases, routes and account systems. They share bounded committed-blob analysis, AST and semantic analysis, policy evaluation and evidence conventions. The enterprise API authenticates and resolves projects within the tenant. Workers claim durable jobs with leases, retries and limits. Static analysis never grants code-execution permission. Cancellation fences a result; it does not guarantee immediate termination of a running worker. QA Lab submissions use durable leased jobs with run history and evidence export. Legacy synchronous QA remains available only outside production mode.
 
+### DeepSystemAnalyzer (experimental foundation)
+
+The read-only `veriops deep-system` command builds bounded, revision-addressed graph snapshots from committed Git, local directories and ZIP/tar archives; it links literal Python HTTP calls to explicitly selected OpenAPI contracts across private local registry snapshots. See [scope, commands and acceptance plan](docs/DEEP_SYSTEM_ANALYZER.md). It does not establish all integration correctness, authorize execution or generate verified patches.
+
 ### Feature catalog and application use cases
 
 | Feature | Functionality | Example use case / limit |

@@ -1,0 +1,45 @@
+# DeepSystemAnalyzer — incremental delivery and acceptance
+
+Status: experimental foundation on a review branch. All findings are static review leads. No claimed production accuracy, universal integration verification, or execution permission.
+
+## Run locally
+
+Use a committed checkout or a pre-connected project from the existing allowlisted GitConnector (HTTPS GitHub/GitLab/Bitbucket and explicitly configured hosts; existing shallow branch/tag/commit support). Do not automatically follow repository URLs, run hooks, or probe external endpoints.
+
+    veriops deep-system --root /approved/checkout --name orders --knowledge-registry /private/graphs --format graph --output orders-graph.json
+    veriops deep-system --root /approved/client --name client --knowledge-registry /private/graphs --peer orders:FULL_COMMIT_SHA --output analysis.json
+    veriops deep-system --archive /approved/input.zip --name imported --format graph --output graph.json
+    veriops deep-system --directory /approved/local --name local --format sarif --output findings.sarif
+    veriops deep-system --root /approved/checkout --name orders --base FULL_BASE_SHA --knowledge-registry /private/graphs --peer client:FULL_COMMIT_SHA
+
+Create the registry outside analyzed repositories, owned by the operator with mode 0700. It stores graph metadata and bounded contract summaries, not source file contents; metadata can still be confidential and must not be publicly uploaded. Each immutable snapshot has an integrity digest (not a signature). No tenant-facing registry API exists in this slice. ZIP/tar members are streamed/read without extraction; symlinks, traversal, special files, encryption and excessive sizes are rejected. Non-Git inputs are content-addressed and require a stable operator-owned directory. Commit scans reuse existing bounded Git blob handling. PR/MR base/head can be supplied once the commits are available locally; direct provider PR discovery is not implemented here.
+
+## Four-layer design and scope
+
+1. Ingestion: deep_ingest.py supplies committed, directory, archive sources with bounds. Existing GitConnector handles approved remote checkouts; no SSH/OAuth/App changes or organization auto-discovery.
+2. Parsing: Python built-in AST plus opt-in Tree-sitter syntax adapter for known grammar packages. Parser packages must be installed separately from trusted, hash-locked distributions in the analyzer environment. Default release dependencies remain unchanged; unavailable and syntax errors are explicit coverage gaps. Syntax is not type, DOM/CSS or dataflow semantics. No imports from analyzed source.
+3. CPG foundation: deterministic file and syntax nodes, AST_CHILD, bounded CFG_POSSIBLE_NEXT, DECLARES, cross-project HTTP_CONTRACT_CANDIDATE links; private immutable snapshot registry. No general DFG/call graph or incremental parser cache yet. File digest comparison plus reverse explicit HTTP link traversal reports affected peer files; full regression is mandatory.
+4. Rules: literal Python requests/httpx calls with unambiguous import, absolute URL and literal dicts; direct OpenAPI server/path/method matching, required body/headers/query, flat property type/nullability/length and strict extra fields, timeout review lead. Dynamic calls, auth validity, parameter schemas, refs, composite/nested schema and ambiguous matches are unresolved. Z3 optional only for statically false literal branch constraints, 100ms timeout; absent solver is not SMT proof. SARIF and JSON preserve source and target contract identity; unknown line is null. No automatic patch or executable target test generated.
+
+## Requirement traceability and remaining acceptance
+
+| Module | Implemented in this slice | Remaining mandatory engineering and acceptance |
+|---|---|---|
+| L0 | Committed blobs, non-extracting archives, local content identity, explicit private snapshots | Provider PR/MR, SSH/App auth, secure upload/API tenant registry, cross-repo authorization, lifecycle/quotas, incremental cache |
+| L1 | Python AST, optional syntax-only Tree-sitter adapters | Hash-locked grammars, parser ABI tests, normalized types/symbols for all languages, CSS/SQL/Prisma/GraphQL/Protobuf semantics |
+| L2 | Bounded AST, simple CFG, explicit HTTP links | Interprocedural CFG/DFG, binding-aware calls, DOM and DB schema edges, graph DB/indexes, incremental transaction parity |
+| A | Flat literal HTTP JSON contract drift | Controller-service-ORM flow, DDL nullability/precision, DTO/frontend mapping, gRPC/broker/status handling |
+| B | Literal numeric zero divisor, static false literal guards | Exceptions, general abstract domains, floating promises, resource/lock and transaction proof |
+| C | File-level diff and reverse explicit HTTP impact | Function signature/side effects, transitive call closure, co-change history, N+1 and timing/transaction changes |
+| D | Syntax nodes only when grammar available | Computed CSS/stacking/overflow/responsive, nullable UI bindings, real viewport verification |
+| E | Required declared auth header review, timeout lead | Multi-hop taint, source/sink/sanitizer modeling, BOLA/BFLA, sessions/TLS/crypto, security fixture and independent review |
+| F | Explicit multi-project literal HTTP/OpenAPI, missing/extra fields and types | SDK/tools/webhooks/gRPC/GraphQL/events, UI props/providers, complete parameter constraints, environment/auth/resilience evidence |
+| G | Optional bounded literal SMT, structured JSON/SARIF, review-only findings | General symbolic path translation, CWE/OWASP mapping, syntax-preserving scoped patches and actual RED/GREEN full regression |
+| Benchmark | Authored synthetic multi-project regression tests | Independent frozen positive/negative corpus, per-language/rule confidence bounds, recall >=95%, false positive rate <=5%, abstentions and coverage |
+
+### Engineering gates
+- No production scanning, target execution, live external discovery, credentials, automatic patching, or deployment in this feature. Keep existing sandbox and review controls.
+- Required full CI, dedicated synthetic tests and security scan on exact integrated revision. Do not infer independent detection quality from authored examples.
+- Independent frozen corpus with labeled positive/negative cases per supported rule/language and reviewed representativeness; report TP/FP/FN/TN, abstentions, denominators, 95% Wilson intervals. Target >=95% lower-bound recall and <=5% upper-bound FPR (proposed strict acceptance). Missing labels or unsupported scope cannot pass.
+- Each patch family must use isolated reviewed fixtures, exact source and patch digest, original detector RED/GREEN, negative controls, behavioral RED/GREEN, full regression and explicit approval. No synthesized labels or signatures.
+- Track complete user specification against individual implemented/reviewed test IDs; 100% means explicitly approved supported scope, never arbitrary runtime behavior.

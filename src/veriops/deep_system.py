@@ -227,6 +227,8 @@ class Builder:
                         for p in group:
                             if not isinstance(p,dict) or "$ref" in p or type(p.get("name")) is not str or p.get("in") not in {"header","query","path","cookie"}:unknown=True;continue
                             params[(p["in"],p["name"])]=p.get("required") is True
+                            # Parameter type/format/style and dynamic serialization are not verified.
+                            if "schema" in p or "content" in p or "style" in p:unknown=True
                     required={k:sorted(n for (place,n),v in params.items() if place==k and v) for k in ("header","query","path","cookie")}
                     request=op.get("requestBody")
                     body=None;body_required=False
@@ -264,7 +266,7 @@ class Builder:
                     m=re.match(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=",line)
                     if m:self.edge(f,self.node("env_declaration",path,n,1,name=m[1]),"DECLARES")
             else:self.syntax(path,source,lang,f)
-            if lang in {"json","yaml"} and re.search(r'(?m)^\s*["\x27]?openapi["\x27]?\s*:',source):
+            if lang in {"json","yaml"} and re.search(r'(?m)(?:^\s*openapi\s*:|"openapi"\s*:)',source):
                 self.openapi(path,source,f)
         body={"version":VERSION,"project":self.project,"revision":self.revision,"source_kind":source_kind,
              "files":self.files,"nodes":sorted(self.nodes.values(),key=lambda v:v["id"]),
@@ -294,6 +296,9 @@ def verify_snapshot(snapshot):
         if n["id"]!=digest({k:v for k,v in n.items() if k!="id"}) or n["location"]["project"]!=snapshot["project"] or n["location"]["revision"]!=snapshot["revision"]:raise ValueError("Invalid graph node identity.")
         checked_path(n["location"]["file"])
     if any(e["from"] not in nodes or e["to"] not in nodes for e in snapshot["edges"]):raise ValueError("Dangling graph edge.")
+    if len(snapshot["http_calls"])>MAX_CONTRACTS or len(snapshot["http_contracts"])>MAX_CONTRACTS or len(snapshot["findings"])>MAX_FINDINGS:raise ValueError("Graph evidence budget exceeded.")
+    for row in snapshot["findings"]:
+        if row.get("runtime_verified") is not False or row.get("patch") is not None or row.get("finding_id")!=digest({k:v for k,v in row.items() if k!="finding_id"}):raise ValueError("Invalid static finding identity.")
     for row in snapshot["http_calls"]+snapshot["http_contracts"]:
         if row["node"] not in nodes or row["location"]["project"]!=snapshot["project"] or row["location"]["revision"]!=snapshot["revision"]:raise ValueError("Invalid integration identity.")
     return True
@@ -323,7 +328,7 @@ def analyze(snapshots):
         if len(targets)!=1:
             checks.append({"call":call["node"],"status":"UNRESOLVED","reason":"no_unique_explicit_contract","matches":len(targets)});continue
         c=targets[0];links.append({"from":call["node"],"to":c["node"],"kind":"HTTP_CONTRACT_CANDIDATE"})
-        before=len(findings);unknown=c["unresolved_schema"] or call["auth_unknown"] or bool(c["required"]["cookie"] or c["required"]["path"])
+        before=len(findings);unknown=c["unresolved_schema"] or call["auth_unknown"] or bool(c["auth_header"] or c["required"]["cookie"] or c["required"]["path"])
         for field in ("headers","query"):
             supplied=call[field]
             if supplied is None:unknown=True;continue
@@ -331,9 +336,9 @@ def analyze(snapshots):
             required=c["required"]["header" if field=="headers" else "query"]
             if field=="headers" and c["auth_header"]:required=required+[c["auth_header"]]
             for name in sorted(set(n.lower() if field=="headers" else n for n in required)):
-                if name not in names or names[name]["type"]=="null":
+                if name not in names or (type(names[name]) is dict and names[name].get("type")=="null"):
                     lead(call,c,"DSA_REQUIRED_PARAMETER",{"location":field,"name":name},{"presence":"absent_or_null"},"Required declared parameter not supplied in literal call; runtime injection remains unverified.")
-                elif names[name]["type"]=="unknown":unknown=True
+                elif type(names[name]) is not dict or names[name].get("type")=="unknown":unknown=True
         if c["body_required"] and not call["body_supplied"]:
             lead(call,c,"DSA_REQUIRED_BODY",{"required":True},{"supplied":False},"Required request body is absent.")
         body=c["body"];actual=call["body"]
@@ -348,6 +353,7 @@ def analyze(snapshots):
                     if target is None:
                         if body["strict"]:lead(call,c,"DSA_EXTRA_FIELD",{"additionalProperties":False},{"name":name},"Extra literal JSON property rejected by declared strict schema.")
                         continue
+                    if type(v) is not dict or type(target) is not dict:unknown=True;continue
                     t=v["type"];et=target["type"]
                     if t=="unknown" or et=="unknown" or target.get("unverified_constraints"):unknown=True
                     if t!="unknown" and et!="unknown" and not (t==et or t=="integer" and et=="number" or t=="null" and target.get("nullable")):
