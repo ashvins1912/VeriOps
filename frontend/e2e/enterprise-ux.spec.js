@@ -214,3 +214,37 @@ test('submissions work without crypto.randomUUID and preserve retry identity',as
  expect(submitted.map(x=>x.path)).toEqual(['/v1/runs','/v1/runs','/v1/qa-runs','/v1/candidate-runs']);
  expect(new Set(submitted.map(x=>x.key)).size).toBe(3);
 });
+
+
+test('enterprise QA unique export preserves distinct evidence and rejects count drift',async({page,repositoryServer})=>{
+ const {origin}=await fixture(page,repositoryServer.base);
+ const run={...runs[0],kind:'qa',operation:'defects'};
+ const finding={rule_id:'DEF-002',file:'src/a.py',line:2,column:1};
+ const native={revision:SHA,findings:[finding,{...finding},{...finding,column:8}],coverage_details:{}};
+ const validation={validation_status:'CONTRACT_VALIDATED',coverage_status:'BOUNDED_REVIEW_ONLY',
+  operation:'defects',scope:'COMMITTED_SOURCE',observed_at:'2026-01-01T00:00:00Z',
+  observed_revision:SHA,requested_revision:SHA,limitations:'Synthetic UI regression only.',
+  report_sha256:'b'.repeat(64),validation_sha256:'c'.repeat(64),required_fields:['findings'],
+  result_quality:{input_observations:3,unique_observations:2,duplicate_observations:1},
+  record_counts:{findings:3}};
+ const reply=(route,body)=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(body)});
+ await page.route(origin+'/v1/runs',route=>reply(route,[run]));
+ await page.route(origin+'/v1/runs/'+run.id,route=>reply(route,{...run,result:native,qa_validation:validation}));
+ await login(page,origin);
+ await nav(page,'Audit runs');
+ await page.getByRole('button',{name:'Inspect',exact:true}).click();
+ const button=page.getByRole('button',{name:'Export unique review findings'});
+ await expect(button).toBeVisible();
+ const [download]=await Promise.all([page.waitForEvent('download'),button.click()]);
+ const stream=await download.createReadStream();const chunks=[];for await(const chunk of stream)chunks.push(chunk);
+ const exported=JSON.parse(Buffer.concat(chunks).toString());
+ expect(exported.groups[0].findings.map(f=>f.column)).toEqual([1,8]);
+ expect(exported.groups[0].input_observations).toBe(3);
+ expect(exported.groups[0].duplicate_observations_removed).toBe(1);
+ expect(exported.production_approved).toBe(false);
+ validation.result_quality.unique_observations=3;
+ await page.getByRole('button',{name:'Refresh workspace'}).click();
+ await expect(page.getByText('Unique review export unavailable:',{exact:false})).toBeVisible();
+ await expect(button).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'Export evidence',exact:true})).toBeVisible();
+});

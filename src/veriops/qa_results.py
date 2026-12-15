@@ -64,7 +64,9 @@ def immutable(value):
 def native_revision(op,data,expected):
     if op in SYNTHETIC|ACTIVE|UNBOUND:return None
     if op=="aibom":
+        need(type(data["metadata"]) is dict and type(data["metadata"].get("properties")) is list,"Invalid AIBOM metadata.")
         properties=data["metadata"]["properties"]
+        need(all(type(v) is dict and type(v.get("name")) is str and type(v.get("value")) is str for v in properties),"Invalid AIBOM properties.")
         refs=[v["value"] for v in properties if v.get("name")=="veriops:revision"]
         need(len(refs)==1,"Missing AIBOM revision.")
         actual=refs[0]
@@ -78,6 +80,17 @@ def native_revision(op,data,expected):
     return actual
 
 def metrics(op,data):
+    if op=="assurance-report":
+        from .release_attestation import verify_bundle
+        verify_bundle(data["manifest"],data["sha256"],data["reports"])
+        need(data["manifest"]["revision"]==data["revision"],"Assurance manifest revision mismatch.")
+    if op=="aibom":
+        need(data["bomFormat"]=="CycloneDX","Invalid AI inventory format.")
+        refs=[]
+        for component in data["components"]:
+            need(type(component) is dict and type(component.get("bom-ref")) is str and bool(component["bom-ref"]) and type(component.get("name")) is str and bool(component["name"]),"Invalid AI component identity.")
+            refs.append(component["bom-ref"])
+        need(len(refs)==len(set(refs)),"Duplicate AI component identity.")
     if op=="compliance":need(type(data["scanned_files"]) is int and data["scanned_files"]>=0,"Invalid scanned file count.")
     if op=="benchmark":
         from .accuracy_benchmark import summarize
@@ -124,7 +137,24 @@ def metrics(op,data):
     if op=="scan-comparison":need(type(data["resolved_findings"]) is int and data["resolved_findings"]==0,"Unsupported resolution claim.")
     if op=="exact-rule-replay":
         need(data["runtime_verified"] is False and type(data["red_verified"]) is bool and type(data["green_verified"]) is bool and (not data["green_verified"] or data["red_verified"]),"Unsupported replay claim.")
-    if op=="jira-verify":need(type(data["satisfied"]) is int and data["satisfied"]==0,"Unsupported requirements claim.")
+    if op=="jira-verify":
+        need(type(data["satisfied"]) is int and data["satisfied"]==0,"Unsupported requirements claim.")
+        rows=data["criteria"]
+        need(1<=len(rows)<=100 and all(type(v) is dict and type(v.get("id")) is str and re.fullmatch(r"AC-[1-9][0-9]{0,4}",v["id"]) is not None and type(v.get("requirement")) is str and bool(v["requirement"].strip()) for v in rows) and len({v["id"] for v in rows})==len(rows),"Invalid or duplicate requirement identity.")
+        for row in rows:
+            totals=[]
+            omitted=0
+            for category in ("implementation","test"):
+                count=row.get(category+"_reference_count")
+                refs=row.get(category+"_references")
+                need(type(count) is int and count>=0 and type(refs) is list and len(refs)==min(count,100),"Requirement reference conservation failed.")
+                need(all(type(v) is dict and set(v)=={"file","line"} and type(v["file"]) is str and bool(v["file"]) and type(v["line"]) is int and v["line"]>=1 for v in refs),"Invalid requirement source coordinates.")
+                need(len({(v["file"],v["line"]) for v in refs})==len(refs),"Duplicate requirement references.")
+                totals.append(count)
+                omitted+=count-len(refs)
+            need(type(row.get("omitted_references")) is int and row["omitted_references"]==omitted,"Requirement omitted reference mismatch.")
+            expected="MISSING_IMPLEMENTATION" if not totals[0] else "MISSING_TEST" if not totals[1] else "PARTIAL"
+            need(row.get("status")==expected,"Requirement verification state mismatch.")
     if op=="incident-guard":need(data["verified_patch"] is None and data["red_test"] is None,"Unsupported incident fix claim.")
     if op=="contract-diff":need(data["compatibility_proven"] is False,"Unsupported compatibility claim.")
 
@@ -159,10 +189,10 @@ def coverage(op,data):
                 observations.append({"field":"sections["+str(i)+"].complete","value":row["complete"],"incomplete":not row["complete"]})
     if op=="aibom":
         for row in data["metadata"]["properties"]:
-            if row.get("name")=="veriops:skipped":
+            if row.get("name") in {"veriops:skipped","veriops:parse-errors","veriops:omitted-locations"}:
                 value=row.get("value")
                 need(type(value) is str and value.isdecimal(),"Invalid AIBOM skipped count.")
-                observations.append({"field":"aibom.skipped","count":int(value),"incomplete":int(value)>0})
+                observations.append({"field":"aibom."+row["name"].split(":")[1],"count":int(value),"incomplete":int(value)>0})
     # Empty result arrays do not establish a complete detector scope.
     incomplete=any(v["incomplete"] for v in observations)
     return observations,"PARTIAL" if incomplete else "BOUNDED_REVIEW_ONLY"
@@ -190,10 +220,11 @@ def result_quality(data):
     return totals
 
 def seal(operation,raw,*,expected_revision=None,project_id=None):
-    need(operation in CATALOG,"Unsupported QA result contract.")
+    need(type(operation) is str and operation in CATALOG,"Unsupported QA result contract.")
+    need(expected_revision is None or immutable(expected_revision),"Invalid requested revision.")
     need(type(raw) is dict,"QA result object required.")
     # JSON roundtrip supports legacy tuple arrays without accepting default=str.
-    data=json.loads(json.dumps(redact_data(raw),allow_nan=False))
+    data=redact_data(json.loads(json.dumps(raw,allow_nan=False)))
     _json(data,MAX_REPORT_BYTES-32768)
     fields,limit=CATALOG[operation]
     need(all(k in data for k in fields),"Missing required QA result fields.")

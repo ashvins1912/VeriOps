@@ -5,7 +5,7 @@ from .analysis_context import analysis_scope
 
 OPERATIONS=("compliance","defects","scan-comparison","extended-scan","exact-rule-replay","semantic-index","impact-analysis","contract-diff","supply-chain","aibom","migrations","topology","benchmark","integration-gaps","declared-contracts","performance-profile","runtime-shield","jira-verify","incident-guard","security-perimeter","reachability-triage","perimeter-recheck","assurance-report","fullstack-lineage","lineage-recheck","compliance-verifier","incident-synthesizer","rollout-compatibility")
 def validate_inputs(operation,base=None,spec=None):
-    if operation not in OPERATIONS:raise ValueError("Unsupported enterprise QA operation.")
+    if type(operation) is not str or operation not in OPERATIONS:raise ValueError("Unsupported enterprise QA operation.")
     if base is not None and (not isinstance(base,str) or not re.fullmatch(r"[a-f0-9]{40}",base)):raise ValueError("Full immutable base commit required.")
     if operation in {"exact-rule-replay","scan-comparison","impact-analysis","contract-diff","perimeter-recheck","lineage-recheck","rollout-compatibility"} and not base:raise ValueError("Base commit required.")
     if base is not None and operation not in {"exact-rule-replay","scan-comparison","impact-analysis","contract-diff","supply-chain","perimeter-recheck","lineage-recheck","rollout-compatibility","assurance-report"}:raise ValueError("Base commit is not supported for this operation.")
@@ -13,7 +13,8 @@ def validate_inputs(operation,base=None,spec=None):
         from .multirule_replay import replay_spec
         replay_spec(spec)
     elif operation in {"jira-verify","incident-guard"}:
-        if not isinstance(spec,str) or not 1<=len(spec)<=100000:raise ValueError("Bounded offline requirements or incident text required.")
+        from .qa_inputs import text
+        if not text(spec):raise ValueError("Bounded nonempty offline requirements or incident text required.")
     elif spec is not None:raise ValueError("Unexpected analysis text.")
 def run(root,ref,operation,base=None,spec=None):
     validate_inputs(operation,base,spec)

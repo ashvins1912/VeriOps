@@ -12,7 +12,9 @@ def need(ok,message):
 def matches(value,pattern):
     return type(value) is str and pattern.fullmatch(value) is not None
 def text(value):
-    return type(value) is str and bool(value.strip()) and len(value)<=100000 and len(value.encode("utf-8"))<=400000
+    if type(value) is not str or not value.strip() or len(value)>100000:return False
+    try:return len(value.encode("utf-8"))<=400000
+    except UnicodeError:return False
 def validate_local(kind,body):
     need(type(body) is dict and all(type(k) is str for k in body),"Object required.")
     for key in ("project_id","workspace_id"):
@@ -33,3 +35,18 @@ def validate_local(kind,body):
         from .policy_engine import DEFAULT_PACKS,OPTIONAL_PACKS
         packs=body.get("policy_packs")
         need(type(packs) is list and 1<=len(packs)<=len(DEFAULT_PACKS)+len(OPTIONAL_PACKS) and all(type(v) is str and v in (*DEFAULT_PACKS,*OPTIONAL_PACKS) for v in packs) and len(set(packs))==len(packs),"Select installed policy packs.")
+
+    if kind=="aibom" and "approved" in body and body["approved"] is not None:
+        approved=body["approved"]
+        need(type(approved) is dict and set(approved)<={"model","mcp-server"},"Invalid AI asset allowlist.")
+        for values in approved.values():
+            need(type(values) is list and len(values)<=500 and all(type(v) is str and re.fullmatch(r"[A-Za-z0-9@/_:.+-]{1,150}",v) for v in values) and len({v.lower() for v in values})==len(values),"Unique bounded AI asset identifiers required.")
+    if kind=="performance-profile" and "iterations" in body:
+        need(type(body["iterations"]) is int and 1<=body["iterations"]<=5,"Iterations must be 1–5.")
+    if kind in {"pentest","load-test","chaos-test"}:
+        need(type(body.get("target")) is str and 1<=len(body["target"])<=2048 and body.get("confirm_authorized_target") is True,"Authorized bounded target required.")
+        if "protected" in body:need(type(body["protected"]) is bool,"Explicit protected flag required.")
+        if kind=="chaos-test":
+            for key,limit in (("latency_ms",2000),("error_rate_pct",100)):
+                if key in body:need(type(body[key]) is int and 0<=body[key]<=limit,"Invalid fault budget.")
+            if "fault_status" in body:need(type(body["fault_status"]) is int and body["fault_status"] in (429,503,504),"Invalid fault status.")
