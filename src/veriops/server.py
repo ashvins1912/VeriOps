@@ -135,7 +135,12 @@ class AuditStore:
                 except (OSError,ValueError):
                     result['status']='blocked'
                     result['error']='Verified patch evidence missing, invalid or sensitive; export refused.'
-            if result['status']=='scanned' and not isinstance(result.get('after'),dict):
+            if result.get('mode')=='runtime' and result['status']!='running' and result.get('runtime_evidence'):
+                try:
+                    from .qa_results import verify
+                    verify(result['runtime_evidence'],operation='deep-runtime',revision=result['baseline_ref'],project_id=result['project_id'])
+                except (ValueError,KeyError,TypeError):result.update(status='blocked',runtime_evidence=None,error='Invalid stored runtime evidence.')
+            if result['status']=='scanned' and result.get('mode')!='runtime' and not isinstance(result.get('after'),dict):
                 result['status']='blocked'
                 result['error']='Scan evidence missing or invalid; rerun discovery.'
             if result.get('mode','').startswith('propose_') and result['status'] != 'running':
@@ -182,6 +187,37 @@ class AuditStore:
                 raise
             self._launch(record,self._run,(record,folder,project))
             return record
+
+    def start_runtime(self,body):
+        if type(body) is not dict or set(body)!={"project_id","revision","plan_id","confirm_isolated"} or body["confirm_isolated"] is not True:raise ValueError("Explicit runtime plan and consent required.")
+        with self.lock:
+            if self.is_busy():raise RuntimeError("An audit is already running.")
+            project=self.registry.get(body["project_id"])
+            ref=body["revision"]
+            if not project["trusted"] or ref!=revision(project["root"]):raise ValueError("Review and authorize the current revision first.")
+            from .runtime_plans import approved
+            approved(body["project_id"],body["plan_id"],ref)
+            run_id=uuid4().hex;folder=self.directory/run_id;folder.mkdir()
+            record={"id":run_id,"recipe":body["project_id"],"project_id":body["project_id"],"mode":"runtime","status":"running","created_at":now(),"owner_pid":os.getpid(),"owner_identity":inspect_owner(os.getpid())[1],"baseline_ref":ref,"plan_id":body["plan_id"],"progress":initial("runtime")}
+            try:self._save(record)
+            except Exception:folder.rmdir();raise
+            self._launch(record,self._run_runtime,(record,project))
+            return record
+
+    def _run_runtime(self,record,project):
+        final={**record,"status":"blocked","error":"Reviewed isolated runtime verification unavailable."}
+        try:
+            self._progress(record,"prepare")
+            current=self.registry.get(record["project_id"])
+            if not current["trusted"] or current["root"]!=project["root"] or revision(current["root"])!=record["baseline_ref"]:raise ValueError("Reviewed project changed.")
+            self._progress(record,"runtime_suite")
+            from .runtime_plans import execute
+            from .qa_results import seal
+            result=execute(current["root"],record["project_id"],record["baseline_ref"],record["plan_id"])
+            self._progress(record,"report")
+            final={**record,"status":"scanned" if result["runtime_status"]=="PASSED_REVIEWED_SUITE" else "blocked","runtime_evidence":seal("deep-runtime",result,expected_revision=record["baseline_ref"],project_id=record["project_id"])}
+        except Exception:pass
+        finally:self._finish_run(record,final)
 
     def start_proposal(self, body):
         required = {'project_id','kind','files','finding','adapter','expected_failures','send_source'}
@@ -485,6 +521,13 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
                     self.send_data(200,providers())
                 except ValueError:
                     self.error(503,'Invalid Git host configuration.')
+            elif path == '/api/runtime-plans':
+                query=parse_qs(urlsplit(self.path).query)
+                try:
+                    ident=query.get("project",[""])[0];project=store.registry.get(ident)
+                    from .runtime_plans import listing
+                    self.send_data(200,{**listing(ident,revision(project["root"])),"can_execute":project["trusted"]})
+                except (ValueError,OSError,subprocess.SubprocessError):self.error(400,"Runtime approval catalog unavailable.")
             elif path == '/api/doctor':
                 probe=parse_qs(parsed.query).get('probe_provider',['0'])[0]=='1'
                 if probe and self.authorized('run') is None:
@@ -678,7 +721,7 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
             match=re.fullmatch(r'/api/projects/([A-Za-z0-9][A-Za-z0-9._-]{0,62})/(sync|authorize-execution|scaffold-recipe)',self.path)
             if match:
                 return self.git_request(match[2],match[1])
-            if self.path not in ('/api/runs','/api/proposals','/api/guardrail/audit-diff'):
+            if self.path not in ('/api/runs','/api/proposals','/api/guardrail/audit-diff','/api/runtime-runs'):
                 return self.error(404, 'Not found.')
             if self.headers.get_content_type() != 'application/json':
                 return self.error(415, 'JSON required.')
@@ -705,6 +748,11 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
                         finally:
                             store.state.end_operation(store.namespace,owner)
                     self.send_data(200,result)
+                    return
+                if self.path == '/api/runtime-runs':
+                    try:self.send_data(202,store.start_runtime(body))
+                    except (ValueError,TypeError,OSError):self.error(400,'Select a reviewed plan, authorize the current revision and confirm isolated execution.')
+                    except RuntimeError:self.error(409,'An audit is already running.')
                     return
                 if self.path == '/api/proposals':
                     try:

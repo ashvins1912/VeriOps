@@ -157,6 +157,7 @@ def public_run(row):
     if row.get("kind")=="candidate" and isinstance(row.get("qa_input"),dict):
         scope=row["qa_input"]
         public["candidate_scope"]={k:scope[k] for k in ("source_run_id","finding_id","revision","file") if k in scope}
+    if row.get("operation")=="deep-runtime" and isinstance(row.get("qa_input"),dict):public["runtime_plan_id"]=row["qa_input"]["plan_id"]
     if row.get("operation")=="deep-workspace" and isinstance(row.get("qa_input"),dict):
         scope=row["qa_input"]
         public["workspace_scope"]={k:scope[k] for k in ("workspace_id","version","revisions")}
@@ -166,6 +167,7 @@ def public_run(row):
             from .qa_results import verify
             try:
                 verify(stored,operation=row["operation"],revision=None if row["operation"]=="deep-workspace" else row["revision"],project_id=row["project_id"])
+                if row["operation"]=="deep-runtime" and stored["result"]["plan_sha256"]!=row["qa_input"]["plan_id"]:raise ValueError("Runtime plan mismatch.")
                 if row["operation"]=="deep-workspace":
                     scope=row["qa_input"]
                     if stored["result"]["revisions"]!=scope["revisions"] or stored["result"]["workspace_id"]!=scope["workspace_id"] or stored["result"]["workspace_version"]!=scope["version"]:raise ValueError("Workspace scope mismatch.")
@@ -598,6 +600,8 @@ class Store:
             refs=qa_input["revisions"]
             if type(qa_input["workspace_id"]) is not str or not re.fullmatch(r"[a-f0-9]{32}",qa_input["workspace_id"]) or type(qa_input["version"]) is not int or not 1<=qa_input["version"]<2147483647 or type(refs) is not dict or not 1<=len(refs)<=16 or not all(type(k) is str and re.fullmatch(r"[a-f0-9]{32}",k) and type(v) is str and SHA.fullmatch(v) for k,v in refs.items()):raise ValueError("Invalid workspace selection.")
             if project!=min(refs) or ref!=refs[project]:raise ValueError("Invalid workspace run anchor.")
+        elif kind=="qa" and operation=="deep-runtime":
+            if type(qa_input) is not dict or set(qa_input)!={"plan_id","confirm_isolated"} or qa_input["confirm_isolated"] is not True or type(qa_input["plan_id"]) is not str or not re.fullmatch(r"[a-f0-9]{64}",qa_input["plan_id"]):raise ValueError("Reviewed runtime plan and explicit consent required.")
         elif kind=="qa":
             from .enterprise_lab import validate_inputs
             if not isinstance(qa_input,dict) or set(qa_input)!={"base","spec"}:raise ValueError("Invalid QA job input.")
@@ -622,6 +626,10 @@ class Store:
                 # interpreting the internal sorted storage anchor as a project.
                 self.workspace_selection(conn,tenant,qa_input,require_current=True)
             elif registered["archived_at"] is not None:raise Conflict("Restore the project before queuing new runs.")
+            if kind=="qa" and operation=="deep-runtime":
+                from .runtime_plans import approved
+                try:approved(project,qa_input["plan_id"],ref,tenant)
+                except (ValueError,OSError):raise Conflict("Reviewed runtime approval unavailable.") from None
             epoch=None
             if kind=="candidate":
                 image=candidate_image()
@@ -906,6 +914,9 @@ def _execute_claimed(store,job,lease_seconds):
                 result=seal("deep-workspace",report,project_id=job["project_id"])
                 # Recheck membership and archive state after analysis.
                 store.workspace_sources(job["tenant_id"],inputs)
+            elif job["operation"]=="deep-runtime":
+                from .runtime_plans import execute
+                result=seal("deep-runtime",execute(root,job["project_id"],ref,inputs["plan_id"],job["tenant_id"]),expected_revision=ref,project_id=job["project_id"])
             else:result=seal(job["operation"],run(root,ref,job["operation"],inputs["base"],inputs["spec"]),expected_revision=ref,project_id=job["project_id"])
             if len(json.dumps(result).encode())>4*1024*1024:raise ValueError("QA evidence exceeds export budget.")
             if not lost.is_set():store.finish(job,result=result)
@@ -947,6 +958,13 @@ class RemoteImportRequest(BaseModel):
     url:str=Field(min_length=1,max_length=2048)
     branch:str=Field(min_length=1,max_length=128)
     access_token:str|None=Field(default=None,max_length=4096)
+
+class RuntimeRequest(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    project_id:str=Field(pattern=r"^[a-f0-9]{32}$")
+    revision:str=Field(pattern=r"^[a-f0-9]{40}$")
+    plan_id:str=Field(pattern=r"^[a-f0-9]{64}$")
+    confirm_isolated:bool=Field(strict=True)
 
 class WorkspaceAnalysisRequest(BaseModel):
     model_config=ConfigDict(extra="forbid")
@@ -1103,6 +1121,23 @@ def create_app(store,webhook_secret=None,dist=None):
     def queue_workspace(ident:str,body:WorkspaceAnalysisRequest,idempotency_key:Annotated[str,Header(min_length=1,max_length=100)],p=Depends(operator)):
         refs=body.revisions;anchor=min(refs)
         try:return store.enqueue(p["tenant_id"],anchor,refs[anchor],"workspace:"+idempotency_key,p["actor"],kind="qa",operation="deep-workspace",qa_input={"workspace_id":ident,"version":body.version,"revisions":refs})
+        except ValueError as exc:raise error(exc) from None
+
+    @app.get("/v1/projects/{project_id}/runtime-plans")
+    def runtime_plans(project_id:str,revision:str,p=Depends(principal)):
+        try:
+            ref=require_sha(revision)
+            with store.tenant_connection(p["tenant_id"]) as conn:
+                row=conn.execute("SELECT archived_at FROM projects WHERE tenant_id=%s AND id=%s",(p["tenant_id"],project_id)).fetchone()
+                if not row:raise NotFound("Project not found.")
+            from .runtime_plans import listing
+            return {**listing(project_id,ref,p["tenant_id"]),"can_execute":row["archived_at"] is None and "qa_lab" in CAPABILITIES[p["role"]]}
+        except ValueError as exc:raise error(exc) from None
+        except OSError:raise HTTPException(409,"Runtime approval catalog unavailable.") from None
+
+    @app.post("/v1/runtime-runs",status_code=202)
+    def queue_runtime(body:RuntimeRequest,idempotency_key:Annotated[str,Header(min_length=1,max_length=100)],p=Depends(operator)):
+        try:return store.enqueue(p["tenant_id"],body.project_id,body.revision,"runtime:"+idempotency_key,p["actor"],kind="qa",operation="deep-runtime",qa_input={"plan_id":body.plan_id,"confirm_isolated":body.confirm_isolated})
         except ValueError as exc:raise error(exc) from None
 
     @app.post("/v1/qa-runs",status_code=202)

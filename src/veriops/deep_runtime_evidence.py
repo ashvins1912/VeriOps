@@ -9,11 +9,7 @@ from .production_acceptance import _read,_decode
 from .deep_system import committed_report,digest
 from .security import redact_data
 
-def run(root,plan_path,plan_sha256,confirm):
-    if confirm is not True:raise ValueError("Explicit isolated runtime consent required.")
-    if not isinstance(plan_sha256,str) or not re.fullmatch(r"[a-f0-9]{64}",plan_sha256):raise ValueError("Reviewed plan digest required.")
-    raw=_read(plan_path,256*1024)
-    if hashlib.sha256(raw).hexdigest()!=plan_sha256:raise ValueError("Reviewed plan digest mismatch.")
+def validate_plan(raw):
     plan=_decode(raw)
     fields={"revision","source_report_sha256","adapter","image","expected_test_ids","test_paths","finding_ids"}
     if type(plan) is not dict or set(plan)!=fields or redact_data(plan)!=plan:raise ValueError("Invalid or sensitive runtime plan.")
@@ -26,6 +22,16 @@ def run(root,plan_path,plan_sha256,confirm):
     if type(expected) is not list or not 1<=len(expected)<=20000 or not all(type(x) is str and 1<=len(x)<=4096 for x in expected) or len(set(expected))!=len(expected):raise ValueError("Exact unique expected test identifiers required.")
     if type(paths) is not list or len(paths)>100 or not all(type(x) is str and re.fullmatch(r"[A-Za-z0-9_./-]{1,256}",x) and not x.startswith(("/","-")) and ".." not in Path(x).parts for x in paths) or (adapter!="pytest" and paths):raise ValueError("Invalid reviewed test paths.")
     if type(findings) is not list or len(findings)>1000 or not all(hexid(x,64) for x in findings) or len(set(findings))!=len(findings):raise ValueError("Invalid finding references.")
+    return plan
+
+def run(root,plan_path,plan_sha256,confirm):
+    if confirm is not True:raise ValueError("Explicit isolated runtime consent required.")
+    if not isinstance(plan_sha256,str) or not re.fullmatch(r"[a-f0-9]{64}",plan_sha256):raise ValueError("Reviewed plan digest required.")
+    raw=_read(plan_path,256*1024)
+    if hashlib.sha256(raw).hexdigest()!=plan_sha256:raise ValueError("Reviewed plan digest mismatch.")
+    plan=validate_plan(raw)
+    ref,adapter,image=plan["revision"],plan["adapter"],plan["image"]
+    expected,paths,findings=plan["expected_test_ids"],plan["test_paths"],plan["finding_ids"]
     static=committed_report(root,ref)
     if static["report_sha256"]!=plan["source_report_sha256"] or not set(findings)<={f["finding_id"] for f in static["findings"]}:raise ValueError("Static evidence changed; review exact revision and regenerate plan.")
     from .isolated_tests import run_isolated
