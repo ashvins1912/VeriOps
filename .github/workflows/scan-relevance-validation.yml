@@ -1,7 +1,7 @@
 name: Scan relevance and candidate UI validation
 on:
   push:
-    branches: [enhancement/scan-accuracy-candidate-operations, enhancement/unified-scan-remediation, enhancement/extended-scan-assurance, enhancement/exact-multirule-replay, hardening/qa-result-validation, hardening/qa-acceptance-closure, hardening/qa-gap-closure-integration, feature/deep-system-analyzer-foundation, hardening/deep-system-main-integration, hardening/enterprise-scoped-candidate-operations, hardening/native-parser-runtime-readiness, main]
+    branches: [enhancement/scan-accuracy-candidate-operations, enhancement/unified-scan-remediation, enhancement/extended-scan-assurance, enhancement/exact-multirule-replay, hardening/qa-result-validation, hardening/qa-acceptance-closure, hardening/qa-gap-closure-integration, feature/deep-system-analyzer-foundation, hardening/deep-system-main-integration, hardening/enterprise-scoped-candidate-operations, hardening/native-parser-runtime-readiness, hardening/command-coverage-completion, main]
   pull_request:
     branches: [main, hardening/qa-gap-closure-integration]
   merge_group:
@@ -48,7 +48,7 @@ jobs:
           npm run build
           npx playwright install --with-deps chromium
           npx playwright test e2e/scan-relevance.spec.js --reporter=line
-          npx playwright test e2e/enterprise-ux.spec.js --grep "enterprise QA unique export|enterprise scoped finding selection|enterprise deep workspace queue|enterprise reviewed runtime action" --reporter=line
+          npx playwright test e2e/enterprise-ux.spec.js --grep "enterprise QA unique export|enterprise scoped finding selection|enterprise deep workspace queue|enterprise reviewed runtime action|enterprise reviewed command selection and consent" --reporter=line
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

@@ -590,3 +590,108 @@ def test_command_catalog_covers_all_cli_parser_entries():
     assert set(names)==expected
     row=next(r for r in catalog if r["command"]=="deep-runtime")
     assert row["local"]=="runtime" and row["enterprise"]=="Projects"
+
+
+def test_reviewed_commands_archive_and_provenance_input_binding(tmp_path,monkeypatch):
+    from veriops.reviewed_commands import execute,approved,listing,directory
+    from veriops.provenance import manifest
+    from veriops.qa_results import seal,verify
+    import io,zipfile
+    root=tmp_path/"repo";root.mkdir();(root/"a.py").write_text("value=1\n")
+    def git(*args):return subprocess.check_output(["git","-C",str(root),*args],text=True).strip()
+    git("init","-q");git("add",".");git("-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","fixture")
+    ref=git("rev-parse","HEAD")
+    plan,path,hashes=provision_command_plan(tmp_path,monkeypatch,"app",ref,command="verify-provenance",inputs={"manifest":json.dumps(manifest(root,ref)).encode()})
+    assert execute(root,"app",ref,plan)["gate_passed"] is True
+    report=execute(root,"app",ref,plan)
+    assert verify(seal("reviewed-command",report,expected_revision=ref,project_id="app"))
+    (directory("app")/"inputs"/hashes["manifest"]).write_bytes(b"{}")
+    with pytest.raises(ValueError,match="digest mismatch"):execute(root,"app",ref,plan)
+    with pytest.raises((ValueError,OSError)):approved("other",plan,ref)
+    buf=io.BytesIO()
+    with zipfile.ZipFile(buf,"w") as z:z.writestr("a.py","x=1/0\n")
+    ident,_,_=provision_command_plan(tmp_path,monkeypatch,"app",ref,command="deep-archive",inputs={"archive":buf.getvalue()})
+    result=execute(root,"app",ref,ident)
+    assert result["gate_passed"] is None
+    assert any(f["rule_id"]=="DSA_LITERAL_ZERO_DIVISOR" for f in result["result"]["findings"])
+    assert result["production_approved"] is False
+    assert {v["command"] for v in listing("app",ref)["plans"]}=={"verify-provenance","deep-archive"}
+    bad=io.BytesIO()
+    with zipfile.ZipFile(bad,"w") as z:z.writestr("../bad.py","x=1\n")
+    ident,_,_=provision_command_plan(tmp_path,monkeypatch,"app",ref,command="deep-archive",inputs={"archive":bad.getvalue()})
+    with pytest.raises(ValueError):execute(root,"app",ref,ident)
+    assert not (root/"bad.py").exists()
+
+def provision_command_plan(tmp_path,monkeypatch,project,ref,tenant=None,command="init-guardrails",inputs=None,parameters=None):
+    import hashlib
+    from veriops.reviewed_commands import directory
+    root=tmp_path/"command-plans";root.mkdir(exist_ok=True)
+    monkeypatch.setenv("VERIOPS_COMMAND_PLAN_DIR",str(root))
+    folder=directory(project,tenant);folder.mkdir(parents=True,exist_ok=True)
+    (folder/"inputs").mkdir(exist_ok=True)
+    hashes={}
+    for slot,raw in (inputs or {}).items():
+        sha=hashlib.sha256(raw).hexdigest();(folder/"inputs"/sha).write_bytes(raw);hashes[slot]=sha
+    plan={"command":command,"revision":ref,"inputs":hashes,"parameters":parameters or {}}
+    raw=json.dumps(plan).encode();ident=hashlib.sha256(raw).hexdigest()
+    path=folder/(ident+".json");path.write_bytes(raw)
+    return ident,path,hashes
+
+
+def test_sql_defect_rules_comments_literals_dml_ddl_and_scope(tmp_path):
+    from veriops.sql_defects import review
+    from veriops.defect_analyzer import defect_audit
+    from veriops.projects import inventory
+    from veriops.qa_results import seal,verify
+    sql="""-- UPDATE items SET x=1;
+SELECT 'DELETE FROM items; WHERE x = NULL';
+UPDATE items SET x = (SELECT x FROM other WHERE id=1);
+DELETE FROM items WHERE 1=1;
+SELECT * FROM items WHERE x = NULL;
+SELECT * FROM items WHERE id NOT IN (1,NULL,2);
+SELECT 8 / 0;
+INSERT INTO items (a,b) VALUES (1),(1,2);
+CREATE TABLE example (id integer, id integer);
+UPDATE items SET x = NULL WHERE id=1;
+DELETE FROM items WHERE id=1;
+SELECT * FROM items WHERE x IS NULL;
+"""
+    rows,gaps=review("db/schema.sql",sql)
+    assert not gaps
+    assert {r["rule_id"]:r["line"] for r in rows}=={f"SQL-DEF-{i:03d}":i+2 for i in range(1,8)}
+    assert all(not r["automatic_candidate"] for r in rows)
+    assert not review("a.sql","SELECT 'x = NULL'; /* DELETE FROM table; */ SELECT 1 / 2;")[0]
+    assert review("a.sql","WITH x AS (SELECT 1) SELECT * FROM x;")[1]
+    assert review("a.sql","CREATE FUNCTION f() RETURNS void AS $$ BEGIN DELETE FROM x; END $$ LANGUAGE plpgsql;")[1]
+    root=tmp_path/"sql-repo";root.mkdir();(root/"db").mkdir();(root/"db/schema.sql").write_text(sql)
+    (root/"procedural.sql").write_text("WITH x AS (SELECT 1) SELECT * FROM x;")
+    def git(*args):return subprocess.check_output(["git","-C",str(root),*args],text=True).strip()
+    git("init","-q");git("add",".");git("-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","fixture")
+    ref=git("rev-parse","HEAD");report=defect_audit(root,ref)
+    assert len(report["findings"])==7
+    assert report["coverage_details"]["sql_files_reviewed"]==2
+    assert not report["coverage_details"]["all_selected_sources_evaluated"]
+    assert not report["coverage_details"]["unsupported_files"]
+    assert verify(seal("defects",report,expected_revision=ref))
+    core=inventory(root,ref)["unified_scan"]
+    assert {r["rule_id"] for r in core["findings"] if r["analyzer"]=="defect"}=={r["rule_id"] for r in rows}
+    assert not core["complete_for_core_scope"]
+    graph=build_snapshot("sql-app",[("db/schema.sql",sql)],0,"directory")
+    verify_snapshot(graph)
+    assert {r["rule_id"]:r["severity"] for r in analyze([graph])["findings"] if r["rule_id"].startswith("SQL-DEF-")}=={r["rule_id"]:r["severity"] for r in rows}
+    from veriops.deep_system import committed_report
+    assert verify(seal("deep-system",committed_report(root,ref),expected_revision=ref))
+
+
+def test_sql_benchmark_positive_negative_and_complex_abstention(tmp_path):
+    from veriops.deep_benchmark import evaluate,REQUIRED_SCOPES
+    import hashlib
+    rule="SQL-DEF-001"
+    cases=[{"id":name,"rule":rule,"expected":expected,"projects":{"app":{"query.sql":source}}} for name,expected,source in (
+        ("bad",True,"DELETE FROM orders;"),("good",False,"DELETE FROM orders WHERE id=1;"),("complex",False,"WITH x AS (SELECT 1) SELECT * FROM x;"))]
+    raw=json.dumps(cases).encode();path=tmp_path/"holdout.json";path.write_bytes(raw)
+    report=evaluate(path,hashlib.sha256(raw).hexdigest())
+    scope=report["by_rule_language"][rule+"/sql"]
+    assert scope["tp"]==1 and scope["tn"]==1 and scope["negative_abstentions"]==1
+    assert len(REQUIRED_SCOPES)==38
+    assert not report["observed_thresholds_met"]

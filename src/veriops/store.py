@@ -244,7 +244,7 @@ class StateStore:
                 counts[project]=conn.execute("SELECT count(*) FROM runs WHERE namespace=? AND project_id=?",args).fetchone()[0]
                 active=conn.execute("SELECT payload,digest FROM runs WHERE namespace=? AND project_id=? AND status='running' LIMIT 1",args).fetchone()
                 latest=active or conn.execute("SELECT payload,digest FROM runs WHERE namespace=? AND project_id=? ORDER BY created_at DESC,id DESC LIMIT 1",args).fetchone()
-                scan=conn.execute("SELECT payload,digest FROM runs WHERE namespace=? AND project_id=? AND status='scanned' AND coalesce(json_extract(payload,'$.mode'),'scan')!='runtime' ORDER BY created_at DESC,id DESC LIMIT 1",args).fetchone()
+                scan=conn.execute("SELECT payload,digest FROM runs WHERE namespace=? AND project_id=? AND status='scanned' AND coalesce(json_extract(payload,'$.mode'),'scan') NOT IN ('runtime','reviewed-command') ORDER BY created_at DESC,id DESC LIMIT 1",args).fetchone()
                 if latest:result.append(unpack(*latest))
                 if scan and scan!=latest:result.append(unpack(*scan))
             conn.commit()

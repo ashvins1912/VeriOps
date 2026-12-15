@@ -139,3 +139,67 @@ def test_reviewed_runtime_api_queue_and_evidence(api,tmp_path,monkeypatch):
     path.unlink()
     with pytest.raises(HTTPError) as exc:request(base,"/api/runtime-runs",body)
     assert exc.value.code==400
+
+
+def test_reviewed_command_queue_durable_evidence_and_consent(api,tmp_path,monkeypatch):
+    from veriops.projects import revision
+    from veriops.qa_results import verify
+    base,store=api;ref=revision(store.registry.get("fixture")["root"])
+    ident,path,_=provision_command_plan(tmp_path,monkeypatch,"fixture",ref)
+    body={"project_id":"fixture","revision":ref,"plan_id":ident,"confirm_reviewed":True}
+    assert request(base,"/api/command-plans?project=fixture")[1]["plans"][0]["id"]==ident
+    with pytest.raises(HTTPError) as exc:request(base,"/api/command-runs",{**body,"confirm_reviewed":False})
+    assert exc.value.code==400
+    status,job=request(base,"/api/command-runs",body);assert status==202
+    for _ in range(100):
+        detail=request(base,"/api/runs/"+job["id"])[1]
+        if detail["status"]!="running":break
+        time.sleep(.02)
+    assert detail["status"]=="scanned",detail
+    assert verify(detail["command_evidence"],operation="reviewed-command",revision=ref,project_id="fixture")
+    assert detail["command_evidence"]["result"]["result"]["files_written"] is False
+    path.unlink()
+    with pytest.raises(HTTPError) as exc:request(base,"/api/command-runs",body)
+    assert exc.value.code==400
+
+def provision_command_plan(tmp_path,monkeypatch,project,ref,tenant=None,command="init-guardrails",inputs=None,parameters=None):
+    import hashlib
+    from veriops.reviewed_commands import directory
+    root=tmp_path/"command-plans";root.mkdir(exist_ok=True)
+    monkeypatch.setenv("VERIOPS_COMMAND_PLAN_DIR",str(root))
+    folder=directory(project,tenant);folder.mkdir(parents=True,exist_ok=True)
+    (folder/"inputs").mkdir(exist_ok=True)
+    hashes={}
+    for slot,raw in (inputs or {}).items():
+        sha=hashlib.sha256(raw).hexdigest();(folder/"inputs"/sha).write_bytes(raw);hashes[slot]=sha
+    plan={"command":command,"revision":ref,"inputs":hashes,"parameters":parameters or {}}
+    raw=json.dumps(plan).encode();ident=hashlib.sha256(raw).hexdigest()
+    path=folder/(ident+".json");path.write_bytes(raw)
+    return ident,path,hashes
+
+
+def test_local_scan_queue_ui_api_and_reviewed_private_backup(api,tmp_path,monkeypatch):
+    from veriops.projects import revision
+    from veriops.qa_results import verify
+    base,store=api;ref=revision(store.registry.get("fixture")["root"])
+    body={"action":"enqueue","project_id":"fixture","revision":ref,"request_key":"fixture-ui-queue"}
+    status,job=request(base,"/api/local-scan-queue",body);assert status==202
+    assert request(base,"/api/local-scan-queue",body)[1]["id"]==job["id"]
+    assert request(base,"/api/local-scan-queue")[1][0]["id"]==job["id"]
+    assert request(base,"/api/local-scan-queue",{"action":"cancel","job":job["id"]})[1]["status"]=="blocked"
+    assert request(base,"/api/local-scan-queue?job="+job["id"])[1]["cancel_requested"] is True
+    assert request(base,"/api/local-scan-queue",{"action":"work-once","confirm":True})[1]["status"]=="idle"
+    backup=tmp_path/"private-backups";backup.mkdir(mode=0o700)
+    monkeypatch.setenv("VERIOPS_STATE_BACKUP_DIR",str(backup))
+    ident,_,_=provision_command_plan(tmp_path,monkeypatch,"fixture",ref,command="state-backup")
+    status,run=request(base,"/api/command-runs",{"project_id":"fixture","revision":ref,"plan_id":ident,"confirm_reviewed":True})
+    assert status==202
+    for _ in range(200):
+        detail=request(base,"/api/runs/"+run["id"])[1]
+        if detail["status"]!="running":break
+        time.sleep(.02)
+    assert detail["status"]=="scanned",detail
+    assert verify(detail["command_evidence"])
+    result=detail["command_evidence"]["result"]["result"]
+    assert result["valid"] and (backup/result["backup_id"]).is_file()
+    assert len(list(backup.iterdir()))==1

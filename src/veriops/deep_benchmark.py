@@ -15,11 +15,13 @@ HTTP_RULES={"DSA_REQUIRED_PARAMETER","DSA_REQUIRED_BODY","DSA_REQUIRED_FIELD","D
 DECLARED_RULES={"DSA_SERVICE_REQUIRED","DSA_SERVICE_TYPE"}
 PY_RULES={"DSA_LITERAL_ZERO_DIVISOR","DSA_EMPTY_SEQUENCE_INDEX","DSA_SWALLOWED_EXCEPTION"}
 CSS_RULES={"DSA_CSS_FIXED_WIDTH","DSA_CSS_VIEWPORT_HEIGHT"}
-RULES=HTTP_RULES|DECLARED_RULES|PY_RULES|CSS_RULES
+from .sql_defects import RULES as SQL_RULES
+RULES=HTTP_RULES|DECLARED_RULES|PY_RULES|CSS_RULES|set(SQL_RULES)
 HTTP_LANGUAGES={"python","javascript","typescript","tsx"}
-REQUIRED_SCOPES={f"{r}/{lang}" for r in HTTP_RULES for lang in HTTP_LANGUAGES}|{f"{r}/manifest" for r in DECLARED_RULES}|{f"{r}/python" for r in PY_RULES}|{f"{r}/css" for r in CSS_RULES}
+REQUIRED_SCOPES={f"{r}/{lang}" for r in HTTP_RULES for lang in HTTP_LANGUAGES}|{f"{r}/manifest" for r in DECLARED_RULES}|{f"{r}/python" for r in PY_RULES}|{f"{r}/css" for r in CSS_RULES}|{f"{r}/sql" for r in SQL_RULES}
 
 def fixture_language(rule,graphs):
+    if rule in SQL_RULES:return "sql" if all(language(p)=="sql" for g in graphs for p in g["files"]) else "unresolved"
     if rule in DECLARED_RULES:return "manifest"
     if rule in PY_RULES:return "python" if all(language(p)=="python" for g in graphs for p in g["files"]) else "unresolved"
     if rule in CSS_RULES:return "css" if all(language(p)=="css" for g in graphs for p in g["files"]) else "unresolved"
@@ -60,8 +62,9 @@ def evaluated_absence(rule,graphs,report):
     if len(graphs)!=1:return False
     g=graphs[0]
     files=g["files"]
-    wanted=".py" if rule in PY_RULES else ".css"
+    wanted=".sql" if rule in SQL_RULES else ".py" if rule in PY_RULES else ".css"
     if len(files)!=1 or not next(iter(files)).endswith(wanted):return False
+    if rule in SQL_RULES:return not any(x["layer"]=="sql_defects" for x in g["coverage"])
     if any(x["layer"]=="parser" for x in g["coverage"]):return False
     return True
 

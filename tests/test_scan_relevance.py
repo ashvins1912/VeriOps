@@ -31,9 +31,11 @@ def test_coverage_and_stale_patch_are_explicit(tmp_path):
     git("add",".");git("-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","fixture")
     report=defect_audit(tmp_path)
     coverage=report["coverage_details"]
-    assert coverage["evaluated_files"]==1
+    assert coverage["evaluated_files"]==2
     assert coverage["parse_errors"][0]["file"]=="src/bad.py"
-    assert coverage["unsupported_files"][0]["file"]=="src/query.sql"
+    assert not coverage["unsupported_files"]
+    assert coverage["sql_files_reviewed"]==1
+    assert not coverage["sql_unresolved_statements"]
     assert coverage["all_selected_sources_evaluated"] is False
     assert len(report["findings"])==1
     result=audit_diff(tmp_path,"not applicable",expected_revision="0"*40)

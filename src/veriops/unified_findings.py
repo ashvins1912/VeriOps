@@ -8,7 +8,7 @@ from .defect_analyzer import analyze_sources
 
 MAX_FINDINGS=400
 MAX_BYTES=768*1024
-DEFECT_SUFFIXES={".py",".js",".jsx",".mjs",".cjs",".ts",".tsx",".java"}
+DEFECT_SUFFIXES={".py",".js",".jsx",".mjs",".cjs",".ts",".tsx",".java",".sql"}
 SEVERITY={"BLOCKER":0,"CRITICAL":0,"HIGH":1,"MEDIUM":2,"LOW":3,"INFO":4,"UNKNOWN":5}
 
 def defect_target(revision,row,source):
@@ -56,7 +56,9 @@ def build(revision,sources,inventory,policy_digest):
         size+=len(canonical(r))
         if len(out)>=MAX_FINDINGS or size>MAX_BYTES:break
         out.append(r)
-    coverage={"source_files":len(sources),"skipped_files":inventory.get("skipped_files",0),
+    from .sql_defects import review as review_sql
+    sql_gaps=sum(len(review_sql(p,s)[1]) for p,s in sources if p.lower().endswith(".sql"))
+    coverage={"sql_unresolved_statements":sql_gaps,"source_files":len(sources),"skipped_files":inventory.get("skipped_files",0),
         "parse_errors":len(inventory.get("parse_errors",[])),
         "defect_unsupported_files":sum(PurePosixPath(p).suffix.lower() not in DEFECT_SUFFIXES for p,_ in sources),
         "invalid_observations":rejected,"omitted_findings":count-len(out),
@@ -64,7 +66,7 @@ def build(revision,sources,inventory,policy_digest):
         "not_run":["compiler_semantics","runtime_verification","supply_chain_registry","specialized_assurance"]}
     body={"schema_version":1,"revision":revision,"policy_sha256":policy_digest,
           "findings":out,"total_observations":count,"coverage_details":coverage,
-          "complete_for_core_scope":not any(coverage[k] for k in ("skipped_files","parse_errors","invalid_observations","omitted_findings","defect_unsupported_files")),
+          "complete_for_core_scope":not any(coverage[k] for k in ("skipped_files","parse_errors","invalid_observations","omitted_findings","defect_unsupported_files","sql_unresolved_statements")),
           "production_approved":False,
           "coverage":"Core committed-source inventory, policy and defect leads. Correlation is not equivalence. Unrun engines, unsupported language/rule pairs and runtime behavior remain unresolved."}
     return {**body,"artifact_sha256":digest(body)}
