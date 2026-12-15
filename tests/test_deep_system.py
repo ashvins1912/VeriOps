@@ -471,3 +471,15 @@ def test_http_ambiguous_headers_multipart_and_directionality_abstain():
     assert not report["findings"] and report["integration_checks"][0]["status"]=="UNRESOLVED"
     skipped=build_snapshot("ui",[("client.py",consumer("{'name':'ok','quantity':2}"))],1,"directory")
     assert analyze([skipped,standard])["integration_checks"][0]["status"]=="UNRESOLVED"
+
+
+def test_declared_response_status_and_adjacent_unchecked_json():
+    doc=json.loads(schema())
+    doc["paths"]["/orders"]["post"]["responses"].update({"204":{"description":"empty"},"429":{"description":"limited"},"503":{"description":"unavailable"}})
+    server=snap("orders",[("openapi.json",json.dumps(doc))])
+    source=consumer("{'name':'ok','quantity':2}").replace("return requests.post","response = requests.post")+"    return response.json()\n"
+    result=analyze([snap("client",[("a.py",source)]),server])
+    assert {f["rule_id"] for f in result["findings"]}=={"DSA_HTTP_JSON_NO_CONTENT","DSA_HTTP_UNCHECKED_ERROR_STATUS"}
+    assert all(f["steps"][-1]["line"]==5 and f["runtime_verified"] is False for f in result["findings"])
+    guarded=source.replace("    return response.json()","    if response.status_code == 204:\n        return None\n    response.raise_for_status()\n    return response.json()")
+    assert not analyze([snap("client",[("a.py",guarded)]),server])["findings"]

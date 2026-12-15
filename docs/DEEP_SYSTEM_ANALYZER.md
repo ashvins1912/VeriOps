@@ -95,3 +95,7 @@ A bounded request-local Python ParseSession reuses exact-content ASTs across the
 ## Contract uncertainty and graph schema v4
 
 The v4 snapshot distinguishes multipart/competing body arguments, case-colliding literal headers, request read-only properties and legacy nullable declarations in OpenAPI 3.1. These cases abstain rather than invent a verified request match. Skipped/omitted sources also preclude a checked-subset status. Regenerate earlier graph snapshots in a reviewed private registry. No remote schema access or target requests are made.
+
+## Declared response status review
+
+A literal bound Python HTTP call assigned to a local followed immediately by `return response.json()` is linked to explicit declared 204, 429 and 5xx responses. Diagnostics include the call, provider declaration and decode coordinates. Intervening status handling or complex response lifetime is outside this rule; no execution or general exception-propagation proof is implied.

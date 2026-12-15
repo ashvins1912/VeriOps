@@ -275,7 +275,7 @@ class Builder:
                          "body":body,"body_supplied":"body" in options,
                          "headers":ts_fields(options["headers"],data) if "headers" in options else {},
                          "query":{},"auth_unknown":"credentials" in options,
-                         "timeout_declared":"signal" in options})
+                         "timeout_declared":"signal" in options,"unchecked_json_decode":None})
             self.calls.append(call)
             if "signal" not in options:
                 self.finding("DSA_FETCH_ABORT_UNDECLARED",where,"Literal fetch call has no explicit abort signal; wrapper or runtime cancellation remains unverified.",cwe="CWE-400")
@@ -339,6 +339,17 @@ class Builder:
         shadow={a.arg for a in ast.walk(tree) if isinstance(a,ast.arg)}|{n.id for n in ast.walk(tree) if isinstance(n,ast.Name) and isinstance(n.ctx,(ast.Store,ast.Del))}
         imports-=shadow
         if wildcard:imports.clear()
+        response_decodes={}
+        # Adjacent assignment then return response.json(): no intervening status
+        # check. Complex response lifetimes are intentionally not inferred.
+        for fn in tree.body:
+            if not isinstance(fn,(ast.FunctionDef,ast.AsyncFunctionDef)):continue
+            for left,right in zip(fn.body,fn.body[1:]):
+                if not isinstance(left,ast.Assign) or len(left.targets)!=1 or not isinstance(left.targets[0],ast.Name) or not isinstance(left.value,ast.Call):continue
+                if not isinstance(right,ast.Return) or not isinstance(right.value,ast.Call):continue
+                dec=right.value;receiver=dec.func
+                if isinstance(receiver,ast.Attribute) and receiver.attr=="json" and isinstance(receiver.value,ast.Name) and receiver.value.id==left.targets[0].id and not dec.args and not dec.keywords:
+                    response_decodes[id(left.value)]=loc(self.project,self.revision,path,dec.lineno,dec.col_offset+1)
         for n in ast.walk(tree):
             if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)):
                 seq=n.body
@@ -362,7 +373,7 @@ class Builder:
                  "headers":fields(kw["headers"]) if "headers" in kw else {},
                  "query":fields(kw["params"]) if "params" in kw else {},
                  "auth_unknown":"auth" in kw or "cookies" in kw,
-                 "timeout_declared":"timeout" in kw})
+                 "timeout_declared":"timeout" in kw,"unchecked_json_decode":response_decodes.get(id(n))})
             self.calls.append(call)
             if not call["timeout_declared"]:self.finding("DSA_HTTP_TIMEOUT_UNDECLARED",call["location"],"Direct HTTP call has no explicit timeout argument; library and runtime defaults require review.",cwe="CWE-400")
             elif isinstance(kw["timeout"],ast.Constant) and kw["timeout"].value is None:
@@ -494,7 +505,9 @@ class Builder:
                                 if s.get("type")=="http" and str(s.get("scheme")).lower()=="bearer":auth="authorization"
                                 elif s.get("type")=="apiKey" and s.get("in")=="header" and type(s.get("name")) is str:auth=s["name"].lower()
                         if auth is None:unknown=True
-                    self.contracts.append(_public({"node":key,"location":where,"method":method.upper(),"origin":ep[0],"path":target,"required":required,"body":body,"body_required":body_required,"auth_header":auth,"unresolved_schema":unknown}))
+                    responses=op.get("responses",{})
+                    statuses=sorted(str(code) for code in responses if re.fullmatch(r"[1-5][0-9]{2}",str(code))) if isinstance(responses,dict) else []
+                    self.contracts.append(_public({"response_statuses":statuses,"node":key,"location":where,"method":method.upper(),"origin":ep[0],"path":target,"required":required,"body":body,"body_required":body_required,"auth_header":auth,"unresolved_schema":unknown}))
     def build(self,items,skipped,source_kind):
         for path,source in items:
             checked_path(path);lang=language(path)
@@ -603,11 +616,13 @@ def verify_snapshot(snapshot):
                     need(row["method"].lower() in METHODS and type(row["origin"]) is str and type(row["path"]) is str)
                     need(all(row[k] is None or type(row[k]) is dict for k in ("body","headers","query")))
                     need(all(type(row[k]) is bool for k in ("body_supplied","auth_unknown","timeout_declared")))
+                    if row.get("unchecked_json_decode") is not None:coord(row["unchecked_json_decode"])
                 elif group=="http_contracts":
                     need(nodes[row["node"]]["kind"]=="http_contract" and row["method"].lower() in METHODS and type(row["path"]) is str and type(row["origin"]) is str)
                     need(type(row["required"]) is dict and set(row["required"])=={"header","query","path","cookie"} and all(type(v) is list and all(type(n) is str for n in v) for v in row["required"].values()))
                     need(row["body"] is None or type(row["body"]) is dict)
                     need(all(type(row[k]) is bool for k in ("body_required","unresolved_schema")))
+                    codes=row["response_statuses"];need(type(codes) is list and len(codes)<=500 and all(type(c) is str and re.fullmatch(r"[1-5][0-9]{2}",c) for c in codes) and len(codes)==len(set(codes)))
                 else:
                     from .service_contracts import PROTOCOLS
                     need(nodes[row["node"]]["kind"]=="declared_service_contract" and row["protocol"] in PROTOCOLS and row["role"] in {"producer","consumer"} and type(row["name"]) is str)
@@ -630,9 +645,9 @@ def analyze(snapshots):
     calls=[x for s in snapshots for x in s["http_calls"]]
     if len(contracts)>4000 or len(calls)>4000:raise ValueError("Cross-project integration budget exceeded.")
     links=[];findings=[f for s in snapshots for f in s["findings"]];checks=[]
-    def lead(call,contract,rule,expected,actual,message):
+    def lead(call,contract,rule,expected,actual,message,*,sink=None):
         row={"rule_id":rule,"severity":"MEDIUM","confidence":"STATIC_REVIEW_LEAD","location":call["location"],"message":message,
-             "expected":expected,"actual":actual,"cwe":None,"steps":[call["location"],contract["location"]],"runtime_verified":False,"patch":None}
+             "expected":expected,"actual":actual,"cwe":None,"steps":[call["location"],contract["location"]]+([sink] if sink else []),"runtime_verified":False,"patch":None}
         row=_public(row);findings.append({"finding_id":digest(row),**row})
     by_origin=defaultdict(list)
     for c in contracts:by_origin[(c["origin"],c["method"])].append(c)
@@ -655,6 +670,14 @@ def analyze(snapshots):
                 if name not in names or (type(names[name]) is dict and names[name].get("type")=="null"):
                     lead(call,c,"DSA_REQUIRED_PARAMETER",{"location":field,"name":name},{"presence":"absent_or_null"},"Required declared parameter not supplied in literal call; runtime injection remains unverified.")
                 elif type(names[name]) is not dict or names[name].get("type")=="unknown":unknown=True
+        decode=call.get("unchecked_json_decode")
+        if decode:
+            statuses=c.get("response_statuses",[])
+            if "204" in statuses:
+                lead(call,c,"DSA_HTTP_JSON_NO_CONTENT",{"declared_status":"204","review":"handle empty response"},{"decode":"immediate json()"},"Contract declares HTTP 204 while the adjacent response path unconditionally decodes JSON; review no-content handling.",sink=decode)
+            errors=sorted(code for code in statuses if code=="429" or code.startswith("5"))
+            if errors:
+                lead(call,c,"DSA_HTTP_UNCHECKED_ERROR_STATUS",{"declared_statuses":errors,"review":"handle status before decoding"},{"decode":"immediate json()"},"Declared rate-limit or server error responses reach an adjacent unchecked JSON decode; review status-specific handling.",sink=decode)
         if c["body_required"] and not call["body_supplied"]:
             lead(call,c,"DSA_REQUIRED_BODY",{"required":True},{"supplied":False},"Required request body is absent.")
         body=c["body"];actual=call["body"]
