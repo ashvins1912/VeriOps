@@ -157,12 +157,18 @@ def public_run(row):
     if row.get("kind")=="candidate" and isinstance(row.get("qa_input"),dict):
         scope=row["qa_input"]
         public["candidate_scope"]={k:scope[k] for k in ("source_run_id","finding_id","revision","file") if k in scope}
+    if row.get("operation")=="deep-workspace" and isinstance(row.get("qa_input"),dict):
+        scope=row["qa_input"]
+        public["workspace_scope"]={k:scope[k] for k in ("workspace_id","version","revisions")}
     if row.get("kind")=="qa" and type(row.get("result")) is dict:
         stored=row["result"]
         if set(stored)=={"result","qa_validation"}:
             from .qa_results import verify
             try:
-                verify(stored,operation=row["operation"],revision=row["revision"],project_id=row["project_id"])
+                verify(stored,operation=row["operation"],revision=None if row["operation"]=="deep-workspace" else row["revision"],project_id=row["project_id"])
+                if row["operation"]=="deep-workspace":
+                    scope=row["qa_input"]
+                    if stored["result"]["revisions"]!=scope["revisions"] or stored["result"]["workspace_id"]!=scope["workspace_id"] or stored["result"]["workspace_version"]!=scope["version"]:raise ValueError("Workspace scope mismatch.")
                 public.update(stored)
             except (ValueError,TypeError,KeyError,RecursionError):
                 public.update(result=None,qa_validation={"validation_status":"INVALID_EVIDENCE","production_approved":False},error="Stored QA evidence failed integrity validation.")
@@ -564,12 +570,35 @@ class Store:
         row=conn.execute("SELECT image FROM candidate_approvals WHERE tenant_id=%s AND project_id=%s AND revision=%s AND epoch=%s"+(" FOR SHARE" if lock else ""),(job["tenant_id"],job["project_id"],job["revision"],job.get("approval_epoch"))).fetchone()
         return row["image"] if row else None
 
+    def workspace_selection(self,conn,tenant,inputs,*,require_current=False):
+        """Revalidate server-registered tenant membership, not caller paths."""
+        ident=inputs["workspace_id"];version=inputs["version"];refs=inputs["revisions"]
+        group=conn.execute("SELECT version FROM workspaces WHERE tenant_id=%s AND id=%s FOR SHARE",(tenant,ident)).fetchone()
+        if not group:raise NotFound("Workspace not found.")
+        if group["version"]!=version:raise Conflict("Workspace changed; refresh before analysis.")
+        rows=conn.execute("""SELECT p.id,p.root,p.revision,p.archived_at FROM workspace_projects m
+            JOIN projects p ON p.tenant_id=m.tenant_id AND p.id=m.project_id
+            WHERE m.tenant_id=%s AND m.workspace_id=%s ORDER BY p.id FOR SHARE OF p""",(tenant,ident)).fetchall()
+        if not 1<=len(rows)<=16 or {r["id"] for r in rows}!=set(refs):raise Conflict("Select all 1–16 current workspace members.")
+        if any(r["archived_at"] is not None for r in rows):raise Conflict("Restore archived workspace members before analysis.")
+        if require_current and any(r["revision"]!=refs[r["id"]] for r in rows):raise Conflict("Registered revision changed; refresh workspace.")
+        return [(r["id"],self.checked_root(r["root"],tenant),refs[r["id"]]) for r in rows]
+
+    def workspace_sources(self,tenant,inputs):
+        with self.tenant_connection(tenant) as conn:
+            return self.workspace_selection(conn,tenant,inputs)
+
     def enqueue(self,tenant,project,ref,key,actor,trigger="manual",pr_number=None,kind="scan",operation=None,qa_input=None):
         if not KEY.fullmatch(key):
             raise ValueError("Invalid idempotency key.")
         ref=require_sha(ref)
         if kind not in {"scan","candidate","qa"}:raise ValueError("Unsupported run kind.")
-        if kind=="qa":
+        if kind=="qa" and operation=="deep-workspace":
+            if type(qa_input) is not dict or set(qa_input)!={"workspace_id","version","revisions"}:raise ValueError("Explicit workspace version and revision set required.")
+            refs=qa_input["revisions"]
+            if type(qa_input["workspace_id"]) is not str or not re.fullmatch(r"[a-f0-9]{32}",qa_input["workspace_id"]) or type(qa_input["version"]) is not int or not 1<=qa_input["version"]<2147483647 or type(refs) is not dict or not 1<=len(refs)<=16 or not all(type(k) is str and re.fullmatch(r"[a-f0-9]{32}",k) and type(v) is str and SHA.fullmatch(v) for k,v in refs.items()):raise ValueError("Invalid workspace selection.")
+            if project!=min(refs) or ref!=refs[project]:raise ValueError("Invalid workspace run anchor.")
+        elif kind=="qa":
             from .enterprise_lab import validate_inputs
             if not isinstance(qa_input,dict) or set(qa_input)!={"base","spec"}:raise ValueError("Invalid QA job input.")
             validate_inputs(operation,qa_input["base"],qa_input["spec"])
@@ -587,6 +616,7 @@ class Store:
                 if existing["fingerprint"]!=fingerprint:raise Conflict("Idempotency key is bound to a different request.")
                 return public_run(existing)
             if registered["archived_at"] is not None:raise Conflict("Restore the project before queuing new runs.")
+            if kind=="qa" and operation=="deep-workspace":self.workspace_selection(conn,tenant,qa_input,require_current=True)
             epoch=None
             if kind=="candidate":
                 image=candidate_image()
@@ -856,7 +886,17 @@ def _execute_claimed(store,job,lease_seconds):
             from .enterprise_lab import run
             inputs=job["qa_input"]
             from .qa_results import seal
-            result=seal(job["operation"],run(root,ref,job["operation"],inputs["base"],inputs["spec"]),expected_revision=ref,project_id=job["project_id"])
+            if job["operation"]=="deep-workspace":
+                from .deep_cli import pinned_workspace_report
+                from .deep_system import digest as graph_digest
+                selected=store.workspace_sources(job["tenant_id"],inputs)
+                report=pinned_workspace_report(inputs["workspace_id"],selected)
+                report["workspace_version"]=inputs["version"]
+                report["report_sha256"]=graph_digest({k:v for k,v in report.items() if k!="report_sha256"})
+                result=seal("deep-workspace",report,project_id=job["project_id"])
+                # Recheck membership and archive state after analysis.
+                store.workspace_sources(job["tenant_id"],inputs)
+            else:result=seal(job["operation"],run(root,ref,job["operation"],inputs["base"],inputs["spec"]),expected_revision=ref,project_id=job["project_id"])
             if len(json.dumps(result).encode())>4*1024*1024:raise ValueError("QA evidence exceeds export budget.")
             if not lost.is_set():store.finish(job,result=result)
         else:
@@ -897,6 +937,11 @@ class RemoteImportRequest(BaseModel):
     url:str=Field(min_length=1,max_length=2048)
     branch:str=Field(min_length=1,max_length=128)
     access_token:str|None=Field(default=None,max_length=4096)
+
+class WorkspaceAnalysisRequest(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    version:int=Field(ge=1,lt=2147483647,strict=True)
+    revisions:dict[str,str]=Field(min_length=1,max_length=16)
 
 class LabRequest(BaseModel):
     model_config=ConfigDict(extra="forbid")
@@ -1042,6 +1087,12 @@ def create_app(store,webhook_secret=None,dist=None):
     @app.post("/v1/projects/import-remote",status_code=201)
     def import_remote(body:RemoteImportRequest,p=Depends(admin)):
         try:return store.import_remote(p["tenant_id"],body.name,body.url,body.branch,body.access_token,p["actor"])
+        except ValueError as exc:raise error(exc) from None
+
+    @app.post("/v1/workspaces/{ident}/deep-runs",status_code=202)
+    def queue_workspace(ident:str,body:WorkspaceAnalysisRequest,idempotency_key:Annotated[str,Header(min_length=1,max_length=100)],p=Depends(operator)):
+        refs=body.revisions;anchor=min(refs)
+        try:return store.enqueue(p["tenant_id"],anchor,refs[anchor],"workspace:"+idempotency_key,p["actor"],kind="qa",operation="deep-workspace",qa_input={"workspace_id":ident,"version":body.version,"revisions":refs})
         except ValueError as exc:raise error(exc) from None
 
     @app.post("/v1/qa-runs",status_code=202)

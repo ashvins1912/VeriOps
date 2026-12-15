@@ -18,6 +18,13 @@ def workspace_report(registry,workspace_id):
         ident(member)
         root=Path(registry.get(member)["root"]).resolve()
         selected.append((member,root,revision(root)))
+    return pinned_workspace_report(workspace_id,selected)
+
+def pinned_workspace_report(workspace_id,selected):
+    from .deep_system import ident,digest
+    from .production_acceptance import canonical
+    ident(workspace_id)
+    if not 1<=len(selected)<=16 or len({member for member,_,_ in selected})!=len(selected):raise ValueError("Invalid workspace source selection.")
     if len({root for _,root,_ in selected})!=len(selected):raise ValueError("Workspace contains duplicate repository roots.")
     snapshots=[];total_nodes=total_edges=total_bytes=0
     for member,root,ref in selected:

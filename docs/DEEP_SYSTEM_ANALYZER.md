@@ -115,3 +115,7 @@ The environment doctor reports native parser health. Local DeepSystemAnalyzer re
 ## Local workspace integration in the QA Lab
 
 Select an existing Audit workspace and run **Deep workspace integration**. The local API uses the same registered workspace orchestrator as the CLI, pins member revisions, validates a multi-revision evidence envelope and displays source/provider coordinates. This is a static cross-project operation, not a cross-tenant enterprise API. Candidate requests remain bound to a single repository's completed revision-specific report; workspace results are read-only for remediation. No automatic network execution.
+
+## Enterprise workspace queue
+
+Admin, QA and operator can queue Deep workspace integration from a registered group. The client supplies the exact registered member revision set and workspace version; the server validates membership and current registered revisions under tenant scope, then pins them in the existing durable QA queue. Workers revalidate group version, tenant paths and archive state before and after analysis. Evidence is revision-bound and read-only; viewers cannot queue jobs, and no cross-tenant or target runtime execution is granted. The first sorted project is a storage anchor only; all analyzed revisions appear in the result.
