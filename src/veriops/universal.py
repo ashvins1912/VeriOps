@@ -2,7 +2,8 @@
 from .security import redact_data
 
 def audit(registry,kind,body,*,pinned_revision=None):
-    if not isinstance(body,dict):raise ValueError("Object required.")
+    from .qa_inputs import validate_local
+    validate_local(kind,body)
     if kind in {"pentest","load-test","chaos-test"}:
         fields={"target","confirm_authorized_target"}
         if kind=="pentest":
@@ -137,6 +138,8 @@ def checked_audit(registry,kind,body):
     from .qa_results import seal,CATALOG,MULTI,ACTIVE,UNBOUND
     from .projects import revision
     if kind not in CATALOG:raise ValueError("Not a QA analysis operation.")
+    from .qa_inputs import validate_local
+    validate_local(kind,body)
     ref=None
     project=body.get("project_id")
     if kind not in MULTI|ACTIVE|UNBOUND:

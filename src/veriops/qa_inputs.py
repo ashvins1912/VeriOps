@@ -1,0 +1,35 @@
+"""Conservative shared validation before registry access or analyzer execution."""
+import re
+from .multirule_replay import replay_spec
+
+IDENT=re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}")
+REV=re.compile(r"[a-f0-9]{40}|[a-f0-9]{64}")
+HASH=re.compile(r"[a-f0-9]{64}")
+BASE_REQUIRED={"impact-analysis","contract-diff","scan-comparison","exact-rule-replay"}
+
+def need(ok,message):
+    if not ok:raise ValueError(message)
+def matches(value,pattern):
+    return type(value) is str and pattern.fullmatch(value) is not None
+def text(value):
+    return type(value) is str and bool(value.strip()) and len(value)<=100000 and len(value.encode("utf-8"))<=400000
+def validate_local(kind,body):
+    need(type(body) is dict and all(type(k) is str for k in body),"Object required.")
+    for key in ("project_id","workspace_id"):
+        if key in body:need(matches(body[key],IDENT),"Invalid repository or workspace identity.")
+    if kind in BASE_REQUIRED:need(matches(body.get("base"),REV),"Full immutable base required.")
+    elif "base" in body and body["base"] is not None:need(matches(body["base"],REV),"Full immutable base required.")
+    for key in ("confirm_authorized_target","confirm_trusted_code","verify_registries","malformed_json"):
+        if key in body:need(type(body[key]) is bool,"Explicit boolean required.")
+    if kind=="exact-rule-replay":replay_spec(body.get("spec"))
+    if kind=="jira-verify":
+        need(("spec" in body)!=("issue" in body),"Choose one requirements source.")
+        if "spec" in body:need(text(body["spec"]),"Bounded acceptance criteria required.")
+        else:need(matches(body["issue"],re.compile(r"[A-Z][A-Z0-9_]{0,30}-[0-9]{1,12}")),"Invalid issue key.")
+    if kind=="incident-guard":need(text(body.get("incident")),"Bounded incident description required.")
+    if kind=="auto-heal" and ("expected_revision" in body or "remediation_target" in body):
+        need(matches(body.get("expected_revision"),REV) and matches(body.get("remediation_target"),HASH),"Exact finding and revision required.")
+    if kind=="compliance":
+        from .policy_engine import DEFAULT_PACKS,OPTIONAL_PACKS
+        packs=body.get("policy_packs")
+        need(type(packs) is list and 1<=len(packs)<=len(DEFAULT_PACKS)+len(OPTIONAL_PACKS) and all(type(v) is str and v in (*DEFAULT_PACKS,*OPTIONAL_PACKS) for v in packs) and len(set(packs))==len(packs),"Select installed policy packs.")
