@@ -44,6 +44,16 @@ RUN python -m pip --isolated install --no-cache-dir --index-url https://pypi.org
  && rm /tmp/runtime-pip-hashed.txt
 COPY pyproject.toml ./
 COPY src/ src/
+# The same native parser/solver packages must exist in both runtime profiles.
+COPY constraints/deep-native-linux-py3.12-hashed.txt /tmp/deep-native-hashed.txt
+RUN if [ "$(uname -m)" = "x86_64" ]; then \
+      python -m pip --isolated install --no-cache-dir --index-url https://pypi.org/simple --only-binary=:all: --require-hashes --no-deps -r /tmp/deep-native-hashed.txt; \
+    else \
+      echo 'Native parser wheel lock is currently Linux x86_64 only; non-x86_64 build requires reviewed platform lock' >&2; \
+      exit 1; \
+    fi \
+ && PYTHONPATH=/app/src python -m veriops.deep_native --require-ready \
+ && rm /tmp/deep-native-hashed.txt
 COPY --from=frontend /build/dist frontend/dist
 
 # Retains the enterprise QA deployment contract; select --target enterprise.

@@ -1,4 +1,4 @@
-"""Requires the explicit candidate-only hash-locked native QA packages."""
+"""Requires the explicit hash-locked native QA packages."""
 import json
 from veriops.deep_system import build_snapshot,analyze
 
@@ -58,3 +58,15 @@ def test_real_z3_local_integer_guard_prunes_unreachable_path():
     graph=snap("app",[("calc.py","def f():\n    x=0\n    if x!=0:\n        return 5/x\n    else:\n        return 5/x\n")])
     assert [f["location"]["line"] for f in graph["findings"] if f["rule_id"]=="DSA_LOCAL_ZERO_DIVISOR"]==[6]
     assert any(r["reason"]=="local_integer_branch_unsat" for r in graph["coverage"])
+
+
+def test_bundled_native_toolchain_and_new_grammar_nodes():
+    from veriops.deep_native import readiness,GRAMMARS
+    report=readiness()
+    assert report["bundled_ready"],report
+    assert len(report["parsers"])==9
+    items=[("app.go",GRAMMARS["go"][2]),("A.java",GRAMMARS["java"][2]),("page.html",GRAMMARS["html"][2]),("values.yaml",GRAMMARS["yaml"][2]),("data.json",GRAMMARS["json"][2])]
+    graph=snap("app",items)
+    assert not any(r["layer"]=="parser" for r in graph["coverage"]),graph["coverage"]
+    for file,_ in items:
+        assert any(n["kind"]=="syntax" and n["location"]["file"]==file for n in graph["nodes"])

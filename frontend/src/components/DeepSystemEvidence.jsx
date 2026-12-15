@@ -7,7 +7,9 @@ export default function DeepSystemEvidence({report,onChooseRepair}){
  const visible=findings.filter(f=>[f.rule_id,f.message,f.location?.file].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
  const coverage=(report.coverage||[]).flatMap(p=>(p.unresolved||[]).map(row=>({...row,project:p.project})));
  return <section aria-label="Deep system evidence"><h4>Deep system analysis</h4>
- <p role="status">Bounded static review only. Unsupported or unresolved integrations are not verified.</p>
+ <p role="status">Static integration review. No application runtime was executed by this scan. Unsupported or unresolved integrations are not verified.</p>
+ {report.native_toolchain&&<section><h5>Analysis toolchain</h5><p role="status">{report.native_toolchain.bundled_ready?'Bundled parser and solver smoke checks passed.':'One or more bundled parser/solver adapters are unavailable. Rebuild or repair the worker installation and rescan.'}</p><details open={!report.native_toolchain.bundled_ready}><summary>Parser and solver readiness</summary>{report.native_toolchain.parsers.map(p=><p key={p.language}>{p.language}: {p.status}{p.reason?' — '+p.reason:''}</p>)}<p>Z3: {report.native_toolchain.solver.status}</p><p>Not bundled: {report.native_toolchain.not_bundled.join(', ')}</p></details></section>}
+ <p>For actual execution evidence, use the approved isolated candidate or reviewed test recipe workflow. Static findings alone do not prove runtime failure.</p>
  <div className="stats">{[['Files',report.graph_counts?.files],['Graph nodes',report.graph_counts?.nodes],['Graph edges',report.graph_counts?.edges],['Review leads',findings.length],['Integration checks',checks.length],['Unresolved checks',checks.filter(x=>x.status==='UNRESOLVED').length]].map(([label,value])=><article className="stat" key={label}><span>{label}</span><strong>{value??'—'}</strong></article>)}</div>
  <label>Search system findings<input type="search" value={query} onChange={e=>setQuery(e.target.value)}/></label>
  <p role="status">{visible.length} of {findings.length} review leads</p>
@@ -16,7 +18,7 @@ export default function DeepSystemEvidence({report,onChooseRepair}){
  {f.expected&&<details><summary>Expected versus supplied</summary><pre>{JSON.stringify({expected:f.expected,actual:f.actual},null,2)}</pre></details>}
  {f.steps?.length>1&&<details><summary>Declared evidence path</summary>{f.steps.map((s,i)=><p key={i}><code>{s.project}/{s.file}:{s.line??'unknown'}</code></p>)}</details>}
  </article>)}</Paged>
- <details><summary>Integration checks ({checks.length})</summary><Paged items={checks} label="integration checks">{items=>items.map((c,i)=><article key={c.call+':'+i}><strong>{c.status}</strong><p>{c.reason||'Declared or literal subset only'}</p><code>{c.call}</code></article>)}</Paged></details>
+ <details><summary>Integration checks ({checks.length})</summary><Paged items={checks} label="integration checks">{items=>items.map((c,i)=><article key={c.call+':'+i}><strong>{c.status}</strong><p>{c.reason||'Declared or literal subset only'}</p>{(()=>{const ev=report.integration_evidence?.find(e=>e.call===c.call);return ev?.source?<p><code>{ev.source.file}:{ev.source.line??"unknown"}</code>{ev.target&&<> → <code>{ev.target.file}:{ev.target.line??"unknown"}</code></>}</p>:<code>{c.call}</code>})()}</article>)}</Paged></details>
  <details><summary>Coverage limitations ({coverage.length})</summary><Paged items={coverage} label="coverage limitations">{items=>items.map((c,i)=><p key={i}>{c.project}/{c.file}: {c.layer} — {c.reason}</p>)}</Paged></details>
  </section>;
 }
