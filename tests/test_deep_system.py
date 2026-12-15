@@ -111,3 +111,40 @@ def test_git_snapshot_reads_committed_not_worktree(tmp_path):
     got,items,skip=committed(tmp_path,ref)
     assert got==ref and dict(items)["a.py"]=="x=1\n"
     assert build_snapshot("test",items,skip,"git",ref)["revision"]==ref
+
+
+def test_direct_call_and_local_def_use_graph():
+    items=[("service.py","def service(x):\n    y=x\n    return y\n"),
+           ("client.py","from service import service\n\ndef call():\n    return service(1)\n")]
+    graph=snap("app",items)
+    by_id={n["id"]:n for n in graph["nodes"]}
+    links=[e for e in graph["edges"] if e["kind"]=="DIRECT_CALL_CANDIDATE"]
+    assert len(links)==1
+    assert by_id[links[0]["from"]]["location"]["file"]=="client.py"
+    assert by_id[links[0]["to"]]["location"]["file"]=="service.py"
+    assert len([e for e in graph["edges"] if e["kind"]=="LOCAL_DEF_USE_CANDIDATE"])==2
+    old=graph
+    new=snap("app",[(p,s.replace("y=x","y=2") if p=="service.py" else s) for p,s in items])
+    assert impact(old,new)["affected_local_files"]==["client.py"]
+
+def test_rebound_or_shadowed_calls_abstain():
+    graph=snap("app",[("service.py","def service():\n    return 1\n"),
+        ("client.py","from service import service\n\ndef call(service):\n    return service()\n")])
+    assert not any(e["kind"]=="DIRECT_CALL_CANDIDATE" for e in graph["edges"])
+
+def test_explicit_disabled_timeout_and_tls_review():
+    graph=snap("app",[("a.py","import requests\nrequests.get('https://example.test/',timeout=None,verify=False)\n")])
+    assert {f["rule_id"] for f in graph["findings"]}=={"DSA_HTTP_TIMEOUT_DISABLED","DSA_HTTP_TLS_VERIFICATION_DISABLED"}
+    assert all(not f["runtime_verified"] for f in graph["findings"])
+
+def test_cli_private_registry_and_sarif(tmp_path):
+    from veriops.cli import main
+    from unittest.mock import patch
+    root=tmp_path/"source";root.mkdir()
+    (root/"a.py").write_text("x=1/0\n")
+    out=tmp_path/"result.sarif"
+    with patch("sys.argv",["veriops","deep-system","--directory",str(root),"--name","test","--knowledge-registry",str(tmp_path/"graphs"),"--format","sarif","--output",str(out)]):
+        assert main()==0
+    report=json.loads(out.read_text())
+    assert report["runs"][0]["results"][0]["ruleId"]=="DSA_LITERAL_ZERO_DIVISOR"
+    assert len(list((tmp_path/"graphs").glob("*.json")))==1

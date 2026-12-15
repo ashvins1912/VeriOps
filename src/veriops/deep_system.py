@@ -84,7 +84,7 @@ class Builder:
     def __init__(self,project,revision):
         self.project=ident(project);self.revision=revision
         if type(revision) is not str or not SHA.fullmatch(revision):raise ValueError("Invalid source revision.")
-        self.nodes={};self.edges=set();self.calls=[];self.contracts=[];self.findings=[];self.coverage=[];self.files={};self.omitted=0
+        self.nodes={};self.edges=set();self.calls=[];self.contracts=[];self.findings=[];self.coverage=[];self.files={};self.omitted=0;self.python_modules=defaultdict(list);self.python_symbols={};self.pending_calls=[]
     def node(self,kind,path,line=None,column=None,**attrs):
         where=loc(self.project,self.revision,path,line,column)
         body=_public({"kind":kind,"location":where,"attributes":attrs})
@@ -162,7 +162,8 @@ class Builder:
         # Conservative direct module-level import binding. Refuse aliases,
         # rebinding, dynamic receivers and unsupported request arguments.
         from .semantic_index import _module_bindings
-        counts,_,wildcard=_module_bindings(tree)
+        counts,safe_functions,wildcard=_module_bindings(tree)
+        self.python_links(path,tree,mapping,counts,safe_functions,wildcard)
         imports={a.name for n in tree.body if isinstance(n,ast.Import) for a in n.names if a.name in {"requests","httpx"} and a.asname is None and counts[a.name]==1}
         shadow={a.arg for a in ast.walk(tree) if isinstance(a,ast.arg)}|{n.id for n in ast.walk(tree) if isinstance(n,ast.Name) and isinstance(n.ctx,(ast.Store,ast.Del))}
         imports-=shadow
@@ -193,7 +194,76 @@ class Builder:
                  "timeout_declared":"timeout" in kw})
             self.calls.append(call)
             if not call["timeout_declared"]:self.finding("DSA_HTTP_TIMEOUT_UNDECLARED",call["location"],"Direct HTTP call has no explicit timeout argument; library and runtime defaults require review.",cwe="CWE-400")
+            elif isinstance(kw["timeout"],ast.Constant) and kw["timeout"].value is None:
+                self.finding("DSA_HTTP_TIMEOUT_DISABLED",call["location"],"Direct HTTP call explicitly disables the timeout; review bounded resource usage.",cwe="CWE-400")
+            if isinstance(kw.get("verify"),ast.Constant) and kw["verify"].value is False:
+                self.finding("DSA_HTTP_TLS_VERIFICATION_DISABLED",call["location"],"Direct HTTP call explicitly disables TLS certificate verification; review transport security.",cwe="CWE-295")
         self.gap(path,"semantic","partial_ast_cfg_no_general_dfg_or_exception_propagation")
+    def python_links(self,path,tree,mapping,counts,safe_functions,wildcard):
+        """Bounded conservative direct calls and straight-line local def/use."""
+        from .semantic_index import module_name,_BindingWrites
+        module=module_name(path)
+        self.python_modules[module].append(path)
+        bindings={}
+        for n in tree.body:
+            if isinstance(n,ast.FunctionDef) or isinstance(n,ast.AsyncFunctionDef):
+                if n.name in safe_functions and mapping.get(id(n)):
+                    self.python_symbols[(path,n.name)]=mapping[id(n)]
+            elif isinstance(n,ast.ImportFrom) and n.level==0 and n.module:
+                for alias in n.names:
+                    name=alias.asname or alias.name
+                    if alias.name!="*" and counts[name]==1 and not wildcard:
+                        bindings[name]=(n.module,alias.name)
+            elif isinstance(n,ast.Import):
+                for alias in n.names:
+                    if alias.asname or "." not in alias.name:
+                        name=alias.asname or alias.name
+                        if counts[name]==1 and not wildcard:bindings[name]=(alias.name,None)
+        for fn in tree.body:
+            if not isinstance(fn,(ast.FunctionDef,ast.AsyncFunctionDef)):continue
+            writes=_BindingWrites()
+            for stmt in fn.body:writes.visit(stmt)
+            shadow=set(writes.counts)|{a.arg for a in ast.walk(fn.args) if isinstance(a,ast.arg)}
+            shadow|={name for name,count in counts.items() if count!=1}
+            if wildcard or writes.wildcard:shadow|=set(counts)
+            stack=list(fn.body)
+            while stack:
+                n=stack.pop()
+                if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef,ast.Lambda)):continue
+                stack.extend(ast.iter_child_nodes(n))
+                if not isinstance(n,ast.Call):continue
+                target=None
+                if isinstance(n.func,ast.Name) and n.func.id not in shadow:
+                    if n.func.id in safe_functions:target=(module,n.func.id)
+                    elif n.func.id in bindings:target=bindings[n.func.id]
+                elif isinstance(n.func,ast.Attribute) and isinstance(n.func.value,ast.Name) and n.func.value.id not in shadow:
+                    bound=bindings.get(n.func.value.id)
+                    if bound and bound[1] is None:target=(bound[0],n.func.attr)
+                if target and target[1] and mapping.get(id(n)):
+                    if len(self.pending_calls)<MAX_EDGES:self.pending_calls.append((mapping[id(n)],target))
+                    else:self.omitted+=1
+            # Restrict def/use to functions with a simple sequence of literal
+            # or name assignments and returns. Any other control flow abstains.
+            def simple(n):
+                return isinstance(n,(ast.Constant,ast.Name)) or n is None
+            if not all(
+                (isinstance(s,ast.Assign) and len(s.targets)==1 and isinstance(s.targets[0],ast.Name) and simple(s.value))
+                or (isinstance(s,ast.Return) and simple(s.value))
+                or isinstance(s,ast.Pass)
+                for s in fn.body
+            ):continue
+            definitions={a.arg:mapping.get(id(a)) for a in ast.walk(fn.args) if isinstance(a,ast.arg)}
+            for s in fn.body:
+                if isinstance(s,(ast.Assign,ast.Return)) and isinstance(s.value,ast.Name):
+                    self.edge(definitions.get(s.value.id),mapping.get(id(s.value)),"LOCAL_DEF_USE_CANDIDATE")
+                if isinstance(s,ast.Assign):definitions[s.targets[0].id]=mapping.get(id(s.targets[0]))
+                elif isinstance(s,ast.Return):break
+    def resolve_python_links(self):
+        for caller,(module,symbol) in self.pending_calls:
+            paths=self.python_modules.get(module,[])
+            if len(paths)==1:
+                target=self.python_symbols.get((paths[0],symbol))
+                if target:self.edge(caller,target,"DIRECT_CALL_CANDIDATE")
     def openapi(self,path,source,file_id):
         try:doc=parse_contract(source)
         except (ValueError,TypeError,RecursionError):
@@ -268,6 +338,7 @@ class Builder:
             else:self.syntax(path,source,lang,f)
             if lang in {"json","yaml"} and re.search(r'(?m)(?:^\s*openapi\s*:|"openapi"\s*:)',source):
                 self.openapi(path,source,f)
+        self.resolve_python_links()
         body={"version":VERSION,"project":self.project,"revision":self.revision,"source_kind":source_kind,
              "files":self.files,"nodes":sorted(self.nodes.values(),key=lambda v:v["id"]),
              "edges":[{"from":a,"to":b,"kind":k} for a,b,k in sorted(self.edges)],
@@ -336,6 +407,7 @@ def analyze(snapshots):
             required=c["required"]["header" if field=="headers" else "query"]
             if field=="headers" and c["auth_header"]:required=required+[c["auth_header"]]
             for name in sorted(set(n.lower() if field=="headers" else n for n in required)):
+                if field=="headers" and name==c["auth_header"] and call["auth_unknown"] and name not in names:unknown=True;continue
                 if name not in names or (type(names[name]) is dict and names[name].get("type")=="null"):
                     lead(call,c,"DSA_REQUIRED_PARAMETER",{"location":field,"name":name},{"presence":"absent_or_null"},"Required declared parameter not supplied in literal call; runtime injection remains unverified.")
                 elif type(names[name]) is not dict or names[name].get("type")=="unknown":unknown=True
@@ -404,7 +476,7 @@ def impact(old,new,peers=()):
         for e in report["integration_links"]:reverse[e["to"]].add(e["from"])
         for g in graphs:
             for e in g["edges"]:
-                if e["kind"] in {"AST_CHILD","DECLARES"}:reverse[e["to"]].add(e["from"])
+                if e["kind"] in {"AST_CHILD","DECLARES","DIRECT_CALL_CANDIDATE"}:reverse[e["to"]].add(e["from"])
         todo=deque((n["id"],0) for n in version["nodes"] if n["location"]["file"] in changed)
         seen=set()
         while todo:
@@ -412,6 +484,6 @@ def impact(old,new,peers=()):
             if key in seen:continue
             seen.add(key)
             n=nodes[key];where=n["location"]
-            if where["project"]!=version["project"]:affected.add((where["project"],where["file"]))
+            if where["project"]!=version["project"] or where["file"] not in changed:affected.add((where["project"],where["file"]))
             todo.extend((v,depth+1) for v in reverse[key] if v not in seen)
-    return {"project":new["project"],"base":old["revision"],"revision":new["revision"],"changed_files":changed,"affected_peer_files":[{"project":p,"file":f} for p,f in sorted(affected)],"full_regression_required":True,"complete":False}
+    return {"project":new["project"],"base":old["revision"],"revision":new["revision"],"changed_files":changed,"affected_local_files":[f for p,f in sorted(affected) if p==new["project"]],"affected_peer_files":[{"project":p,"file":f} for p,f in sorted(affected) if p!=new["project"]],"full_regression_required":True,"complete":False}
