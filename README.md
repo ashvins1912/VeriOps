@@ -1002,3 +1002,7 @@ veriops scale-profile --files 1000 --output scale.json
 ```
 
 See [production foundation acceptance](docs/PRODUCTION_FOUNDATION.md) for setup constraints, measurement methodology and remaining production boundaries.
+
+### Enterprise scoped findings
+
+Admin, QA and operator can run all committed-source QA Lab operations and select eligible DeepSystemAnalyzer findings for exact candidate verification. Open completed QA evidence, choose a finding, verify its project and immutable revision, wait for the existing reviewed revision/image approval, explicitly consent to isolated verification and queue the job. The worker verifies the selected target and expected patch digest, not an unrelated first defect. Viewer can inspect/export only. Distributed candidate workers must be configured by the deployment administrator; independent revision/image approval remains a CLI-controlled security boundary. No target code runs on the host and no patch is automatically applied. Unsupported findings and repositories with existing test suites require a reviewed full recipe.

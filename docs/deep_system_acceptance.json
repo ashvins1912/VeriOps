@@ -238,10 +238,11 @@
     {
       "id": "G3",
       "priority": "P0",
-      "implemented": "Existing narrow AST candidate handoff",
+      "implemented": "Existing narrow AST candidate handoff; exact multi-finding enterprise selection, API and worker binding",
       "tests": [
         "test_deep_system::test_remediation_handoff_requires_git_and_exact_detector",
-        "test_deep_system::test_local_deep_system_handoff_envelope"
+        "test_deep_system::test_local_deep_system_handoff_envelope",
+        "test_deep_system::test_all_supported_scoped_handoffs_and_exact_enterprise_selection"
       ],
       "remaining": "New scoped repair families, real isolated original detector RED/GREEN, full behavioral regression and independent approval.",
       "acceptance_closed": false

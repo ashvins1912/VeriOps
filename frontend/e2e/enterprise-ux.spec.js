@@ -248,3 +248,40 @@ test('enterprise QA unique export preserves distinct evidence and rejects count 
  await expect(button).toHaveCount(0);
  await expect(page.getByRole('button',{name:'Export evidence',exact:true})).toBeVisible();
 });
+
+
+for(const who of ['admin','qa','operator','viewer']){
+ test('enterprise scoped finding selection '+who,async({page,repositoryServer})=>{
+  const {origin,state}=await fixture(page,repositoryServer.base);
+  const run={...runs[0],id:'d'.repeat(32),kind:'qa',operation:'deep-system'};
+  const selected='b'.repeat(64);
+  const native={revision:SHA,findings:[{finding_id:'a'.repeat(64),rule_id:'DSA_MUTABLE_LIST_DEFAULT',message:'First fixture',location:{file:'src/a.py',line:1},remediation_handoff:{target:'1'.repeat(64),revision:SHA}},
+    {finding_id:selected,rule_id:'DSA_MUTABLE_LIST_DEFAULT',message:'Second fixture',location:{file:'src/b.py',line:1},remediation_handoff:{target:'2'.repeat(64),revision:SHA}}],integration_checks:[],coverage:[],graph_counts:{files:2,nodes:10,edges:8}};
+  const validation={validation_status:'CONTRACT_VALIDATED',coverage_status:'PARTIAL',operation:'deep-system',scope:'COMMITTED_SOURCE',observed_at:'2026-01-01T00:00:00Z',observed_revision:SHA,required_fields:['findings']};
+  const reply=(route,body,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(body)});
+  await page.route(origin+'/v1/me',route=>reply(route,{...role,role:who,permissions:who==='viewer'?['read']:who==='admin'?[...role.permissions,'import','manage_keys']:role.permissions}));
+  await page.route(origin+'/v1/admin/keys',route=>reply(route,[]));
+  await page.route(origin+'/v1/runs',route=>reply(route,[run]));
+  await page.route(origin+'/v1/runs/'+run.id,route=>reply(route,{...run,result:native,qa_validation:validation}));
+  const sent=[];
+  await page.route(origin+'/v1/candidate-runs',route=>{sent.push(route.request().postDataJSON());return reply(route,{id:run.id,kind:'candidate',status:'queued'},202)});
+  await login(page,origin);
+  await nav(page,'Audit runs');
+  await page.getByRole('button',{name:'Inspect',exact:true}).click();
+  await expect(page.getByRole('region',{name:'Deep system evidence'})).toBeVisible();
+  const select=page.getByRole('button',{name:'Choose scoped repair candidate'});
+  if(who==='viewer'){await expect(select).toHaveCount(0);expect(sent).toEqual([]);return}
+  await expect(select).toHaveCount(2);
+  state.approval=true;
+  await select.nth(1).click();
+  await expect(page.getByText('Selected finding:',{exact:false})).toContainText('src/b.py');
+  const queue=page.getByRole('button',{name:'Queue candidate verification'});
+  await expect(queue).toBeDisabled();
+  const consent=page.getByLabel('Run only in the approved isolated verification environment');
+  await expect(consent).toBeEnabled();
+  await consent.check();
+  await expect(queue).toBeEnabled();
+  await queue.click();
+  expect(sent).toEqual([{project_id:project.id,revision:SHA,source_run_id:run.id,finding_id:selected,confirm_isolated:true}]);
+ });
+}

@@ -1304,3 +1304,84 @@ def test_postgres_concurrent_version_skew_backfill_disconnect_recovery():
                 assert rows(owner)==expected
         finally:
             owner.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(namespace))
+
+
+def test_enterprise_exact_selected_candidate_role_and_worker_binding(tmp_path,monkeypatch):
+    """Real tenant database, API and queue; mock only isolated execution boundary."""
+    from fastapi.testclient import TestClient
+    from veriops.enterprise import Store,create_app,work_once
+    from veriops import autonomous_healer
+    from veriops.closed_loop import replay_scoped
+    store=Store(DSN);store.initialize()
+    tenant,other=str(uuid4()),str(uuid4())
+    tokens={role:secrets.token_urlsafe(40) for role in ("admin","qa","operator","viewer")}
+    for role,token in tokens.items():store.provision(tenant,role,token)
+    foreign=secrets.token_urlsafe(40);store.provision(other,"admin",foreign)
+    root=tmp_path/"repo";root.mkdir();(root/"src").mkdir()
+    first="def first(items=[]):\n    items.append(1)\n    return items\n"
+    second="def second(items=[]):\n    items.append(2)\n    return items\n"
+    (root/"src/a.py").write_text(first);(root/"src/b.py").write_text(second)
+    def git(*args):return subprocess.check_output(["git","-C",str(root),*args],text=True).strip()
+    git("init","-q");git("add",".");git("-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","fixture")
+    ref=git("rev-parse","HEAD")
+    project=store.register(tenant,"Scoped fixture",root)
+    other_project=store.register(other,"Other synthetic fixture",root)
+    monkeypatch.setenv("VERIOPS_ENABLE_DISTRIBUTED_CANDIDATES","1")
+    monkeypatch.setenv("VERIOPS_HEAL_SANDBOX_IMAGE","sha256:"+"a"*64)
+    store.candidate_approval(other,other_project,ref)
+    def headers(token,key=None):return {"Authorization":"Bearer "+token,"Idempotency-Key":key or "scope-"+uuid4().hex}
+    with TestClient(create_app(store)) as client:
+        lab={"project_id":project,"revision":ref,"operation":"deep-system"}
+        qa=client.post("/v1/qa-runs",json=lab,headers=headers(tokens["admin"]))
+        assert qa.status_code==202,qa.text
+        source=qa.json()["id"];assert work_once(store)
+        evidence=client.get("/v1/runs/"+source,headers=headers(tokens["qa"])).json()
+        assert evidence["status"]=="scanned",evidence.get("error")
+        rows=[f for f in evidence["result"]["findings"] if f.get("remediation_handoff")]
+        assert {f["location"]["file"] for f in rows}=={"src/a.py","src/b.py"}
+        a,b=(next(f for f in rows if f["location"]["file"]==path) for path in ("src/a.py","src/b.py"))
+        payload={"project_id":project,"revision":ref,"source_run_id":source,"finding_id":b["finding_id"],"confirm_isolated":True}
+        def submit(role,body=payload,key=None):
+            return client.post("/v1/candidate-runs",json=body,headers=headers(tokens[role],key))
+        assert submit("admin").status_code==409
+        assert submit("viewer").status_code==403
+        store.candidate_approval(tenant,project,ref)
+        assert submit("admin",{**payload,"confirm_isolated":False}).status_code==400
+        assert submit("admin",{**payload,"finding_id":"0"*64}).status_code==409
+        assert submit("admin",{**payload,"source_run_id":"0"*32}).status_code==404
+        assert client.post("/v1/candidate-runs",json={**payload,"project_id":other_project},headers=headers(foreign)).status_code==404
+        assert client.post("/v1/candidate-runs",json=payload,headers=headers(foreign)).status_code==404
+        target=b["remediation_handoff"]["target"]
+        option=autonomous_healer.candidates([("src/a.py",first),("src/b.py",second)],ref=ref,target=target)[0]
+        patch_sha=hashlib.sha256(option["diff"].encode()).hexdigest()
+        after="_veriops_missing = object()\n\ndef second(items=_veriops_missing):\n    if items is _veriops_missing:\n        items = []\n    items.append(2)\n    return items\n"
+        replay=replay_scoped("src/b.py",second,after,ref,patch_sha)
+        assert replay["passed"]
+        calls=[]
+        def fake(root_arg,consent,ref=None,*,target=None):
+            calls.append(target)
+            assert root_arg==root and consent is True and target==b["remediation_handoff"]["target"]
+            return {"status":"verified_scoped","revision":ref,"remediation_target":target,"patch_sha256":patch_sha,"original_probe_replay":replay,"coverage":"synthetic execution boundary","patch":"not published"}
+        monkeypatch.setattr(autonomous_healer,"auto_heal",fake)
+        for role in ("admin","qa","operator"):
+            key="scope-"+uuid4().hex
+            queued=submit(role,key=key);assert queued.status_code==202,queued.text
+            job=queued.json();assert job["candidate_scope"]["finding_id"]==b["finding_id"]
+            assert job["candidate_scope"]["file"]=="src/b.py" and "qa_input" not in job
+            assert submit(role,key=key).json()["id"]==job["id"]
+            assert submit(role,{**payload,"finding_id":a["finding_id"]},key).status_code==409
+            assert work_once(store)
+            done=client.get("/v1/runs/"+job["id"],headers=headers(tokens["viewer"])).json()
+            assert done["status"]=="scanned" and done["result"]["winner_verified"] is True
+            assert done["candidate_scope"]["finding_id"]==b["finding_id"] and "patch" not in done["result"]
+        assert calls==[target]*3
+        # A returned proof for a different target must never be published as verified.
+        def wrong(*args,**kwargs):
+            return {**fake(*args,**kwargs),"remediation_target":"0"*64}
+        monkeypatch.setattr(autonomous_healer,"auto_heal",wrong)
+        q=submit("admin").json();assert work_once(store)
+        blocked=store.run(tenant,q["id"])
+        assert blocked["status"]=="blocked" and blocked["result"]["winner_verified"] is False
+        store.candidate_approval(tenant,project,ref,approve=False)
+        assert submit("admin").status_code==409
+    assert git("status","--porcelain")==""
