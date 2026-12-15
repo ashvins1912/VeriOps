@@ -22,14 +22,7 @@ MAX_EDGES=40000
 MAX_FINDINGS=2000
 MAX_CONTRACTS=1000
 MAX_REPORT=16*1024*1024
-GRAMMARS={
- "javascript":("tree_sitter_javascript","language"),"typescript":("tree_sitter_typescript","language_typescript"),
- "tsx":("tree_sitter_typescript","language_tsx"),"go":("tree_sitter_go","language"),"java":("tree_sitter_java","language"),
- "html":("tree_sitter_html","language"),"css":("tree_sitter_css","language"),"sql":("tree_sitter_sql","language"),
- "yaml":("tree_sitter_yaml","language"),"json":("tree_sitter_json","language"),
- "protobuf":("tree_sitter_proto","language"),"graphql":("tree_sitter_graphql","language"),
- "scss":("tree_sitter_scss","language"),
-}
+from .deep_native import parser_for,ParserUnavailable
 def digest(obj):return hashlib.sha256(canonical(obj)).hexdigest()
 def ident(value):
     if type(value) is not str or not PROJECT.fullmatch(value):raise ValueError("Invalid project identity.")
@@ -210,14 +203,14 @@ class Builder:
         if len(self.coverage)<5000:self.coverage.append(_public({"file":path,"layer":layer,"reason":reason}))
         else:self.omitted+=1
     def syntax(self,path,source,lang,file_id):
-        grammar=GRAMMARS.get(lang)
-        if not grammar:self.gap(path,"parser","grammar_not_implemented");return
-        try:
-            ts=importlib.import_module("tree_sitter");module=importlib.import_module(grammar[0])
-            parser=ts.Parser(ts.Language(getattr(module,grammar[1])()))
-            tree=parser.parse(source.encode("utf-8"))
-        except (ImportError,AttributeError,TypeError,ValueError,OSError,RuntimeError):
-            self.gap(path,"parser","tree_sitter_unavailable");return
+        if lang=="configuration":
+            self.gap(path,"semantic","specialized_configuration_review_only");return
+        try:parser=parser_for(lang)
+        except ParserUnavailable as exc:
+            self.gap(path,"parser",str(exc));return
+        try:tree=parser.parse(source.encode("utf-8"))
+        except (ValueError,TypeError,OSError,RuntimeError):
+            self.gap(path,"parser","tree_sitter_parse_failed");return
         if tree.root_node.has_error:self.gap(path,"parser","syntax_errors")
         data=source.encode("utf-8")
         stack=[(tree.root_node,file_id)];parsed=[]
@@ -782,5 +775,11 @@ def committed_report(root,ref):
     report={k:v for k,v in report.items() if k!="report_sha256"}
     report["revision"]=actual
     report["graph_counts"]={"files":len(snapshot["files"]),"nodes":len(snapshot["nodes"]),"edges":len(snapshot["edges"])}
-    report["coverage_details"]={"all_selected_sources_evaluated":False,"skipped_files":skipped}
+    from .deep_native import readiness
+    report["native_toolchain"]=readiness()
+    report["verification_mode"]={"static_contract_review":True,"application_runtime_executed":False,"full_integration_verified":False}
+    by_id={n["id"]:n["location"] for n in snapshot["nodes"]}
+    report["integration_evidence"]=[{"call":c["call"],"source":by_id.get(c["call"]),"target":by_id.get(c.get("contract"))} for c in report["integration_checks"]]
+    report["coverage_details"]={"all_selected_sources_evaluated":False,"skipped_files":skipped,
+        "parser_gaps":sum(c["layer"]=="parser" for c in snapshot["coverage"])}
     return {**report,"report_sha256":digest(report)}

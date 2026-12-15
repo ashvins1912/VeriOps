@@ -219,6 +219,12 @@ def test_frozen_deep_benchmark_reports_abstentions_and_no_certification(tmp_path
     assert report["overall"]["tp"]==1 and report["overall"]["tn"]==1
     assert report["overall"]["positive_abstentions"]==1
     assert report["overall"]["recall"]==.5
+    assert report["by_rule_language"]["DSA_LITERAL_ZERO_DIVISOR/python"]["cases"]==3
+    assert report["missing_rule_language_scopes"]
+    renamed={**cases[0],"id":"renamed","projects":{"renamed":{"other.py":"x=1/0\n"}}}
+    repeated=json.dumps([*cases,renamed]).encode();path.write_bytes(repeated)
+    with pytest.raises(ValueError,match="Duplicate"):evaluate(path,hashlib.sha256(repeated).hexdigest())
+    path.write_bytes(raw)
     assert not report["observed_thresholds_met"] and not report["independent_labels_verified"] and not report["production_approved"]
     with pytest.raises(ValueError):evaluate(path,"0"*64)
 
@@ -443,6 +449,16 @@ def test_registered_workspace_pins_members_and_excludes_other_projects(tmp_path)
     assert len(report["integration_links"])==1
     assert {f["rule_id"] for f in report["findings"]}=={"DSA_FIELD_TYPE"}
     assert report["production_approved"] is False
+    from veriops.universal import checked_audit
+    from veriops.qa_results import verify
+    sealed=checked_audit(registry,"deep-workspace",{"workspace_id":"pair"})
+    assert verify(sealed,operation="deep-workspace")
+    assert sealed["qa_validation"]["scope"]=="WORKSPACE"
+    assert sealed["qa_validation"]["coverage_status"]=="PARTIAL"
+    assert sealed["result"]["revisions"]==report["revisions"]
+    assert sealed["result"]["integration_evidence"][0]["source"]["project"]=="client"
+    assert sealed["result"]["integration_evidence"][0]["target"]["project"]=="orders"
+    with pytest.raises(ValueError):checked_audit(registry,"deep-workspace",{"workspace_id":"pair","project_id":"excluded"})
     with pytest.raises(ValueError,match="Remove project from workspace"):
         registry.remove("orders")
     assert workspace_report(registry,"pair")["revisions"]==report["revisions"]
@@ -509,3 +525,68 @@ def test_all_supported_scoped_handoffs_and_exact_enterprise_selection(tmp_path):
     with pytest.raises(ValueError):candidate_selection(sealed,"other",ref,selected["finding_id"])
     with pytest.raises(ValueError):candidate_selection(sealed,"fixture","b"*40,selected["finding_id"])
     with pytest.raises(ValueError):candidate_selection(sealed,"fixture",ref,"0"*64)
+
+
+def test_parser_unavailable_reasons_distinguish_core_grammar_and_unsupported(monkeypatch):
+    from veriops import deep_native
+    import importlib
+    original=importlib.import_module
+    def missing_core(name):
+        if name=="tree_sitter":raise ImportError()
+        return original(name)
+    monkeypatch.setattr(deep_native.importlib,"import_module",missing_core)
+    with pytest.raises(deep_native.ParserUnavailable,match="core_missing"):deep_native.parser_for("javascript")
+    with pytest.raises(deep_native.ParserUnavailable,match="grammar_not_bundled"):deep_native.parser_for("sql")
+    def missing_grammar(name):
+        if name=="tree_sitter":return object()
+        if name=="tree_sitter_javascript":raise ImportError()
+        return original(name)
+    monkeypatch.setattr(deep_native.importlib,"import_module",missing_grammar)
+    with pytest.raises(deep_native.ParserUnavailable,match="grammar_missing"):deep_native.parser_for("javascript")
+    graph=snap("app",[("a.js","const value=1;")])
+    assert any(g["reason"]=="tree_sitter_grammar_missing_or_unloadable" for g in graph["coverage"])
+
+
+def test_committed_runtime_materialization_ignores_dirty_source_and_rejects_links(tmp_path):
+    from veriops.isolated_tests import committed_source
+    root=tmp_path/"repo";root.mkdir()
+    (root/"app.py").write_text("value=1\n")
+    def git(*args):return subprocess.check_output(["git","-C",str(root),*args],text=True).strip()
+    git("init","-q");git("add",".");git("-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","fixture")
+    ref=git("rev-parse","HEAD");(root/"app.py").write_text("value=2\n")
+    dest=tmp_path/"source";dest.mkdir()
+    committed_source(root,ref,dest)
+    assert (dest/"app.py").read_text()=="value=1\n"
+    assert not (dest/".git").exists()
+    # Use Git index directly for a portable symlink entry.
+    blob=subprocess.check_output(["git","-C",str(root),"hash-object","-w","--stdin"],input=b"app.py").decode().strip()
+    git("update-index","--add","--cacheinfo","120000,"+blob+",link.py")
+    git("-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","link")
+    with pytest.raises(ValueError,match="links/submodules"):committed_source(root,git("rev-parse","HEAD"),dest)
+
+
+def test_runtime_evidence_rehashed_false_pass_rejected():
+    from veriops.qa_results import seal
+    from veriops.deep_system import digest
+    report={"revision":"a"*40,"source_report_sha256":"b"*64,"plan_sha256":"c"*64,"image":"sha256:"+"d"*64,"adapter":"pytest","finding_ids":[],"expected_test_ids":["fixture::test"],"runtime_status":"PASSED_REVIEWED_SUITE","evidence":{"exit_code":0,"tests":1,"test_ids":["fixture::test"],"failures":[],"errors":[],"skipped":["fixture::test"]},"full_integration_verified":False,"production_approved":False,"scope":"Synthetic negative control"}
+    report["evidence_sha256"]=digest(report)
+    with pytest.raises(ValueError,match="pass claim inconsistent"):seal("deep-runtime",report,expected_revision="a"*40)
+
+
+def test_command_catalog_covers_all_cli_parser_entries():
+    import ast
+    from pathlib import Path
+    root=Path(__file__).resolve().parents[1]
+    catalog=json.loads((root/"frontend/src/components/commandCatalog.json").read_text())
+    names=[r["command"] for r in catalog]
+    assert len(names)==len(set(names))
+    expected=set()
+    for file,prefix in (("cli.py",""),("enterprise.py","enterprise ")):
+        tree=ast.parse((root/"src/veriops"/file).read_text())
+        for node in ast.walk(tree):
+            if isinstance(node,ast.Call) and isinstance(node.func,ast.Attribute) and node.func.attr=="add_parser" and node.args and isinstance(node.args[0],ast.Constant):expected.add(prefix+node.args[0].value)
+            if isinstance(node,ast.For) and isinstance(node.iter,ast.Tuple) and any(isinstance(x,ast.Call) and isinstance(x.func,ast.Attribute) and x.func.attr=="add_parser" for x in ast.walk(node)):
+                expected.update(prefix+v.value for v in node.iter.elts if isinstance(v,ast.Constant) and isinstance(v.value,str))
+    assert set(names)==expected
+    row=next(r for r in catalog if r["command"]=="deep-runtime")
+    assert row["local"]=="runtime" and row["enterprise"]=="Projects"

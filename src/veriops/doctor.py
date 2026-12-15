@@ -58,6 +58,9 @@ def diagnose(root=".",probe_provider=False):
         "semgrep":check_command("semgrep",["--version"],"Install Semgrep in a reviewed tool environment."),
         "mcp":{"status":"ready" if importlib.util.find_spec("mcp") else "missing","registration":"not_verified","fix":"python -m pip install -e '.[mcp]' ; configure your MCP client per README."},
     }
+    from .deep_native import readiness
+    native=readiness()
+    checks["deep_native"]={"status":"ready" if native["bundled_ready"] else "unavailable","version":native["tree_sitter_version"],"fix":"Rebuild the API/worker image or install the reviewed deep-native extra; run veriops deep-doctor.","details":native}
     node=checks["node"]
     version=re.match(r"v?(\d+)\.(\d+)",node.get("version") or "")
     if version and tuple(map(int,version.groups()))<(22,12):

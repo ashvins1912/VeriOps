@@ -1404,3 +1404,122 @@ def test_enterprise_exact_selected_candidate_role_and_worker_binding(tmp_path,mo
         store.candidate_approval(tenant,project,ref,approve=False)
         assert submit("admin").status_code==409
     assert git("status","--porcelain")==""
+
+
+def test_tenant_workspace_deep_queue_pinned_revisions_roles_and_membership(tmp_path):
+    from veriops.enterprise import Store,create_app,work_once
+    from veriops.qa_results import verify
+    from fastapi.testclient import TestClient
+    store=Store(DSN);store.initialize()
+    tenant,other=str(uuid4()),str(uuid4())
+    tokens={r:secrets.token_urlsafe(40) for r in ("admin","qa","operator","viewer")}
+    for r,v in tokens.items():store.provision(tenant,r,v)
+    foreign=secrets.token_urlsafe(40);store.provision(other,"admin",foreign)
+    def repo(name,filename,source,owner):
+        root=tmp_path/name;root.mkdir();(root/filename).write_text(source)
+        def git(*args):return subprocess.check_output(["git","-C",str(root),*args],text=True).strip()
+        git("init","-q");git("add",".");git("-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","fixture")
+        return store.register(owner,name,root),git("rev-parse","HEAD")
+    client,cref=repo("client","client.py","import requests\nrequests.post('https://orders.example/orders',json={'quantity':'bad'},timeout=1)\n",tenant)
+    api={"openapi":"3.0.3","servers":[{"url":"https://orders.example"}],"paths":{"/orders":{"post":{"requestBody":{"required":True,"content":{"application/json":{"schema":{"type":"object","required":["quantity"],"properties":{"quantity":{"type":"integer"}}}}}}}}}}
+    provider,pref=repo("provider","openapi.json",json.dumps(api),tenant)
+    excluded,xref=repo("other","openapi.json",json.dumps(api),other)
+    refs={client:cref,provider:pref}
+    group=store.save_workspace(tenant,"admin","pair",[client,provider])
+    payload={"version":group["version"],"revisions":refs}
+    path="/v1/workspaces/"+group["id"]+"/deep-runs"
+    def headers(token,key=None):return {"Authorization":"Bearer "+token,"Idempotency-Key":key or uuid4().hex}
+    with TestClient(create_app(store)) as http:
+        assert http.post(path,json=payload,headers=headers(tokens["viewer"])).status_code==403
+        assert http.post(path,json=payload,headers=headers(foreign)).status_code==404
+        # Both sides of the sorted internal anchor boundary must return the
+        # same group-level denial. Do not depend on random UUID order.
+        for invalid in ({client:cref,excluded:xref},{"0"*32:xref,client:cref},{"f"*32:xref,provider:pref}):
+            assert http.post(path,json={**payload,"revisions":invalid},headers=headers(tokens["qa"])).status_code==409
+        assert http.post(path,json={**payload,"version":group["version"]+1},headers=headers(tokens["qa"])).status_code==409
+        for role in ("admin","qa","operator"):
+            key=uuid4().hex
+            response=http.post(path,json=payload,headers=headers(tokens[role],key))
+            assert response.status_code==202,response.text
+            job=response.json()
+            assert job["workspace_scope"]["revisions"]==refs
+            assert http.post(path,json=payload,headers=headers(tokens[role],key)).json()["id"]==job["id"]
+            assert work_once(store)
+            done=http.get("/v1/runs/"+job["id"],headers=headers(tokens["viewer"])).json()
+            assert done["status"]=="scanned",done.get("error")
+            assert verify({"result":done["result"],"qa_validation":done["qa_validation"]},operation="deep-workspace",project_id=min(refs))
+            assert done["result"]["revisions"]==refs
+            assert {f["rule_id"] for f in done["result"]["findings"]}=={"DSA_FIELD_TYPE"}
+            assert http.get("/v1/runs/"+job["id"],headers=headers(foreign)).status_code==404
+        pending=http.post(path,json=payload,headers=headers(tokens["admin"])).json()
+        store.save_workspace(tenant,"admin","changed",[client],ident=group["id"],version=group["version"])
+        assert work_once(store)
+        assert store.run(tenant,pending["id"])["status"]=="blocked"
+
+
+def test_enterprise_reviewed_runtime_queue_roles_and_revocation(tmp_path,monkeypatch):
+    from veriops.enterprise import Store,create_app,work_once
+    from veriops.projects import revision
+    from veriops.qa_results import verify
+    from fastapi.testclient import TestClient
+    store=Store(DSN);store.initialize()
+    tenant,foreign=str(uuid4()),str(uuid4())
+    tokens={r:secrets.token_urlsafe(40) for r in ("admin","qa","operator","viewer")}
+    for r,v in tokens.items():store.provision(tenant,r,v)
+    outsider=secrets.token_urlsafe(40);store.provision(foreign,"admin",outsider)
+    root=tmp_path/"runtime-repo";root.mkdir();(root/"app.py").write_text("value=1\n")
+    def git(*args):return subprocess.check_output(["git","-C",str(root),*args],text=True).strip()
+    git("init","-q");git("add",".");git("-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","fixture")
+    project=store.register(tenant,"Runtime fixture",root);ref=revision(root)
+    provision=reviewed_runtime_fixture(tmp_path,monkeypatch,project,tenant)
+    plan,path=provision(ref)
+    body={"project_id":project,"revision":ref,"plan_id":plan,"confirm_isolated":True}
+    def headers(token,key=None):return {"Authorization":"Bearer "+token,"Idempotency-Key":key or uuid4().hex}
+    with TestClient(create_app(store)) as http:
+        endpoint="/v1/projects/"+project+"/runtime-plans?revision="+ref
+        assert http.get(endpoint,headers=headers(outsider)).status_code==404
+        assert http.get(endpoint,headers=headers(tokens["viewer"])).json()["can_execute"] is False
+        assert http.post("/v1/runtime-runs",json=body,headers=headers(tokens["viewer"])).status_code==403
+        for role in ("admin","qa","operator"):
+            key=uuid4().hex
+            response=http.post("/v1/runtime-runs",json=body,headers=headers(tokens[role],key))
+            assert response.status_code==202,response.text
+            job=response.json()
+            assert http.post("/v1/runtime-runs",json=body,headers=headers(tokens[role],key)).json()["id"]==job["id"]
+            assert work_once(store)
+            done=http.get("/v1/runs/"+job["id"],headers=headers(tokens["viewer"])).json()
+            assert done["status"]=="scanned",done.get("error")
+            assert verify({"result":done["result"],"qa_validation":done["qa_validation"]},operation="deep-runtime",revision=ref,project_id=project)
+        pending=http.post("/v1/runtime-runs",json=body,headers=headers(tokens["admin"])).json()
+        path.unlink();assert work_once(store)
+        assert store.run(tenant,pending["id"])["status"]=="blocked"
+        assert http.post("/v1/runtime-runs",json=body,headers=headers(tokens["admin"])).status_code==409
+
+def reviewed_runtime_fixture(tmp_path,monkeypatch,project,tenant=None):
+    """Synthetic host-provisioned plan and deterministic execution evidence."""
+    from veriops.deep_system import digest
+    from veriops.projects import revision
+    from veriops import deep_runtime_evidence
+    from veriops.runtime_plans import directory
+    root=tmp_path/"runtime-approvals";root.mkdir()
+    monkeypatch.setenv("VERIOPS_RUNTIME_PLAN_DIR",str(root))
+    image="sha256:"+"a"*64
+    monkeypatch.setenv("VERIOPS_TEST_SANDBOX_IMAGE",image)
+    ref="b"*40
+    plan={"revision":ref,"source_report_sha256":"c"*64,"adapter":"pytest","image":image,"expected_test_ids":["tests.test_flow::test_flow"],"test_paths":["tests/"],"finding_ids":[]}
+    def provision(ref):
+        plan["revision"]=ref
+        raw=json.dumps(plan).encode();ident=hashlib.sha256(raw).hexdigest()
+        folder=directory(project,tenant);folder.mkdir(parents=True,exist_ok=True)
+        path=folder/(ident+".json");path.write_bytes(raw)
+        return ident,path
+    def fake(root,path,plan_id,confirm):
+        assert confirm is True
+        current=json.loads(path.read_bytes())
+        assert hashlib.sha256(path.read_bytes()).hexdigest()==plan_id
+        ev={"exit_code":0,"tests":1,"test_ids":current["expected_test_ids"],"failures":[],"errors":[],"skipped":[]}
+        report={k:current[k] for k in ("revision","source_report_sha256","image","adapter","finding_ids","expected_test_ids")}
+        report.update(plan_sha256=plan_id,runtime_status="PASSED_REVIEWED_SUITE",evidence=ev,scope="Synthetic execution boundary only.",full_integration_verified=False,production_approved=False)
+        return {**report,"evidence_sha256":digest(report)}
+    monkeypatch.setattr(deep_runtime_evidence,"run",fake)
+    return provision

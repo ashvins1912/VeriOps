@@ -225,12 +225,13 @@
     {
       "id": "G2",
       "priority": "P0",
-      "implemented": "JSON/SARIF, graph identity and evidence validation; conservative directionality, multipart, ambiguous header and incomplete-source handling",
+      "implemented": "JSON/SARIF, graph identity and evidence validation; conservative directionality, multipart, ambiguous header and incomplete-source handling; exact committed runtime materialization and reviewed-suite evidence",
       "tests": [
         "test_deep_system::test_cross_project_contract_and_sarif",
         "test_deep_system::test_rehashed_graph_and_report_claims_fail_closed",
         "test_deep_system::test_local_deep_system_handoff_envelope",
-        "test_deep_system::test_http_ambiguous_headers_multipart_and_directionality_abstain"
+        "test_deep_system::test_http_ambiguous_headers_multipart_and_directionality_abstain",
+        "test_deep_system::test_committed_runtime_materialization_ignores_dirty_source_and_rejects_links"
       ],
       "remaining": "Complete exact coordinates, evidence provenance, CWE/OWASP mapping, export parity and diagnostic quality.",
       "acceptance_closed": false

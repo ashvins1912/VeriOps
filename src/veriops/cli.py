@@ -136,6 +136,13 @@ def main():
     deep.add_argument("--peer",action="append",help="Existing registry snapshot PROJECT:REVISION")
     deep.add_argument("--format",choices=["json","sarif","graph"],default="json")
     deep.add_argument("--output")
+    commands.add_parser("deep-doctor",help="Check installed native parser and SMT readiness")
+    runtime=commands.add_parser("deep-runtime",help="Run reviewed immutable revision tests in approved offline image")
+    runtime.add_argument("--root",required=True)
+    runtime.add_argument("--plan",required=True)
+    runtime.add_argument("--plan-sha256",required=True)
+    runtime.add_argument("--confirm-isolated",action="store_true")
+    runtime.add_argument("--output")
     deep_bench=commands.add_parser("deep-benchmark",help="Evaluate digest-pinned DeepSystemAnalyzer fixtures")
     deep_bench.add_argument("--dataset",required=True)
     deep_bench.add_argument("--dataset-sha256",required=True)
@@ -156,6 +163,12 @@ def main():
                 text=stream.read(100001)
             if len(text)>100000:raise ValueError("Spec exceeds limit.")
             return text
+        if args.command=="deep-runtime":
+            from .deep_runtime_evidence import run
+            report=run(args.root,args.plan,args.plan_sha256,args.confirm_isolated);emit(report,args.output);return 0 if report["runtime_status"]=="PASSED_REVIEWED_SUITE" else 1
+        if args.command=="deep-doctor":
+            from .deep_native import readiness
+            report=readiness();emit(report);return 0 if report["bundled_ready"] else 1
         if args.command=="deep-benchmark":
             from .deep_benchmark import evaluate
             report=evaluate(args.dataset,args.dataset_sha256)

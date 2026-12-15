@@ -1006,3 +1006,19 @@ See [production foundation acceptance](docs/PRODUCTION_FOUNDATION.md) for setup 
 ### Enterprise scoped findings
 
 Admin, QA and operator can run all committed-source QA Lab operations and select eligible DeepSystemAnalyzer findings for exact candidate verification. Open completed QA evidence, choose a finding, verify its project and immutable revision, wait for the existing reviewed revision/image approval, explicitly consent to isolated verification and queue the job. The worker verifies the selected target and expected patch digest, not an unrelated first defect. Viewer can inspect/export only. Distributed candidate workers must be configured by the deployment administrator; independent revision/image approval remains a CLI-controlled security boundary. No target code runs on the host and no patch is automatically applied. Unsupported findings and repositories with existing test suites require a reviewed full recipe.
+
+### DeepSystemAnalyzer parser readiness
+
+The local and enterprise Linux x86_64/aarch64 image definitions now install the same binary-only hash-locked native parser and Z3 dependencies before serving requests. Native development installs can use `python -m pip install --only-binary=:all: '.[deep-native]'` in a reviewed environment. ARM64 native parser wheels are hash-pinned but full ARM64 application builds are not CI-certified. Run `veriops deep-doctor` (nonzero if any bundled adapter fails) and rebuild the actual API/worker image, not just the frontend. The report shows worker-local parser readiness and distinguishes unavailable core, missing grammar, incompatible grammar and source syntax errors. SQL, Protobuf, GraphQL, SCSS and Prisma Tree-sitter grammars are not bundled; specialized declaration checks may still operate. Syntax parsing does not establish complete framework dataflow or runtime integration. Do not auto-install dependencies while scanning customer repositories.
+
+### Reviewed offline runtime integration evidence
+
+For trusted operator-owned Git repositories, use `veriops deep-runtime --root REPO --plan PLAN.json --plan-sha256 REVIEWED_SHA256 --confirm-isolated --output evidence.json`. Plan JSON fields: `revision`, `source_report_sha256` (from the same environment's committed DeepSystemAnalyzer report), `adapter` (pytest/node/maven/gradle), `image` (reviewed local sha256 image configured in the appropriate sandbox environment variable), `expected_test_ids`, `test_paths` (pytest only), `finding_ids`. Review the plan and source before running; exact test identities, no skips or extra tests, exit zero and the approved image are required. No external network, no host target execution, no patch application or production approval. A reviewed suite can test loopback services and disposable DBs inside the container; service dependencies must already be in the reviewed image or fixture.
+
+### Reviewed runtime UI actions
+
+Open **Reviewed runtime** in the local navigation or the runtime panel on Enterprise Projects. Select a host-reviewed digest plan, confirm isolation, queue and inspect Audit history / Evidence. See `docs/DEEP_SYSTEM_ANALYZER.md` for the read-only approval directory convention and worker requirements. No CLI command strings or arbitrary host paths are accepted from the browser.
+
+### Command center
+
+The Command center maps the complete main CLI and enterprise CLI command inventory to registered-project UI workflows or clearly identified host-only controls. UI navigation opens typed forms, not a terminal. Some CLI-only variants (archive input, arbitrary output paths, independent holdout datasets, host backup/recovery and deployment bootstrap) are deliberately not exposed. A regression compares the catalog with parser declarations to catch unmapped new commands.

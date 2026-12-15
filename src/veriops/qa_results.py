@@ -14,6 +14,8 @@ from .security import redact_data
 REV=re.compile(r"[a-f0-9]{40}|[a-f0-9]{64}")
 # Required native fields and the actual limits of each supported operation.
 CATALOG={
+ "deep-runtime":(("revision","source_report_sha256","plan_sha256","image","adapter","finding_ids","expected_test_ids","runtime_status","evidence","evidence_sha256","full_integration_verified"),"Reviewed offline execution only; no production approval or proof of all integrations."),
+ "deep-workspace":(("findings","integration_checks","integration_links","graph_counts","snapshots","revisions","workspace_id","report_sha256"),"Bounded cross-project static graph; no application runtime execution."),
  "deep-system":(("findings","integration_checks","integration_links","graph_counts","snapshots","report_sha256"),"Bounded static graph and declared contract checks; no full integration or runtime verification."),
  "compliance":(("findings","policy_violations","scanned_files"),"Static inventory and policy leads; not regulatory certification."),
  "defects":(("findings","coverage_details"),"AST and lexical defect leads; no general runtime reproduction."),
@@ -52,7 +54,7 @@ CATALOG={
 ARRAYS={"findings","policy_violations","comparisons","sections","specialized_findings","files","symbols","calls","changed","affected","suggested_tests","contracts","dependencies","duplicates","components","outcomes","edges","samples","checklist","criteria","candidate_files","steps","rechecks","receipts"}
 SYNTHETIC={"benchmark"}
 ACTIVE={"pentest","load-test","chaos-test"}
-MULTI={"integration-gaps","declared-contracts"}
+MULTI={"integration-gaps","declared-contracts","deep-workspace"}
 UNBOUND={"remediation-history"}
 SPECIALIZED={"security-perimeter","reachability-triage","fullstack-lineage","compliance-verifier","incident-synthesizer","rollout-compatibility"}
 COUNT_KEYS=("skipped","skipped_files","policy_skipped_files","parse_errors","policy_parse_errors","unresolved","unresolved_calls","truncated","omitted_findings","omitted_specialized_findings","invalid_observations","unsupported_files","defect_unsupported_files")
@@ -81,12 +83,33 @@ def native_revision(op,data,expected):
     return actual
 
 def metrics(op,data):
-    if op=="deep-system":
+    if op=="deep-runtime":
+        from .deep_system import digest as graph_digest
+        need(data.get("evidence_sha256")==graph_digest({k:v for k,v in data.items() if k!="evidence_sha256"}),"Runtime evidence digest mismatch.")
+        need(data["full_integration_verified"] is False and data.get("production_approved") is False,"Unsupported runtime claim.")
+        status=data["runtime_status"];ev=data["evidence"];expected=data["expected_test_ids"]
+        need(type(expected) is list and bool(expected) and all(type(x) is str for x in expected) and expected==sorted(set(expected)),"Invalid expected test set.")
+        need(status in {"UNAVAILABLE","FAILED_OR_INCOMPLETE_SUITE","PASSED_REVIEWED_SUITE"},"Invalid runtime status.")
+        if status=="UNAVAILABLE":need(ev is None,"Unavailable runtime contains test claims.")
+        else:
+            need(type(ev) is dict and set(ev)=={"exit_code","tests","test_ids","failures","errors","skipped"} and type(ev["exit_code"]) is int and type(ev["tests"]) is int,"Invalid runtime counts.")
+            ids=ev["test_ids"]
+            need(type(ids) is list and all(type(x) is str for x in ids) and len(ids)==ev["tests"] and ids==sorted(set(ids)),"Invalid runtime test identities.")
+            need(all(type(ev[k]) is list and all(type(x) is str and x in ids for x in ev[k]) for k in ("failures","errors","skipped")),"Invalid runtime test outcomes.")
+            passed=ev["exit_code"]==0 and ids==expected and not any(ev[k] for k in ("failures","errors","skipped"))
+            need(passed==(status=="PASSED_REVIEWED_SUITE"),"Runtime pass claim inconsistent.")
+
+    if op in {"deep-system","deep-workspace"}:
         need(data.get("report_sha256")==digest({k:v for k,v in data.items() if k!="report_sha256"}),"Deep system report digest mismatch.")
         need(data.get("complete_for_all_integrations") is False and type(data["integration_checks"]) is list and type(data["integration_links"]) is list,"Invalid deep system claims.")
         need(type(data["graph_counts"]) is dict and set(data["graph_counts"])=={"files","nodes","edges"} and all(type(v) is int and v>=0 for v in data["graph_counts"].values()),"Invalid graph counts.")
         from .deep_system import VERSION,MAX_NODES,MAX_EDGES,MAX_FINDINGS
-        need(data.get("version")==VERSION and data["graph_counts"]["files"]<=1500 and data["graph_counts"]["nodes"]<=MAX_NODES and data["graph_counts"]["edges"]<=MAX_EDGES,"Graph count exceeds bounds.")
+        limits=(1500,MAX_NODES,MAX_EDGES) if op=="deep-system" else (24000,80000,160000)
+        need(data.get("version")==VERSION and all(data["graph_counts"][k]<=limit for k,limit in zip(("files","nodes","edges"),limits)),"Graph count exceeds bounds.")
+        if op=="deep-workspace":
+            refs=data["revisions"]
+            need(type(data["snapshots"]) is list and 1<=len(data["snapshots"])<=16 and all(type(s) is dict and type(s.get("project")) is str and immutable(s.get("revision")) for s in data["snapshots"]),"Invalid workspace snapshots.")
+            need(len(refs)==len(data["snapshots"]) and {s["project"]:s["revision"] for s in data["snapshots"]}==refs,"Workspace snapshot revision mismatch.")
         seen=set()
         need(len(data["findings"])<=MAX_FINDINGS,"Finding count exceeds bounds.")
         for row in data["findings"]:
@@ -96,8 +119,8 @@ def metrics(op,data):
             seen.add(fid)
             if "remediation_handoff" in row:
                 h=row["remediation_handoff"]
-                need(type(h) is dict and h.get("execution_authorized") is False and h.get("revision")==data["revision"] and h.get("status")=="UNVERIFIED_CANDIDATE_HANDOFF","Invalid remediation authorization claim.")
-        need(type(data["snapshots"]) is list and len(data["snapshots"])==1 and data["snapshots"][0].get("revision")==data["revision"],"Graph snapshot revision mismatch.")
+                need(type(h) is dict and h.get("execution_authorized") is False and h.get("revision")==(data["revision"] if op=="deep-system" else data["revisions"].get(row.get("location",{}).get("project"))) and h.get("status")=="UNVERIFIED_CANDIDATE_HANDOFF","Invalid remediation authorization claim.")
+        if op=="deep-system":need(type(data["snapshots"]) is list and len(data["snapshots"])==1 and data["snapshots"][0].get("revision")==data["revision"],"Graph snapshot revision mismatch.")
     if op=="assurance-report":
         from .release_attestation import verify_bundle
         verify_bundle(data["manifest"],data["sha256"],data["reports"])
@@ -177,6 +200,7 @@ def metrics(op,data):
     if op=="contract-diff":need(data["compatibility_proven"] is False,"Unsupported compatibility claim.")
 
 def coverage(op,data):
+    if op=="deep-runtime":return [{"field":"full_integration_verified","value":False,"incomplete":True}],"PARTIAL"
     observations=[]
     scopes=[("",data)]
     for name in ("coverage_details","semantic_coverage","core"):
@@ -260,7 +284,7 @@ def seal(operation,raw,*,expected_revision=None,project_id=None):
     body={"schema_version":1,"operation":operation,"project_id":project_id,
           "requested_revision":expected_revision,"observed_revision":actual,
           "observed_at":datetime.now(timezone.utc).isoformat(),
-          "scope":"SYNTHETIC" if operation in SYNTHETIC else "AUTHORIZED_HTTP" if operation in ACTIVE else "HISTORY" if operation in UNBOUND else "WORKSPACE" if operation in MULTI else "COMMITTED_SOURCE",
+          "scope":"REVIEWED_OFFLINE_RUNTIME" if operation=="deep-runtime" else "SYNTHETIC" if operation in SYNTHETIC else "AUTHORIZED_HTTP" if operation in ACTIVE else "HISTORY" if operation in UNBOUND else "WORKSPACE" if operation in MULTI else "COMMITTED_SOURCE",
           "validation_status":"CONTRACT_VALIDATED","coverage_status":status,"required_fields":list(fields),
           "coverage_observations":observations,"record_counts":summary,"result_quality":result_quality(data),"limitations":limit,
           "report_sha256":digest(data),"production_approved":False,"independently_verified":False}

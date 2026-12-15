@@ -5,11 +5,11 @@ from contextlib import contextmanager
 from datetime import datetime,timezone
 
 HEAL=("prepare","discovery","red","patch","policy","green","export")
-PLANS={"scan":("discovery","report"),"heal":HEAL,
+PLANS={"runtime":("prepare","runtime_suite","report"),"scan":("discovery","report"),"heal":HEAL,
        "propose_test":("context","generate","proposal"),
        "propose_patch":("context","reproduce","generate","proposal"),
        "propose_qa-plan":("context","reproduce","generate","candidate_check",*HEAL,"proposal")}
-LABELS={"prepare":"Prepare isolated worktree","discovery":"Discover committed source","red":"RED gate","patch":"Candidate patch","policy":"Compliance gate","green":"GREEN gate","export":"Verify and export evidence","report":"Save scan report","context":"Prepare selected source context","reproduce":"Reproduce declared failure","generate":"Request AI proposal","candidate_check":"Static candidate guardrail","proposal":"Save proposal"}
+LABELS={"runtime_suite":"Execute approved offline test suite","prepare":"Prepare isolated worktree","discovery":"Discover committed source","red":"RED gate","patch":"Candidate patch","policy":"Compliance gate","green":"GREEN gate","export":"Verify and export evidence","report":"Save scan report","context":"Prepare selected source context","reproduce":"Reproduce declared failure","generate":"Request AI proposal","candidate_check":"Static candidate guardrail","proposal":"Save proposal"}
 _listener=ContextVar("veriops_progress",default=None)
 def timestamp():
     return datetime.now(timezone.utc).isoformat()
@@ -58,7 +58,7 @@ def repository_status(projects,runs,counts=None):
     for project in projects:
         history=grouped[project["id"]]
         latest=next((r for r in history if r["status"]=="running"),None) or next(iter(history),None)
-        scan=next((r for r in history if r["status"]=="scanned"),None)
+        scan=next((r for r in history if r["status"]=="scanned" and r.get("mode")!="runtime"),None)
         readiness="verification_ready" if project["can_heal"] else "recipe_required" if project["can_execute"] else "read_only"
         if latest and latest["status"]=="running":
             next_action="Audit running; follow live stages."

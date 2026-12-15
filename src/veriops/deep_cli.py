@@ -18,6 +18,13 @@ def workspace_report(registry,workspace_id):
         ident(member)
         root=Path(registry.get(member)["root"]).resolve()
         selected.append((member,root,revision(root)))
+    return pinned_workspace_report(workspace_id,selected)
+
+def pinned_workspace_report(workspace_id,selected):
+    from .deep_system import ident,digest
+    from .production_acceptance import canonical
+    ident(workspace_id)
+    if not 1<=len(selected)<=16 or len({member for member,_,_ in selected})!=len(selected):raise ValueError("Invalid workspace source selection.")
     if len({root for _,root,_ in selected})!=len(selected):raise ValueError("Workspace contains duplicate repository roots.")
     snapshots=[];total_nodes=total_edges=total_bytes=0
     for member,root,ref in selected:
@@ -28,6 +35,13 @@ def workspace_report(registry,workspace_id):
         snapshots.append(snapshot)
     report=analyze(snapshots)
     report={k:v for k,v in report.items() if k!="report_sha256"}
+    from .deep_native import readiness
+    report["native_toolchain"]=readiness()
+    report["verification_mode"]={"static_contract_review":True,"application_runtime_executed":False,"full_integration_verified":False}
+    report["graph_counts"]={"files":sum(len(s["files"]) for s in snapshots),"nodes":total_nodes,"edges":total_edges}
+    by_id={n["id"]:n["location"] for s in snapshots for n in s["nodes"]}
+    report["integration_evidence"]=[{"call":c["call"],"source":by_id.get(c["call"]),"target":by_id.get(c.get("contract"))} for c in report["integration_checks"]]
+    report["coverage_details"]={"all_selected_sources_evaluated":False,"skipped_files":sum(s["skipped_sources"] for s in snapshots)}
     report["workspace_id"]=workspace_id
     report["revisions"]={member:ref for member,_,ref in selected}
     report["workspace_scope"]="Explicit local registry members pinned before processing; no remote discovery or execution."

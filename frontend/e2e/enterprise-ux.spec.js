@@ -285,3 +285,46 @@ for(const who of ['admin','qa','operator','viewer']){
   expect(sent).toEqual([{project_id:project.id,revision:SHA,source_run_id:run.id,finding_id:selected,confirm_isolated:true}]);
  });
 }
+
+
+for(const who of ['admin','qa','operator','viewer']){
+ test('enterprise deep workspace queue '+who,async({page,repositoryServer})=>{
+  const {origin}=await fixture(page,repositoryServer.base);
+  const peer={id:'b'.repeat(32),name:'Synthetic provider',revision:'c'.repeat(40)};
+  const client={...project,id:'a'.repeat(32)};
+  const group={id:'e'.repeat(32),name:'Synthetic fullstack',version:3,project_ids:[client.id,peer.id]};
+  const reply=(route,body,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(body)});
+  await page.route(origin+'/v1/me',route=>reply(route,{...role,role:who,permissions:who==='viewer'?['read']:who==='admin'?[...role.permissions,'import','manage_keys']:role.permissions}));
+  await page.route(origin+'/v1/admin/keys',route=>reply(route,[]));
+  await page.route(origin+'/v1/projects',route=>reply(route,[client,peer]));
+  await page.route(origin+'/v1/workspaces',route=>reply(route,[group]));
+  const sent=[];
+  await page.route(origin+'/v1/workspaces/'+group.id+'/deep-runs',route=>{sent.push(route.request().postDataJSON());expect(route.request().headers()['idempotency-key']).toBeTruthy();return reply(route,{id:'d'.repeat(32),kind:'qa',operation:'deep-workspace',status:'queued'},202)});
+  await login(page,origin);await nav(page,'Workspaces');
+  await expect(page.getByRole('heading',{name:group.name})).toBeVisible();
+  const queue=page.getByRole('button',{name:'Run deep workspace integration'});
+  if(who==='viewer'){await expect(queue).toHaveCount(0);expect(sent).toEqual([]);return}
+  await expect(queue).toBeEnabled();await queue.click();
+  await expect.poll(()=>sent.length).toBe(1);
+  expect(sent).toEqual([{version:3,revisions:{[client.id]:SHA,[peer.id]:peer.revision}}]);
+ });
+}
+
+
+test('enterprise reviewed runtime action',async({page,repositoryServer})=>{
+ const {origin}=await fixture(page,repositoryServer.base);
+ const plan={id:'c'.repeat(64),revision:SHA,adapter:'pytest',image:'sha256:'+'b'.repeat(64),expected_tests:2,finding_ids:[]};
+ const reply=(route,body,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(body)});
+ await page.route(origin+'/v1/projects/'+project.id+'/runtime-plans?revision='+SHA,route=>reply(route,{enabled:true,can_execute:true,plans:[plan]}));
+ const submitted=[];
+ await page.route(origin+'/v1/runtime-runs',route=>{submitted.push(route.request().postDataJSON());return reply(route,{id:'f'.repeat(32),status:'queued'},202)});
+ await login(page,origin);await nav(page,'Projects');
+ await page.getByLabel('Repository',{exact:true}).selectOption(project.id);
+ await page.getByLabel('Approved runtime plan').selectOption(plan.id);
+ const queue=page.getByRole('button',{name:'Queue reviewed runtime verification'});
+ await expect(queue).toBeDisabled();
+ await page.getByLabel('I authorize isolated execution of this reviewed plan.').check();
+ await queue.click();
+ await expect.poll(()=>submitted.length).toBe(1);
+ expect(submitted[0]).toEqual({project_id:project.id,revision:SHA,plan_id:plan.id,confirm_isolated:true});
+});

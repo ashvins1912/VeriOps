@@ -1,0 +1,362 @@
+[
+  {
+    "command": "discover",
+    "label": "Repository discovery",
+    "local": "overview",
+    "enterprise": "Projects",
+    "kind": null,
+    "note": "Registered project scan; workspace deep integration is separate."
+  },
+  {
+    "command": "heal",
+    "label": "Reviewed patch recipe",
+    "local": "overview",
+    "enterprise": null,
+    "kind": null,
+    "note": "Local reviewed recipe; enterprise scoped candidates are a different workflow."
+  },
+  {
+    "command": "init-guardrails",
+    "label": "Generate/write guardrail files",
+    "local": null,
+    "enterprise": null,
+    "kind": null,
+    "note": "Host-only repository file creation."
+  },
+  {
+    "command": "export",
+    "label": "Evidence export",
+    "local": "overview",
+    "enterprise": "Evidence",
+    "kind": null,
+    "note": "UI download for registered project or selected run; arbitrary output paths stay host-only."
+  },
+  {
+    "command": "ci-check",
+    "label": "CI policy gate",
+    "local": null,
+    "enterprise": null,
+    "kind": null,
+    "note": "CI-managed gate with exact base and build context; not equivalent to a static compliance scan."
+  },
+  {
+    "command": "doctor",
+    "label": "Environment doctor",
+    "local": "doctor",
+    "enterprise": null,
+    "kind": null,
+    "note": "Local environment diagnostics."
+  },
+  {
+    "command": "workspace",
+    "label": "Manage registered workspace",
+    "local": "universal",
+    "enterprise": "Workspaces",
+    "kind": null,
+    "note": "Workspace grouping, list, save, remove."
+  },
+  {
+    "command": "integration-audit",
+    "label": "Integration audit",
+    "local": "universal",
+    "enterprise": "QA Lab",
+    "kind": "integration-gaps",
+    "note": "Supported registered-project form; CLI-specific flags may remain host-only."
+  },
+  {
+    "command": "verify-jira",
+    "label": "Requirements traceability",
+    "local": "universal",
+    "enterprise": "QA Lab",
+    "kind": "jira-verify",
+    "note": "Supported registered-project form; CLI-specific flags may remain host-only."
+  },
+  {
+    "command": "incident-guard",
+    "label": "Incident regression",
+    "local": "universal",
+    "enterprise": "QA Lab",
+    "kind": "incident-guard",
+    "note": "Supported registered-project form; CLI-specific flags may remain host-only."
+  },
+  {
+    "command": "aibom",
+    "label": "AI bill of materials",
+    "local": "universal",
+    "enterprise": "QA Lab",
+    "kind": "aibom",
+    "note": "Supported registered-project form; CLI-specific flags may remain host-only."
+  },
+  {
+    "command": "supply-chain",
+    "label": "Supply-chain review",
+    "local": "universal",
+    "enterprise": "QA Lab",
+    "kind": "supply-chain",
+    "note": "Supported registered-project form; CLI-specific flags may remain host-only."
+  },
+  {
+    "command": "migration-audit",
+    "label": "Database migration audit",
+    "local": "universal",
+    "enterprise": "QA Lab",
+    "kind": "migrations",
+    "note": "Supported registered-project form; CLI-specific flags may remain host-only."
+  },
+  {
+    "command": "defect-audit",
+    "label": "Defect analysis",
+    "local": "universal",
+    "enterprise": "QA Lab",
+    "kind": "defects",
+    "note": "Supported registered-project form; CLI-specific flags may remain host-only."
+  },
+  {
+    "command": "generate-shield",
+    "label": "Runtime security templates",
+    "local": "universal",
+    "enterprise": "QA Lab",
+    "kind": "runtime-shield",
+    "note": "Supported registered-project form; CLI-specific flags may remain host-only."
+  },
+  {
+    "command": "semantic-index",
+    "label": "Semantic dependency index",
+    "local": "universal",
+    "enterprise": "QA Lab",
+    "kind": "semantic-index",
+    "note": "Supported registered-project form; CLI-specific flags may remain host-only."
+  },
+  {
+    "command": "impact-analysis",
+    "label": "Dependency impact",
+    "local": "universal",
+    "enterprise": "QA Lab",
+    "kind": "impact-analysis",
+    "note": "Supported registered-project form; CLI-specific flags may remain host-only."
+  },
+  {
+    "command": "contract-diff",
+    "label": "Contract compatibility",
+    "local": "universal",
+    "enterprise": "QA Lab",
+    "kind": "contract-diff",
+    "note": "Supported registered-project form; CLI-specific flags may remain host-only."
+  },
+  {
+    "command": "performance-profile",
+    "label": "Performance profile",
+    "local": "universal",
+    "enterprise": "QA Lab",
+    "kind": "performance-profile",
+    "note": "Supported registered-project form; CLI-specific flags may remain host-only."
+  },
+  {
+    "command": "declared-contracts",
+    "label": "Declared contracts",
+    "local": "universal",
+    "enterprise": "QA Lab",
+    "kind": "declared-contracts",
+    "note": "Supported registered-project form; CLI-specific flags may remain host-only."
+  },
+  {
+    "command": "deep-system",
+    "label": "Deep system analysis",
+    "local": "universal",
+    "enterprise": "QA Lab",
+    "kind": "deep-system",
+    "note": "Registered repository or workspace; arbitrary archives, peer registry and base-diff flags remain CLI-only."
+  },
+  {
+    "command": "benchmark",
+    "label": "Synthetic benchmark",
+    "local": "universal",
+    "enterprise": "QA Lab",
+    "kind": "benchmark",
+    "note": "Built-in synthetic benchmark only; external holdout files remain CLI-only."
+  },
+  {
+    "command": "pentest",
+    "label": "pentest",
+    "local": "universal",
+    "enterprise": null,
+    "kind": "pentest",
+    "note": "Authorized local/staging checks only; no multi-tenant active network testing."
+  },
+  {
+    "command": "load-test",
+    "label": "load-test",
+    "local": "universal",
+    "enterprise": null,
+    "kind": "load-test",
+    "note": "Authorized local/staging checks only; no multi-tenant active network testing."
+  },
+  {
+    "command": "chaos-test",
+    "label": "chaos-test",
+    "local": "universal",
+    "enterprise": null,
+    "kind": "chaos-test",
+    "note": "Authorized local/staging checks only; no multi-tenant active network testing."
+  },
+  {
+    "command": "auto-heal",
+    "label": "Scoped candidate verification",
+    "local": "universal",
+    "enterprise": "Projects",
+    "kind": "auto-heal",
+    "note": "Reviewed isolated candidate, explicit consent and approved image."
+  },
+  {
+    "command": "verify-provenance",
+    "label": "Verify supplied manifest/patch",
+    "local": null,
+    "enterprise": null,
+    "kind": null,
+    "note": "Host-only evidence file validation; browser evidence exports are not equivalent."
+  },
+  {
+    "command": "state-backup",
+    "label": "Backup metadata",
+    "local": null,
+    "enterprise": null,
+    "kind": null,
+    "note": "Host-only protected state and destination."
+  },
+  {
+    "command": "state-recovery-drill",
+    "label": "Isolated state recovery",
+    "local": null,
+    "enterprise": null,
+    "kind": null,
+    "note": "Host-only backup verification and temporary database."
+  },
+  {
+    "command": "candidate-benchmark",
+    "label": "Independent candidate benchmark",
+    "local": null,
+    "enterprise": null,
+    "kind": null,
+    "note": "Host-reviewed dataset and policy; UI ranking inspection is not benchmark evaluation."
+  },
+  {
+    "command": "performance-acceptance",
+    "label": "Frozen performance policy gate",
+    "local": null,
+    "enterprise": null,
+    "kind": null,
+    "note": "Host-reviewed measured report and policy."
+  },
+  {
+    "command": "local-scan-queue",
+    "label": "Local durable scan queue",
+    "local": null,
+    "enterprise": null,
+    "kind": null,
+    "note": "CLI queue administration; UI audit history has a distinct execution store."
+  },
+  {
+    "command": "scale-profile",
+    "label": "Synthetic scale profile",
+    "local": null,
+    "enterprise": null,
+    "kind": null,
+    "note": "Host-only synthetic load profiling."
+  },
+  {
+    "command": "deep-doctor",
+    "label": "Native parser and solver readiness",
+    "local": "doctor",
+    "enterprise": null,
+    "kind": null,
+    "note": "Local Environment doctor displays native readiness."
+  },
+  {
+    "command": "deep-runtime",
+    "label": "Reviewed offline runtime suite",
+    "local": "runtime",
+    "enterprise": "Projects",
+    "kind": null,
+    "note": "Approved plan, immutable revision, consent and evidence."
+  },
+  {
+    "command": "deep-benchmark",
+    "label": "Frozen DeepSystemAnalyzer benchmark",
+    "local": null,
+    "enterprise": null,
+    "kind": null,
+    "note": "Host-reviewed independent data; not equivalent to built-in smoke benchmark."
+  },
+  {
+    "command": "enterprise init",
+    "label": "Initialize database",
+    "local": null,
+    "enterprise": null,
+    "kind": null,
+    "note": "Host-only deployment or approval control."
+  },
+  {
+    "command": "enterprise init-rls",
+    "label": "Provision database isolation role",
+    "local": null,
+    "enterprise": null,
+    "kind": null,
+    "note": "Host-only deployment or approval control."
+  },
+  {
+    "command": "enterprise init-auth-role",
+    "label": "Provision authentication role",
+    "local": null,
+    "enterprise": null,
+    "kind": null,
+    "note": "Host-only deployment or approval control."
+  },
+  {
+    "command": "enterprise key-create",
+    "label": "Issue tenant key",
+    "local": null,
+    "enterprise": null,
+    "kind": null,
+    "note": "Existing tenant key management only; tenant bootstrap is host-only."
+  },
+  {
+    "command": "enterprise project-add",
+    "label": "Register host checkout",
+    "local": null,
+    "enterprise": "Projects",
+    "kind": null,
+    "note": "Approved import; host filesystem provisioning stays administrative."
+  },
+  {
+    "command": "enterprise candidate-approve",
+    "label": "Approve reviewed revision/image",
+    "local": null,
+    "enterprise": null,
+    "kind": null,
+    "note": "Host-only deployment or approval control."
+  },
+  {
+    "command": "enterprise candidate-revoke",
+    "label": "Revoke candidate approval",
+    "local": null,
+    "enterprise": null,
+    "kind": null,
+    "note": "Host-only deployment or approval control."
+  },
+  {
+    "command": "enterprise serve",
+    "label": "Start API",
+    "local": null,
+    "enterprise": null,
+    "kind": null,
+    "note": "Host-only deployment or approval control."
+  },
+  {
+    "command": "enterprise worker",
+    "label": "Start durable worker",
+    "local": null,
+    "enterprise": null,
+    "kind": null,
+    "note": "Host-only deployment or approval control."
+  }
+]
