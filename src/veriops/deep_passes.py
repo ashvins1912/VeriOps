@@ -46,6 +46,8 @@ def python_pass(b,path,source,env):
             if type(key) is str and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}",key):
                 env.append((path,n,key))
     # Existing binding-aware async call and per-iteration DB review.
+    from .deep_abstract import inspect
+    inspect(b,path,tree)
     local_taint(b,path,tree,counts,wildcard)
     from .defect_analyzer import _discarded_async_calls,_loop_body_nodes
     for n in _discarded_async_calls(tree):

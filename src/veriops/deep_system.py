@@ -466,7 +466,18 @@ class Builder:
 def build_snapshot(project,items,skipped,source_kind,revision=None):
     if source_kind not in {"git","archive","directory"}:raise ValueError("Invalid source kind.")
     if source_kind=="git" and revision is None:raise ValueError("Commit required.")
-    return Builder(project,revision or snapshot_identity(items,skipped)).build(items,skipped,source_kind)
+    from .deep_ingest import MAX_FILES,MAX_FILE,MAX_BYTES
+    if type(skipped) is not int or skipped<0 or not isinstance(items,(list,tuple)) or len(items)>MAX_FILES:raise ValueError("Invalid bounded source input.")
+    seen=set();total=0;validated=[]
+    for path,source in items:
+        checked_path(path)
+        if path.casefold() in seen or type(source) is not str or language(path) is None:raise ValueError("Invalid or duplicate graph source.")
+        seen.add(path.casefold())
+        size=len(source.encode("utf-8"));total+=size
+        if size>MAX_FILE or total>MAX_BYTES or "\x00" in source:raise ValueError("Graph source exceeds input bounds.")
+        validated.append((path,source))
+    validated.sort()
+    return Builder(project,revision or snapshot_identity(validated,skipped)).build(validated,skipped,source_kind)
 
 def verify_snapshot(snapshot):
     if type(snapshot) is not dict or snapshot.get("version")!=VERSION or snapshot.get("production_approved") is not False or snapshot.get("complete_for_all_integrations") is not False:raise ValueError("Invalid graph snapshot.")

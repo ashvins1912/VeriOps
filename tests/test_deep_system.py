@@ -265,3 +265,30 @@ def test_local_deep_system_handoff_envelope(tmp_path):
     assert report["qa_validation"]["coverage_status"]=="PARTIAL"
     row=next(x for x in report["result"]["findings"] if x["rule_id"]=="DSA_MUTABLE_LIST_DEFAULT")
     assert row["remediation_handoff"]["execution_authorized"] is False
+
+
+def test_local_abstract_domains_and_unknown_abstention():
+    source="""def zero():
+    x=0
+    return 5/x
+def empty():
+    a=[]
+    return a[0]
+def null():
+    v=None
+    return v.name
+def safe():
+    x=2
+    return 5/x
+def unknown():
+    x=call()
+    return 5/x
+"""
+    graph=snap("app",[("a.py",source)])
+    assert {f["rule_id"] for f in graph["findings"]}=={"DSA_LOCAL_ZERO_DIVISOR","DSA_LOCAL_EMPTY_INDEX","DSA_LOCAL_NULL_DEREFERENCE"}
+    assert all(len(f["steps"])==2 for f in graph["findings"])
+
+def test_snapshot_input_order_and_duplicate_rejected():
+    a=[("b.py","b=2\n"),("a.py","a=1\n")]
+    assert snap("app",a)==snap("app",list(reversed(a)))
+    with pytest.raises(ValueError):snap("app",[("a.py","a=1"),("A.py","a=2")])

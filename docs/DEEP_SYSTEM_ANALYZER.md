@@ -63,3 +63,7 @@ The supplementary pass follows direct Flask request sources through straight-lin
 ## D1/D2: restricted JSX layout review
 
 Native Tree-sitter JSX extraction recognizes literal inline style objects on intrinsic elements. The pass reports declared intersecting same-mode sibling rectangles, direct child/parent/sibling z-index traps, and dynamic text in fixed-width overflow-hidden containers without local truncation/wrapping declarations. Spreads, class-based styles, dynamic values, unknown selectors, actual browser containing blocks and computed layout remain unverified. Positive and negative native fixtures are required; this is not a computed CSS cascade or visual overlap proof.
+
+## Restricted local abstract interpretation and SMT
+
+`deep_abstract.py` tracks straight-line known integer, None and empty sequence local domains. It detects local zero divisors, null dereferences and empty sequence indexing with definition-to-use coordinates. With the locked Z3 dependency, simple known-integer branch comparisons are checked for satisfiability before traversing a branch. Unknown calls, nonlocal/global bindings, unsupported statements, post-branch merges and excessive depth abstain. This is not general symbolic execution. Direct snapshot input now has deterministic source ordering, case-insensitive path uniqueness and byte/file bounds.

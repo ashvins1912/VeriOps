@@ -52,3 +52,9 @@ def test_real_jsx_inline_layout_leads_and_negative_controls():
     assert len(rows)==3
     assert all(f["runtime_verified"] is False for f in rows)
     assert any(c["reason"]=="inline_layout_only_computed_cascade_and_viewport_unverified" for c in graph["coverage"])
+
+
+def test_real_z3_local_integer_guard_prunes_unreachable_path():
+    graph=snap("app",[("calc.py","def f():\n    x=0\n    if x!=0:\n        return 5/x\n    else:\n        return 5/x\n")])
+    assert [f["location"]["line"] for f in graph["findings"] if f["rule_id"]=="DSA_LOCAL_ZERO_DIVISOR"]==[6]
+    assert any(r["reason"]=="local_integer_branch_unsat" for r in graph["coverage"])
