@@ -1,0 +1,90 @@
+"""Gap closure regressions: catalog, boundary inputs and exact test evidence."""
+import importlib.util
+import json
+import re
+from pathlib import Path
+import xml.etree.ElementTree as ET
+
+import pytest
+from veriops.enterprise_lab import OPERATIONS, validate_inputs
+
+ROOT = Path(__file__).resolve().parents[1]
+BASE_REQUIRED = {
+    "exact-rule-replay", "scan-comparison", "impact-analysis", "contract-diff",
+    "perimeter-recheck", "lineage-recheck", "rollout-compatibility",
+}
+BASE_OPTIONAL = {"supply-chain", "assurance-report"}
+TEXT_REQUIRED = {"jira-verify", "incident-guard"}
+REPLAY = json.dumps({"finding_id": "a"*64, "patch_sha256": "b"*64})
+
+def test_enterprise_catalog_readme_ui_parity():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    section = readme.split("### Enterprise QA Lab:", 1)[1].split("\n### ", 1)[0]
+    documented = re.findall(r"^\| ([a-z][a-z-]+) \|", section, re.M)
+    source = (ROOT / "frontend/src/EnterpriseApp.jsx").read_text(encoding="utf-8")
+    form = source.split('aria-label="QA operation"', 1)[1].split("</select>", 1)[0]
+    groups = re.findall(r"\['(?:Architecture|Security and quality|Verification and measurement)',\[(.*?)\]\]", form)
+    ui = [op for group in groups for op in re.findall(r"'([a-z-]+)'", group)]
+    assert len(OPERATIONS) == len(set(OPERATIONS)) == 28
+    assert len(documented) == len(ui) == len(OPERATIONS)
+    assert set(documented) == set(ui) == set(OPERATIONS)
+
+@pytest.mark.parametrize("op", sorted(TEXT_REQUIRED))
+@pytest.mark.parametrize("spec", ["", " \n\t ", "x"*100001, 12, None])
+def test_enterprise_invalid_text(op, spec):
+    with pytest.raises(ValueError):
+        validate_inputs(op, spec=spec)
+
+@pytest.mark.parametrize("op", OPERATIONS)
+def test_enterprise_input_contract(op):
+    base = "a"*40 if op in BASE_REQUIRED else None
+    spec = REPLAY if op == "exact-rule-replay" else "AC-1: verify behavior" if op in TEXT_REQUIRED else None
+    validate_inputs(op, base, spec)
+    with pytest.raises(ValueError):
+        validate_inputs(op, "main", spec)
+    if op in BASE_REQUIRED:
+        with pytest.raises(ValueError):
+            validate_inputs(op, None, spec)
+    elif op not in BASE_OPTIONAL:
+        with pytest.raises(ValueError):
+            validate_inputs(op, "a"*40, spec)
+    if op in TEXT_REQUIRED or op == "exact-rule-replay":
+        with pytest.raises(ValueError):
+            validate_inputs(op, base, None)
+    else:
+        with pytest.raises(ValueError):
+            validate_inputs(op, base, "unexpected")
+
+def test_traceability_requires_each_operation(tmp_path):
+    module_spec = importlib.util.spec_from_file_location(
+        "traceability", ROOT / "scripts/qa_traceability.py"
+    )
+    mod = importlib.util.module_from_spec(module_spec)
+    module_spec.loader.exec_module(mod)
+    matrix = ROOT / "docs/qa_acceptance_matrix.json"
+    tracks = json.loads(matrix.read_text())["tracks"]
+    ids = sorted({test for row in tracks for test in row["tests"]})
+    op_ids = [test for test in ids if "test_every_enterprise_operation_produces_validated_native_evidence[" in test]
+    assert len(op_ids) == len(OPERATIONS)
+    missing = op_ids[0]
+    root = ET.Element("testsuite")
+    for test in ids:
+        if test == missing:
+            continue
+        classname, name = test.split("::", 1)
+        ET.SubElement(root, "testcase", classname=classname, name=name)
+    junit = tmp_path / "report.xml"
+    ET.ElementTree(root).write(junit)
+    result = mod.evaluate(matrix, junit, "a"*40)
+    row = next(row for row in result["tracks"] if row["id"] == "QA-03")
+    assert not row["regression_passed"]
+    assert next(check for check in row["checks"] if check["test"] == missing)["status"] == "MISSING"
+    assert result["requirements_closed"] == 0
+    assert result["production_approved"] is False
+    classname, name = missing.split("::", 1)
+    ET.SubElement(root, "testcase", classname=classname, name=name)
+    ET.ElementTree(root).write(junit)
+    assert mod.evaluate(matrix, junit, "a"*40)["regression_tracks_passed"] == 13
+    ET.SubElement(root[-1], "failure")
+    ET.ElementTree(root).write(junit)
+    assert mod.evaluate(matrix, junit, "a"*40)["regression_tracks_passed"] == 12

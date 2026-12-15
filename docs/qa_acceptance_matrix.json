@@ -8,7 +8,9 @@
       "owner": "QA",
       "tests": [
         "tests.test_qa_export_quality::test_invalid_inputs_fail_before_analysis",
-        "tests.test_qa_closure::test_extra_input_boundaries"
+        "tests.test_qa_closure::test_extra_input_boundaries",
+        "tests.test_qa_gap_closure::test_enterprise_invalid_text",
+        "tests.test_qa_gap_closure::test_enterprise_input_contract"
       ],
       "remaining": "Complete endpoint-level RBAC, malformed, boundary and idempotency matrix"
     },
@@ -31,7 +33,37 @@
       "tests": [
         "tests.test_qa_results::test_operation_catalog_complete",
         "tests.test_qa_results::test_every_enterprise_operation_produces_validated_native_evidence",
-        "tests.test_qa_results::test_load_metrics_and_no_false_certification"
+        "tests.test_qa_results::test_load_metrics_and_no_false_certification",
+        "tests.test_qa_results::test_every_enterprise_operation_produces_validated_native_evidence[compliance]",
+        "tests.test_qa_results::test_every_enterprise_operation_produces_validated_native_evidence[defects]",
+        "tests.test_qa_results::test_every_enterprise_operation_produces_validated_native_evidence[scan-comparison]",
+        "tests.test_qa_results::test_every_enterprise_operation_produces_validated_native_evidence[extended-scan]",
+        "tests.test_qa_results::test_every_enterprise_operation_produces_validated_native_evidence[exact-rule-replay]",
+        "tests.test_qa_results::test_every_enterprise_operation_produces_validated_native_evidence[semantic-index]",
+        "tests.test_qa_results::test_every_enterprise_operation_produces_validated_native_evidence[impact-analysis]",
+        "tests.test_qa_results::test_every_enterprise_operation_produces_validated_native_evidence[contract-diff]",
+        "tests.test_qa_results::test_every_enterprise_operation_produces_validated_native_evidence[supply-chain]",
+        "tests.test_qa_results::test_every_enterprise_operation_produces_validated_native_evidence[aibom]",
+        "tests.test_qa_results::test_every_enterprise_operation_produces_validated_native_evidence[migrations]",
+        "tests.test_qa_results::test_every_enterprise_operation_produces_validated_native_evidence[topology]",
+        "tests.test_qa_results::test_every_enterprise_operation_produces_validated_native_evidence[benchmark]",
+        "tests.test_qa_results::test_every_enterprise_operation_produces_validated_native_evidence[integration-gaps]",
+        "tests.test_qa_results::test_every_enterprise_operation_produces_validated_native_evidence[declared-contracts]",
+        "tests.test_qa_results::test_every_enterprise_operation_produces_validated_native_evidence[performance-profile]",
+        "tests.test_qa_results::test_every_enterprise_operation_produces_validated_native_evidence[runtime-shield]",
+        "tests.test_qa_results::test_every_enterprise_operation_produces_validated_native_evidence[jira-verify]",
+        "tests.test_qa_results::test_every_enterprise_operation_produces_validated_native_evidence[incident-guard]",
+        "tests.test_qa_results::test_every_enterprise_operation_produces_validated_native_evidence[security-perimeter]",
+        "tests.test_qa_results::test_every_enterprise_operation_produces_validated_native_evidence[reachability-triage]",
+        "tests.test_qa_results::test_every_enterprise_operation_produces_validated_native_evidence[perimeter-recheck]",
+        "tests.test_qa_results::test_every_enterprise_operation_produces_validated_native_evidence[assurance-report]",
+        "tests.test_qa_results::test_every_enterprise_operation_produces_validated_native_evidence[fullstack-lineage]",
+        "tests.test_qa_results::test_every_enterprise_operation_produces_validated_native_evidence[lineage-recheck]",
+        "tests.test_qa_results::test_every_enterprise_operation_produces_validated_native_evidence[compliance-verifier]",
+        "tests.test_qa_results::test_every_enterprise_operation_produces_validated_native_evidence[incident-synthesizer]",
+        "tests.test_qa_results::test_every_enterprise_operation_produces_validated_native_evidence[rollout-compatibility]",
+        "tests.test_qa_gap_closure::test_enterprise_catalog_readme_ui_parity",
+        "tests.test_qa_gap_closure::test_traceability_requires_each_operation"
       ],
       "remaining": "All local and enterprise HTTP/worker routes and error cases"
     },

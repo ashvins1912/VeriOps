@@ -19,14 +19,18 @@ def evaluate(matrix,junit,revision):
     if len(payload)>16*1024*1024 or b"<!DOCTYPE" in payload.upper() or b"<!ENTITY" in payload.upper():
         raise ValueError("Invalid JUnit input")
     root=ET.fromstring(payload)
+    if root.tag not in {"testsuites","testsuite"}:raise ValueError("Invalid JUnit root")
     observed={}
     for row in root.iter("testcase"):
         name=row.get("name","");module=row.get("classname","")
         # pytest JUnit may remove the tests package prefix.
         if not module.startswith("tests."):module="tests."+module
-        key=module+"::"+name.split("[",1)[0]
+        if not name or not row.get("classname"):raise ValueError("JUnit testcase identity missing")
+        key=module+"::"+name
         state="FAILED" if row.find("failure") is not None or row.find("error") is not None else "SKIPPED" if row.find("skipped") is not None else "PASSED"
         observed.setdefault(key,[]).append(state)
+        if "[" in name:
+            observed.setdefault(module+"::"+name.split("[",1)[0],[]).append(state)
     results=[]
     for row in rows:
         if not row["tests"] or len(set(row["tests"]))!=len(row["tests"]) or not row["remaining"].strip():raise ValueError("Invalid requirement mapping")
