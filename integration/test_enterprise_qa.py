@@ -1333,7 +1333,9 @@ def test_enterprise_exact_selected_candidate_role_and_worker_binding(tmp_path,mo
     git("init","-q");git("add",".");git("-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","fixture")
     ref=git("rev-parse","HEAD")
     project=store.register(tenant,"Scoped fixture",root)
-    other_project=store.register(other,"Other synthetic fixture",root)
+    other_root=tmp_path/"other-repo"
+    subprocess.run(["git","clone","-q","--no-hardlinks",str(root),str(other_root)],check=True)
+    other_project=store.register(other,"Other synthetic fixture",other_root)
     monkeypatch.setenv("VERIOPS_ENABLE_DISTRIBUTED_CANDIDATES","1")
     monkeypatch.setenv("VERIOPS_HEAL_SANDBOX_IMAGE","sha256:"+"a"*64)
     store.candidate_approval(other,other_project,ref)
