@@ -61,3 +61,57 @@ def test_boundary():
     assert len(cases)==1 and cases[0].get("name")=="test_boundary"
     assert all(cases[0].find(tag) is None for tag in ("failure","error","skipped"))
     assert not (root/"unauthorized.txt").exists()
+
+
+@pytest.mark.skipif(not os.getenv("VERIOPS_TEST_SANDBOX_IMAGE"),reason="Approved local Docker image required")
+def test_reviewed_deep_runtime_http_database_transaction_on_committed_bytes(tmp_path):
+    """Real offline container: HTTP service, SQLite transaction, rollback, immutable source."""
+    import json,hashlib
+    from veriops.projects import revision
+    from veriops.deep_system import committed_report,digest
+    from veriops.deep_runtime_evidence import run
+    source='''
+import json, sqlite3, threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.request import Request,urlopen
+from urllib.error import HTTPError
+
+def test_http_database_transaction(tmp_path):
+    db=tmp_path/"fixture.db"
+    with sqlite3.connect(db) as conn:conn.execute("create table orders (quantity integer not null)")
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            payload=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            value=payload.get("quantity")
+            try:
+                with sqlite3.connect(db) as conn:
+                    if type(value) is not int:raise ValueError()
+                    conn.execute("insert into orders values (?)",(value,))
+                    if value<0:raise ValueError()
+                status=200
+            except ValueError:status=422
+            self.send_response(status);self.end_headers()
+        def log_message(self,*args):pass
+    with ThreadingHTTPServer(("127.0.0.1",0),Handler) as server:
+        worker=threading.Thread(target=server.serve_forever,daemon=True);worker.start()
+        try:
+            for value,expected in [(2,200),(-1,422),("bad",422)]:
+                request=Request("http://127.0.0.1:"+str(server.server_port),data=json.dumps({"quantity":value}).encode(),method="POST")
+                try:
+                    with urlopen(request,timeout=2) as response:actual=response.status
+                except HTTPError as response:
+                    with response:actual=response.code
+                assert actual==expected
+            with sqlite3.connect(db) as conn:assert conn.execute("select quantity from orders").fetchall()==[(2,)]
+        finally:server.shutdown();worker.join(timeout=3)
+'''
+    root=fixture(tmp_path/"repo",{"tests/test_flow.py":source})
+    ref=revision(root);static=committed_report(root,ref)
+    plan={"revision":ref,"source_report_sha256":static["report_sha256"],"adapter":"pytest","image":os.environ["VERIOPS_TEST_SANDBOX_IMAGE"],"expected_test_ids":["tests.test_flow::test_http_database_transaction"],"test_paths":["tests/test_flow.py"],"finding_ids":[]}
+    path=tmp_path/"plan.json";raw=json.dumps(plan).encode();path.write_bytes(raw)
+    (root/"tests/test_flow.py").write_text("raise AssertionError('dirty checkout must not execute')\n")
+    result=run(root,path,hashlib.sha256(raw).hexdigest(),True)
+    assert result["runtime_status"]=="PASSED_REVIEWED_SUITE",result
+    assert result["evidence"]["tests"]==1 and not result["full_integration_verified"]
+    assert result["evidence_sha256"]==digest({k:v for k,v in result.items() if k!="evidence_sha256"})
+    assert (root/"tests/test_flow.py").read_text().startswith("raise AssertionError")

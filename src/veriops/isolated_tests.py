@@ -19,12 +19,39 @@ def enabled():
     if mode not in {"native","docker"}:raise ValueError("Unsupported execution mode.")
     return mode=="docker"
 
-def run_isolated(root,adapter,xml,paths=(),config=None):
+def committed_source(root,ref,source):
+    """Copy verified Git blobs, never checkout hooks, filters or working files."""
+    from .projects import git
+    from .blob_reader import tree_entries,read_batch,MAX_FILE,MAX_BYTES,BATCH_FILES,BATCH_BYTES
+    from .deep_ingest import checked_path
+    if type(ref) is not str or not re.fullmatch(r"[a-f0-9]{40}",ref) or git(root,"cat-file","-t",ref).strip()!=b"commit":raise ValueError("Full committed revision required.")
+    seen=set();batch=[];total=0;pending=0
+    def flush():
+        nonlocal pending
+        for name,data in read_batch(root,batch):
+            target=source/name;target.parent.mkdir(parents=True,exist_ok=True)
+            target.write_bytes(data);target.chmod(0o644)
+        batch.clear();pending=0
+    for mode,kind,sha,size,raw in tree_entries(root,ref):
+        name=checked_path(raw.decode("utf-8"))
+        parts=Path(name).parts
+        if any(p.casefold()==".git" for p in parts) or name.casefold() in seen or len(seen)>=1500:raise ValueError("Unsafe or excessive runtime source paths.")
+        if mode not in {b"100644",b"100755"} or kind!=b"blob":raise ValueError("Runtime plan requires regular committed files; links/submodules refused.")
+        # A reviewed source-only fixture must not contain real credential files.
+        if any(p.lower() in {"secrets","credentials",".ssh"} for p in parts) or (Path(name).name.startswith(".env") and Path(name).name not in {".env.example",".env.sample",".env.template"}) or Path(name).suffix.lower() in {".pem",".key",".p12",".pfx"}:raise ValueError("Credential-like runtime source path refused.")
+        count=int(size)
+        if count>MAX_FILE or total+count>MAX_BYTES:raise ValueError("Runtime committed source exceeds byte budget.")
+        if batch and (len(batch)>=BATCH_FILES or pending+count>BATCH_BYTES):flush()
+        seen.add(name.casefold());total+=count;pending+=count;batch.append((name,sha.decode("ascii"),count))
+    flush()
+    if not seen:raise ValueError("Empty runtime source.")
+
+def run_isolated(root,adapter,xml,paths=(),config=None,*,committed_ref=None):
     if adapter not in {"pytest","node","maven","gradle","playwright"}:raise ValueError("Unsupported offline adapter.")
     image=os.environ.get("VERIOPS_JVM_SANDBOX_IMAGE" if adapter in {"maven","gradle"} else "VERIOPS_TEST_SANDBOX_IMAGE","")
     if not re.fullmatch(r"sha256:[0-9a-f]{64}",image):raise ValueError("Configure an approved local test image ID.")
     root=Path(root).resolve()
-    if adapter in {"node","playwright"} and (root/"package.json").exists() and not (root/"package-lock.json").is_file():
+    if committed_ref is None and adapter in {"node","playwright"} and (root/"package.json").exists() and not (root/"package-lock.json").is_file():
         raise ValueError("Offline package dependencies require a reviewed lockfile.")
     browser={}
     if adapter=="playwright":
@@ -39,20 +66,24 @@ def run_isolated(root,adapter,xml,paths=(),config=None):
     with tempfile.TemporaryDirectory(prefix="veriops-test-") as temp:
         folder=Path(temp);folder.chmod(0o755)
         source=folder/"source";source.mkdir(mode=0o755)
-        raw=subprocess.run(["git","-C",str(root),"ls-files","-z"],capture_output=True,check=True,timeout=30).stdout
-        names=raw.decode("utf-8").split("\0")[:-1]
-        if len(names)>10000:raise ValueError("Sandbox file count exceeds budget.")
-        total=0
-        for name in names:
-            rel=Path(name);original=root/rel
-            if rel.is_absolute() or ".." in rel.parts or ".git" in rel.parts or original.is_symlink() or any(p.is_symlink() for p in original.parents if p!=root and p.is_relative_to(root)):raise ValueError("Unsafe sandbox input.")
-            if not original.exists():continue
-            info=original.stat()
-            if not stat.S_ISREG(info.st_mode):raise ValueError("Only regular source files are supported.")
-            total+=info.st_size
-            if total>100*1024*1024:raise ValueError("Sandbox source budget exceeded.")
-            dest=source/rel;dest.parent.mkdir(parents=True,exist_ok=True)
-            shutil.copyfile(original,dest);dest.chmod(0o644)
+        if committed_ref is not None:
+            committed_source(root,committed_ref,source)
+            if adapter in {"node","playwright"} and (source/"package.json").exists() and not (source/"package-lock.json").is_file():raise ValueError("Offline package dependencies require a reviewed lockfile.")
+        else:
+            raw=subprocess.run(["git","-C",str(root),"ls-files","-z"],capture_output=True,check=True,timeout=30).stdout
+            names=raw.decode("utf-8").split("\0")[:-1]
+            if len(names)>10000:raise ValueError("Sandbox file count exceeds budget.")
+            total=0
+            for name in names:
+                rel=Path(name);original=root/rel
+                if rel.is_absolute() or ".." in rel.parts or ".git" in rel.parts or original.is_symlink() or any(p.is_symlink() for p in original.parents if p!=root and p.is_relative_to(root)):raise ValueError("Unsafe sandbox input.")
+                if not original.exists():continue
+                info=original.stat()
+                if not stat.S_ISREG(info.st_mode):raise ValueError("Only regular source files are supported.")
+                total+=info.st_size
+                if total>100*1024*1024:raise ValueError("Sandbox source budget exceeded.")
+                dest=source/rel;dest.parent.mkdir(parents=True,exist_ok=True)
+                shutil.copyfile(original,dest);dest.chmod(0o644)
         evidence=folder/"evidence.xml";evidence.touch();evidence.chmod(0o666)
         # Fixed launcher, never interpolates source into shell commands.
         launcher=folder/"launch.py"

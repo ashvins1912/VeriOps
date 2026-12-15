@@ -539,3 +539,21 @@ def test_parser_unavailable_reasons_distinguish_core_grammar_and_unsupported(mon
     with pytest.raises(deep_native.ParserUnavailable,match="grammar_missing"):deep_native.parser_for("javascript")
     graph=snap("app",[("a.js","const value=1;")])
     assert any(g["reason"]=="tree_sitter_grammar_missing_or_unloadable" for g in graph["coverage"])
+
+
+def test_committed_runtime_materialization_ignores_dirty_source_and_rejects_links(tmp_path):
+    from veriops.isolated_tests import committed_source
+    root=tmp_path/"repo";root.mkdir()
+    (root/"app.py").write_text("value=1\n")
+    def git(*args):return subprocess.check_output(["git","-C",str(root),*args],text=True).strip()
+    git("init","-q");git("add",".");git("-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","fixture")
+    ref=git("rev-parse","HEAD");(root/"app.py").write_text("value=2\n")
+    dest=tmp_path/"source";dest.mkdir()
+    committed_source(root,ref,dest)
+    assert (dest/"app.py").read_text()=="value=1\n"
+    assert not (dest/".git").exists()
+    # Use Git index directly for a portable symlink entry.
+    blob=subprocess.check_output(["git","-C",str(root),"hash-object","-w","--stdin"],input=b"app.py").decode().strip()
+    git("update-index","--add","--cacheinfo","120000,"+blob+",link.py")
+    git("-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","link")
+    with pytest.raises(ValueError,match="links/submodules"):committed_source(root,git("rev-parse","HEAD"),dest)
