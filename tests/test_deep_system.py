@@ -590,3 +590,49 @@ def test_command_catalog_covers_all_cli_parser_entries():
     assert set(names)==expected
     row=next(r for r in catalog if r["command"]=="deep-runtime")
     assert row["local"]=="runtime" and row["enterprise"]=="Projects"
+
+
+def test_reviewed_commands_archive_and_provenance_input_binding(tmp_path,monkeypatch):
+    from veriops.reviewed_commands import execute,approved,listing,directory
+    from veriops.provenance import manifest
+    from veriops.qa_results import seal,verify
+    import io,zipfile
+    root=tmp_path/"repo";root.mkdir();(root/"a.py").write_text("value=1\n")
+    def git(*args):return subprocess.check_output(["git","-C",str(root),*args],text=True).strip()
+    git("init","-q");git("add",".");git("-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","fixture")
+    ref=git("rev-parse","HEAD")
+    plan,path,hashes=provision_command_plan(tmp_path,monkeypatch,"app",ref,command="verify-provenance",inputs={"manifest":json.dumps(manifest(root,ref)).encode()})
+    assert execute(root,"app",ref,plan)["gate_passed"] is True
+    report=execute(root,"app",ref,plan)
+    assert verify(seal("reviewed-command",report,expected_revision=ref,project_id="app"))
+    (directory("app")/"inputs"/hashes["manifest"]).write_bytes(b"{}")
+    with pytest.raises(ValueError,match="digest mismatch"):execute(root,"app",ref,plan)
+    with pytest.raises((ValueError,OSError)):approved("other",plan,ref)
+    buf=io.BytesIO()
+    with zipfile.ZipFile(buf,"w") as z:z.writestr("a.py","x=1/0\n")
+    ident,_,_=provision_command_plan(tmp_path,monkeypatch,"app",ref,command="deep-archive",inputs={"archive":buf.getvalue()})
+    result=execute(root,"app",ref,ident)
+    assert result["gate_passed"] is None
+    assert any(f["rule_id"]=="DSA_LITERAL_ZERO_DIVISOR" for f in result["result"]["findings"])
+    assert result["production_approved"] is False
+    assert {v["command"] for v in listing("app",ref)["plans"]}=={"verify-provenance","deep-archive"}
+    bad=io.BytesIO()
+    with zipfile.ZipFile(bad,"w") as z:z.writestr("../bad.py","x=1\n")
+    ident,_,_=provision_command_plan(tmp_path,monkeypatch,"app",ref,command="deep-archive",inputs={"archive":bad.getvalue()})
+    with pytest.raises(ValueError):execute(root,"app",ref,ident)
+    assert not (root/"bad.py").exists()
+
+def provision_command_plan(tmp_path,monkeypatch,project,ref,tenant=None,command="init-guardrails",inputs=None,parameters=None):
+    import hashlib
+    from veriops.reviewed_commands import directory
+    root=tmp_path/"command-plans";root.mkdir(exist_ok=True)
+    monkeypatch.setenv("VERIOPS_COMMAND_PLAN_DIR",str(root))
+    folder=directory(project,tenant);folder.mkdir(parents=True,exist_ok=True)
+    (folder/"inputs").mkdir(exist_ok=True)
+    hashes={}
+    for slot,raw in (inputs or {}).items():
+        sha=hashlib.sha256(raw).hexdigest();(folder/"inputs"/sha).write_bytes(raw);hashes[slot]=sha
+    plan={"command":command,"revision":ref,"inputs":hashes,"parameters":parameters or {}}
+    raw=json.dumps(plan).encode();ident=hashlib.sha256(raw).hexdigest()
+    path=folder/(ident+".json");path.write_bytes(raw)
+    return ident,path,hashes

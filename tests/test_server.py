@@ -139,3 +139,40 @@ def test_reviewed_runtime_api_queue_and_evidence(api,tmp_path,monkeypatch):
     path.unlink()
     with pytest.raises(HTTPError) as exc:request(base,"/api/runtime-runs",body)
     assert exc.value.code==400
+
+
+def test_reviewed_command_queue_durable_evidence_and_consent(api,tmp_path,monkeypatch):
+    from veriops.projects import revision
+    from veriops.qa_results import verify
+    base,store=api;ref=revision(store.registry.get("fixture")["root"])
+    ident,path,_=provision_command_plan(tmp_path,monkeypatch,"fixture",ref)
+    body={"project_id":"fixture","revision":ref,"plan_id":ident,"confirm_reviewed":True}
+    assert request(base,"/api/command-plans?project=fixture")[1]["plans"][0]["id"]==ident
+    with pytest.raises(HTTPError) as exc:request(base,"/api/command-runs",{**body,"confirm_reviewed":False})
+    assert exc.value.code==400
+    status,job=request(base,"/api/command-runs",body);assert status==202
+    for _ in range(100):
+        detail=request(base,"/api/runs/"+job["id"])[1]
+        if detail["status"]!="running":break
+        time.sleep(.02)
+    assert detail["status"]=="scanned",detail
+    assert verify(detail["command_evidence"],operation="reviewed-command",revision=ref,project_id="fixture")
+    assert detail["command_evidence"]["result"]["result"]["files_written"] is False
+    path.unlink()
+    with pytest.raises(HTTPError) as exc:request(base,"/api/command-runs",body)
+    assert exc.value.code==400
+
+def provision_command_plan(tmp_path,monkeypatch,project,ref,tenant=None,command="init-guardrails",inputs=None,parameters=None):
+    import hashlib
+    from veriops.reviewed_commands import directory
+    root=tmp_path/"command-plans";root.mkdir(exist_ok=True)
+    monkeypatch.setenv("VERIOPS_COMMAND_PLAN_DIR",str(root))
+    folder=directory(project,tenant);folder.mkdir(parents=True,exist_ok=True)
+    (folder/"inputs").mkdir(exist_ok=True)
+    hashes={}
+    for slot,raw in (inputs or {}).items():
+        sha=hashlib.sha256(raw).hexdigest();(folder/"inputs"/sha).write_bytes(raw);hashes[slot]=sha
+    plan={"command":command,"revision":ref,"inputs":hashes,"parameters":parameters or {}}
+    raw=json.dumps(plan).encode();ident=hashlib.sha256(raw).hexdigest()
+    path=folder/(ident+".json");path.write_bytes(raw)
+    return ident,path,hashes

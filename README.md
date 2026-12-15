@@ -1022,3 +1022,7 @@ Open **Reviewed runtime** in the local navigation or the runtime panel on Enterp
 ### Command center
 
 The Command center maps the complete main CLI and enterprise CLI command inventory to registered-project UI workflows or clearly identified host-only controls. UI navigation opens typed forms, not a terminal. Some CLI-only variants (archive input, arbitrary output paths, independent holdout datasets, host backup/recovery and deployment bootstrap) are deliberately not exposed. A regression compares the catalog with parser declarations to catch unmapped new commands.
+
+### Reviewed command coverage
+
+Open **Command center → Open operation**, or **Reviewed commands**, select the registered project and approved plan, confirm and queue. The host provisions `VERIOPS_COMMAND_PLAN_DIR` read-only on API and worker. See `docs/DEEP_SYSTEM_ANALYZER.md` for the plan schema, input slots and safety boundaries. Reviewed archive analysis never extracts or executes members. Independent benchmarks require separately reviewed data; the UI does not create independent labels.

@@ -1523,3 +1523,55 @@ def reviewed_runtime_fixture(tmp_path,monkeypatch,project,tenant=None):
         return {**report,"evidence_sha256":digest(report)}
     monkeypatch.setattr(deep_runtime_evidence,"run",fake)
     return provision
+
+
+def test_reviewed_command_enterprise_queue_scope_and_roles(tmp_path,monkeypatch):
+    from veriops.enterprise import Store,create_app,work_once
+    from veriops.projects import revision
+    from veriops.qa_results import verify
+    from fastapi.testclient import TestClient
+    store=Store(DSN);store.initialize()
+    tenant,foreign=str(uuid4()),str(uuid4())
+    tokens={r:secrets.token_urlsafe(40) for r in ("admin","qa","operator","viewer")}
+    for role,token in tokens.items():store.provision(tenant,role,token)
+    outsider=secrets.token_urlsafe(40);store.provision(foreign,"admin",outsider)
+    root=tmp_path/"command-repo";root.mkdir();(root/"a.py").write_text("x=1\n")
+    def git(*args):return subprocess.check_output(["git","-C",str(root),*args],text=True).strip()
+    git("init","-q");git("add",".");git("-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","fixture")
+    project=store.register(tenant,"Command fixture",root);ref=revision(root)
+    ident,path,_=provision_command_plan(tmp_path,monkeypatch,project,ref,tenant)
+    body={"project_id":project,"revision":ref,"plan_id":ident,"confirm_reviewed":True}
+    def headers(token,key=None):return {"Authorization":"Bearer "+token,"Idempotency-Key":key or uuid4().hex}
+    with TestClient(create_app(store)) as http:
+        url="/v1/projects/"+project+"/command-plans?revision="+ref
+        assert http.get(url,headers=headers(outsider)).status_code==404
+        assert http.get(url,headers=headers(tokens["viewer"])).json()["can_execute"] is False
+        assert http.post("/v1/command-runs",json=body,headers=headers(tokens["viewer"])).status_code==403
+        for role in ("admin","qa","operator"):
+            key=uuid4().hex
+            reply=http.post("/v1/command-runs",json=body,headers=headers(tokens[role],key))
+            assert reply.status_code==202,reply.text
+            job=reply.json()
+            assert http.post("/v1/command-runs",json=body,headers=headers(tokens[role],key)).json()["id"]==job["id"]
+            assert work_once(store)
+            result=http.get("/v1/runs/"+job["id"],headers=headers(tokens["viewer"])).json()
+            assert result["status"]=="scanned",result
+            assert verify({"result":result["result"],"qa_validation":result["qa_validation"]},operation="reviewed-command",revision=ref,project_id=project)
+        pending=http.post("/v1/command-runs",json=body,headers=headers(tokens["admin"])).json()
+        path.unlink();assert work_once(store)
+        assert store.run(tenant,pending["id"])["status"]=="blocked"
+
+def provision_command_plan(tmp_path,monkeypatch,project,ref,tenant=None,command="init-guardrails",inputs=None,parameters=None):
+    import hashlib
+    from veriops.reviewed_commands import directory
+    root=tmp_path/"command-plans";root.mkdir(exist_ok=True)
+    monkeypatch.setenv("VERIOPS_COMMAND_PLAN_DIR",str(root))
+    folder=directory(project,tenant);folder.mkdir(parents=True,exist_ok=True)
+    (folder/"inputs").mkdir(exist_ok=True)
+    hashes={}
+    for slot,raw in (inputs or {}).items():
+        sha=hashlib.sha256(raw).hexdigest();(folder/"inputs"/sha).write_bytes(raw);hashes[slot]=sha
+    plan={"command":command,"revision":ref,"inputs":hashes,"parameters":parameters or {}}
+    raw=json.dumps(plan).encode();ident=hashlib.sha256(raw).hexdigest()
+    path=folder/(ident+".json");path.write_bytes(raw)
+    return ident,path,hashes
