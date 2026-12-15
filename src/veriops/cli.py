@@ -135,6 +135,10 @@ def main():
     deep.add_argument("--peer",action="append",help="Existing registry snapshot PROJECT:REVISION")
     deep.add_argument("--format",choices=["json","sarif","graph"],default="json")
     deep.add_argument("--output")
+    deep_bench=commands.add_parser("deep-benchmark",help="Evaluate digest-pinned DeepSystemAnalyzer fixtures")
+    deep_bench.add_argument("--dataset",required=True)
+    deep_bench.add_argument("--dataset-sha256",required=True)
+    deep_bench.add_argument("--output")
     args = parser.parse_args()
     try:
         from .projects import ProjectRegistry
@@ -151,6 +155,10 @@ def main():
                 text=stream.read(100001)
             if len(text)>100000:raise ValueError("Spec exceeds limit.")
             return text
+        if args.command=="deep-benchmark":
+            from .deep_benchmark import evaluate
+            report=evaluate(args.dataset,args.dataset_sha256)
+            emit(report,args.output);return 0 if report["observed_thresholds_met"] else 1
         if args.command=="deep-system":
             from .deep_cli import run
             emit(run(args),args.output);return 0

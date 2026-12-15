@@ -202,3 +202,22 @@ def test_remediation_handoff_requires_git_and_exact_detector():
     assert len(options)==2
     assert h["candidate_patch_sha256"]==[hashlib.sha256(o["diff"].encode()).hexdigest() for o in options]
     assert not build_snapshot("app",items,1,"git",ref)["findings"]
+
+
+def test_frozen_deep_benchmark_reports_abstentions_and_no_certification(tmp_path):
+    import hashlib
+    from veriops.deep_benchmark import evaluate
+    cases=[
+        {"id":"positive","rule":"DSA_LITERAL_ZERO_DIVISOR","expected":True,"projects":{"app":{"a.py":"x=1/0\n"}}},
+        {"id":"negative","rule":"DSA_LITERAL_ZERO_DIVISOR","expected":False,"projects":{"app":{"a.py":"x=1/2\n"}}},
+        {"id":"unsupported","rule":"DSA_LITERAL_ZERO_DIVISOR","expected":True,"projects":{"app":{"a.py":"def broken(:\n"}}},
+    ]
+    raw=json.dumps(cases).encode()
+    path=tmp_path/"holdout.json";path.write_bytes(raw)
+    sha=hashlib.sha256(raw).hexdigest()
+    report=evaluate(path,sha)
+    assert report["overall"]["tp"]==1 and report["overall"]["tn"]==1
+    assert report["overall"]["positive_abstentions"]==1
+    assert report["overall"]["recall"]==.5
+    assert not report["observed_thresholds_met"] and not report["independent_labels_verified"] and not report["production_approved"]
+    with pytest.raises(ValueError):evaluate(path,"0"*64)
