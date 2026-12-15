@@ -443,6 +443,10 @@ def test_registered_workspace_pins_members_and_excludes_other_projects(tmp_path)
     assert len(report["integration_links"])==1
     assert {f["rule_id"] for f in report["findings"]}=={"DSA_FIELD_TYPE"}
     assert report["production_approved"] is False
+    with pytest.raises(ValueError,match="Remove project from workspace"):
+        registry.remove("orders")
+    assert workspace_report(registry,"pair")["revisions"]==report["revisions"]
+    registry.delete_workspace("pair")
     registry.remove("orders")
     with pytest.raises(ValueError):workspace_report(registry,"pair")
 
