@@ -67,3 +67,17 @@ def test_aibom_reports_invalid_configuration_and_unique_locations(repository):
 ])
 def test_extra_input_boundaries(kind,body):
     with pytest.raises(ValueError):validate_local(kind,body)
+
+
+def test_qa_minima_require_strict_policies_and_feasible_sample_bounds():
+    from veriops.qa_acceptance_policy import validate_minima,DETECTOR_MIN,CANDIDATE_MIN
+    d={**DETECTOR_MIN,"version":2,"max_negative_failure_upper":.05,
+       "rule_scopes":[{"language":"py","rule_id":"DEF-005"}],"languages":["py"]}
+    c={**CANDIDATE_MIN,"version":3,"max_positive_abstention_rate":.05,"max_incorrect_winner_rate":.01}
+    assert validate_minima(d,c)=={"policy_minima_satisfied":True,"production_approved":False,
+            "scope":"Policy floors only; no observed detector or candidate accuracy."}
+    with pytest.raises(ValueError):validate_minima(d,{**c,"version":2})
+    with pytest.raises(ValueError):validate_minima({**d,"min_precision_lower":.5},c)
+    with pytest.raises(ValueError):validate_minima(d,{**c,"min_negative_tournaments":100})
+    with pytest.raises(ValueError):validate_minima(d,{**c,"min_top5_lower":.999})
+    with pytest.raises(ValueError):validate_minima(d,{**c,"max_incorrect_winner_rate":.5})

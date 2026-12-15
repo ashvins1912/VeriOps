@@ -63,7 +63,8 @@
       "requirement": "Detector accuracy",
       "owner": "Independent QA",
       "tests": [
-        "tests.test_frozen_holdout::test_signed_frozen_holdout_and_abstentions"
+        "tests.test_frozen_holdout::test_signed_frozen_holdout_and_abstentions",
+        "tests.test_qa_closure::test_qa_minima_require_strict_policies_and_feasible_sample_bounds"
       ],
       "remaining": "Independent frozen rule/language holdout, precision/recall and Wilson bounds"
     },
@@ -75,7 +76,8 @@
       "tests": [
         "tests.test_qa_closure::test_strict_holdout_uses_live_ranker",
         "tests.test_unified_scan_remediation::test_live_ranker_requires_replay_and_mutations",
-        "tests.test_unified_scan_remediation::test_live_ranker_rejects_fabricated_mutation_summary"
+        "tests.test_unified_scan_remediation::test_live_ranker_rejects_fabricated_mutation_summary",
+        "tests.test_qa_closure::test_qa_minima_require_strict_policies_and_feasible_sample_bounds"
       ],
       "remaining": "Independent strict v3 candidate tournaments and runtime regression evidence"
     },
