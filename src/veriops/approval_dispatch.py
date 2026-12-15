@@ -35,7 +35,7 @@ class ApprovalDispatcher:
         # only its bounded envelope before enqueueing; malformed values fail
         # the same existing firewall validation without being normalized.
         if type(approval) is dict:
-            approval=dict(approval) if len(approval)==8 else None
+            approval=dict(approval) if len(approval)==8 else ()
         future=self._loop.create_future()
         self._pending.append((future,principal,request,approval,signature))
         if not self._scheduled:

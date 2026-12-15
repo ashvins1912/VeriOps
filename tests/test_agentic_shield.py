@@ -197,3 +197,14 @@ def test_cooperative_queue_cancel_before_execution_and_snapshot(setup):
         fresh["issuer"]="wrong"
         assert (await task)["allowed"]
     asyncio.run(check())
+
+def test_dispatcher_never_normalizes_unexpected_approval(setup):
+    import asyncio
+    from veriops.approval_dispatch import ApprovalDispatcher
+    fw,p,r,_=setup
+    async def check():
+        dispatcher=ApprovalDispatcher(fw,lambda:150)
+        for invalid in ({},{str(i):i for i in range(9)}):
+            assert (await dispatcher.decide(p,r,approval=invalid))["reason"]=="UNEXPECTED_APPROVAL"
+        assert (await dispatcher.decide(p,r))["allowed"]
+    asyncio.run(check())

@@ -122,15 +122,17 @@ def fixture(revision, executor=None, *, split_fast_path=False, cooperative=False
     return Starlette(routes=[Route("/fixture",handle,methods=["POST"]),Route("/blocked",handle,methods=["POST"])]),wire
 
 
-async def benchmark(revision, *, samples_per_path=1000, concurrency=8, executor=None, split_fast_path=False, cooperative=False):
+async def benchmark(revision, *, samples_per_path=1000, concurrency=8, executor=None, split_fast_path=False, cooperative=False, paths=PATHS):
+    if paths not in (PATHS,("signed_approval",)):
+        raise ValueError("Unsupported workload")
     if type(samples_per_path) is not int or not 1<=samples_per_path<=2000:
         raise ValueError("Sample budget")
     if type(concurrency) is not int or not 1<=concurrency<=32:
         raise ValueError("Concurrency budget")
     app,wire=fixture(revision,executor,split_fast_path=split_fast_path,cooperative=cooperative)
-    cases=[(path,*wire(i*len(PATHS)+j,path)) for i in range(samples_per_path) for j,path in enumerate(PATHS)]
+    cases=[(path,*wire(i*len(paths)+j,path)) for i in range(samples_per_path) for j,path in enumerate(paths)]
     sem=asyncio.Semaphore(concurrency)
-    rows={p:[] for p in PATHS}
+    rows={p:[] for p in paths}
     in_flight=peak_in_flight=0
     run_start=perf_counter_ns()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
@@ -196,8 +198,11 @@ def main():
     with ThreadPoolExecutor(max_workers=2,thread_name_prefix="veriops-approval-bounded") as pool:
         bounded=asyncio.run(benchmark(revision,executor=pool,split_fast_path=True))
     cooperative=asyncio.run(benchmark(revision,cooperative=True))
-    result={**split,"cooperative_approval":cooperative,"baseline":baseline,"dedicated_pool":candidate,"bounded_approval_pool":bounded,"comparison_scope":"Same closed-loop workload and concurrency limit; separate synthetic runs, not comparable to the prior queued-task load generator or statistical production proof.",
-            "functional_gate":baseline["functional_gate"] and candidate["functional_gate"] and split["functional_gate"] and bounded["functional_gate"] and cooperative["functional_gate"]}
+    with ThreadPoolExecutor(max_workers=2,thread_name_prefix="veriops-approval-burst") as pool:
+        burst_baseline=asyncio.run(benchmark(revision,executor=pool,split_fast_path=True,paths=("signed_approval",)))
+    burst_cooperative=asyncio.run(benchmark(revision,cooperative=True,paths=("signed_approval",)))
+    result={**split,"signed_only_baseline":burst_baseline,"signed_only_cooperative":burst_cooperative,"cooperative_approval":cooperative,"baseline":baseline,"dedicated_pool":candidate,"bounded_approval_pool":bounded,"comparison_scope":"Same closed-loop workload and concurrency limit; separate synthetic runs, not comparable to the prior queued-task load generator or statistical production proof.",
+            "functional_gate":baseline["functional_gate"] and candidate["functional_gate"] and split["functional_gate"] and bounded["functional_gate"] and cooperative["functional_gate"] and burst_baseline["functional_gate"] and burst_cooperative["functional_gate"]}
     # Bind the exact source tree, not an invented image identity.
     result.pop("artifact_sha256")
     result["source_tree"]=_git("rev-parse","HEAD^{tree}")
