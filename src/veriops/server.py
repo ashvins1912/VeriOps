@@ -676,7 +676,7 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
                     raise ValueError()
                 body = json.loads(self.rfile.read(size))
                 if self.path == '/api/guardrail/audit-diff':
-                    if not isinstance(body,dict) or set(body)!={'project_id','diff'} or not isinstance(body['project_id'],str) or not isinstance(body['diff'],str) or len(body['diff'].encode())>MAX_DIFF:
+                    if not isinstance(body,dict) or set(body) not in ({'project_id','diff'},{'project_id','diff','expected_revision'}) or not isinstance(body['project_id'],str) or not isinstance(body['diff'],str) or len(body['diff'].encode())>MAX_DIFF or ('expected_revision' in body and (type(body['expected_revision']) is not str or not re.fullmatch(r'[a-f0-9]{40}|[a-f0-9]{64}',body['expected_revision']))):
                         raise ValueError()
                     project=store.registry.get(body['project_id'])
                     with store.lock:
@@ -689,7 +689,7 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
                         except RuntimeError:
                             return self.error(409,'An audit or repository operation is already active.')
                         try:
-                            result=audit_diff(project['root'],body['diff'],rules=load_packs(gate_packs(project.get('policy_packs'))))
+                            result=audit_diff(project['root'],body['diff'],rules=load_packs(gate_packs(project.get('policy_packs'))),expected_revision=body.get('expected_revision'))
                         finally:
                             store.state.end_operation(store.namespace,owner)
                     self.send_data(200,result)

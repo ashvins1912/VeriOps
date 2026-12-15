@@ -86,11 +86,13 @@ def prepare(checkout,temp,diff,rules,max_files,max_lines):
     incomplete=any(m["policy_skipped_files"] or m["policy_parse_errors"] for m in (before,after))
     return {"allowed":not violations and not incomplete and protected["allowed"],"protected_syntax":protected,"reason":"Policy regression or incomplete coverage." if violations or incomplete or not protected["allowed"] else "Static guardrail passed.","blast_radius":stats,"new_policy_violations":violations,"policy_violations":after["policy_violations"],"coverage_complete":not incomplete,"new_duplicate_function_leads":duplicates}
 
-def audit_diff(root,diff,max_files=5,max_lines_changed=250,rules=None):
+def audit_diff(root,diff,max_files=5,max_lines_changed=250,rules=None,expected_revision=None):
     root=Path(root).resolve()
     rules=load_packs() if rules is None else rules
     try:
         ref=revision(root)
+        if expected_revision is not None and (type(expected_revision) is not str or ref!=expected_revision):
+            return {"allowed":False,"reason":"Candidate revision is stale; rescan and select evidence for the current commit.","revision":ref,"new_policy_violations":[]}
         with worktree(root,ref) as (checkout,temp):
             return {**prepare(checkout,temp,diff,rules,max_files,max_lines_changed),"revision":ref}
     except (ValueError,OSError,subprocess.SubprocessError):
