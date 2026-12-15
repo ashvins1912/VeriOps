@@ -24,6 +24,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from veriops.agentic_shield import AgentFirewall, Principal, Request, request_digest
+from veriops.approval_dispatch import ApprovalDispatcher
 from veriops.runtime_contracts import (AgentToolPolicy, EvidenceArtifact, PolicyDocument,
     RuntimeFinding, RuntimeScope, SignedPolicy, ToolPermission, TrustedSigner,
     VirtualPatchRule, canonical, signing_bytes)
@@ -40,7 +41,7 @@ def _git(*args):
                                    text=True, timeout=10).strip()
 
 
-def fixture(revision, executor=None, *, split_fast_path=False):
+def fixture(revision, executor=None, *, split_fast_path=False, cooperative=False, batch=4):
     # Ephemeral keys are intentionally synthetic and never persisted.
     policy_key, approval_key, patch_key = (Ed25519PrivateKey.generate() for _ in range(3))
     pub = lambda key: key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
@@ -61,6 +62,7 @@ def fixture(revision, executor=None, *, split_fast_path=False):
     raw, signer = signed(policy_key, "agent_tool_policy", "agent", AgentToolPolicy(permissions=(tool,)))
     firewall = AgentFirewall(raw, signer=signer, scope=scope, policy_id="agent", minimum_generation=1,
                              now=NOW, approval_key=pub(approval_key), approval_issuer="fixture-reviewer")
+    dispatcher = ApprovalDispatcher(firewall,lambda:NOW,max_pending=32,max_batch=batch) if cooperative else None
     evidence = EvidenceArtifact(kind="HTTPAttackReplay", artifact_sha256="b"*64,
                                 probe_id="synthetic", revision=revision)
     draft = RuntimeFinding.model_construct(scope=scope, finding_id="0"*64, rule_id="fixture",
@@ -103,7 +105,9 @@ def fixture(revision, executor=None, *, split_fast_path=False):
                 return JSONResponse({"reason":"PATCH_DENIED"},status_code=403)
             kwargs = {"approval":body["approval"],"signature":bytes.fromhex(body["signature"])} if "approval" in body else {}
             decision_call = partial(firewall.decide, principal, req, now=NOW, **kwargs)
-            if split_fast_path and not kwargs:
+            if dispatcher is not None:
+                result = await dispatcher.decide(principal,req,**kwargs) if kwargs else decision_call()
+            elif split_fast_path and not kwargs:
                 # Only the bounded local decision, never external tool calls.
                 # AgentFirewall still verifies scope, limits, expiry and replay.
                 # Requests carrying approvals use the dedicated crypto executor.
@@ -118,15 +122,17 @@ def fixture(revision, executor=None, *, split_fast_path=False):
     return Starlette(routes=[Route("/fixture",handle,methods=["POST"]),Route("/blocked",handle,methods=["POST"])]),wire
 
 
-async def benchmark(revision, *, samples_per_path=1000, concurrency=8, executor=None, split_fast_path=False):
+async def benchmark(revision, *, samples_per_path=1000, concurrency=8, executor=None, split_fast_path=False, cooperative=False, paths=PATHS, batch=4):
+    if paths not in (PATHS,("signed_approval",)):
+        raise ValueError("Unsupported workload")
     if type(samples_per_path) is not int or not 1<=samples_per_path<=2000:
         raise ValueError("Sample budget")
     if type(concurrency) is not int or not 1<=concurrency<=32:
         raise ValueError("Concurrency budget")
-    app,wire=fixture(revision,executor,split_fast_path=split_fast_path)
-    cases=[(path,*wire(i*len(PATHS)+j,path)) for i in range(samples_per_path) for j,path in enumerate(PATHS)]
+    app,wire=fixture(revision,executor,split_fast_path=split_fast_path,cooperative=cooperative,batch=batch)
+    cases=[(path,*wire(i*len(paths)+j,path)) for i in range(samples_per_path) for j,path in enumerate(paths)]
     sem=asyncio.Semaphore(concurrency)
-    rows={p:[] for p in PATHS}
+    rows={p:[] for p in paths}
     in_flight=peak_in_flight=0
     run_start=perf_counter_ns()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
@@ -165,9 +171,9 @@ async def benchmark(revision, *, samples_per_path=1000, concurrency=8, executor=
                      "observed_reasons":dict(Counter(r["observed_reason"] for r in items))}
     result={"revision":revision,"boundary":"in_process_asgi_synthetic_http",
             "concurrency_limit":concurrency,"peak_in_flight":peak_in_flight,
-            "load_model":"closed_loop_fixed_workers","wall_ns":wall_ns,
+            "approval_batch":batch if cooperative else None,"load_model":"closed_loop_fixed_workers","wall_ns":wall_ns,
             "requests_per_second":len(cases)*1e9/wall_ns,
-            "executor":"split_fast_path" if split_fast_path else "dedicated_thread_pool" if executor is not None else "starlette_thread_pool",
+            "executor":"bounded_cooperative_approval" if cooperative else "split_fast_path" if split_fast_path else "dedicated_thread_pool" if executor is not None else "starlette_thread_pool",
             "samples":rows,"stats":stats,
             "functional_gate":all(v["unexpected_outcomes"]==0 for v in stats.values()),
             "synthetic_p99_under_5ms":peak_in_flight==concurrency and all(v["p99_ns"]<5_000_000 for v in stats.values()),
@@ -191,8 +197,13 @@ def main():
     # scope checks or changing the closed-loop request workload.
     with ThreadPoolExecutor(max_workers=2,thread_name_prefix="veriops-approval-bounded") as pool:
         bounded=asyncio.run(benchmark(revision,executor=pool,split_fast_path=True))
-    result={**split,"baseline":baseline,"dedicated_pool":candidate,"bounded_approval_pool":bounded,"comparison_scope":"Same closed-loop workload and concurrency limit; separate synthetic runs, not comparable to the prior queued-task load generator or statistical production proof.",
-            "functional_gate":baseline["functional_gate"] and candidate["functional_gate"] and split["functional_gate"] and bounded["functional_gate"]}
+    cooperative_single=asyncio.run(benchmark(revision,cooperative=True,batch=1))
+    cooperative=asyncio.run(benchmark(revision,cooperative=True,batch=4))
+    with ThreadPoolExecutor(max_workers=2,thread_name_prefix="veriops-approval-burst") as pool:
+        burst_baseline=asyncio.run(benchmark(revision,executor=pool,split_fast_path=True,paths=("signed_approval",)))
+    burst_cooperative=asyncio.run(benchmark(revision,cooperative=True,paths=("signed_approval",)))
+    result={**split,"signed_only_baseline":burst_baseline,"signed_only_cooperative":burst_cooperative,"cooperative_single":cooperative_single,"cooperative_approval":cooperative,"baseline":baseline,"dedicated_pool":candidate,"bounded_approval_pool":bounded,"comparison_scope":"Same closed-loop workload and concurrency limit; separate synthetic runs, not comparable to the prior queued-task load generator or statistical production proof.",
+            "functional_gate":baseline["functional_gate"] and candidate["functional_gate"] and split["functional_gate"] and bounded["functional_gate"] and cooperative_single["functional_gate"] and cooperative["functional_gate"] and burst_baseline["functional_gate"] and burst_cooperative["functional_gate"]}
     # Bind the exact source tree, not an invented image identity.
     result.pop("artifact_sha256")
     result["source_tree"]=_git("rev-parse","HEAD^{tree}")

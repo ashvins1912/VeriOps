@@ -140,3 +140,89 @@ def test_scoped_denied_tool_cannot_reopen_expired_policy(setup):
     fw,p,r,_=setup
     assert fw.decide(p,replace(r,tool="unknown"),now=1000)["reason"]=="TOOL_DENIED"
     assert fw.decide(p,replace(r,request_id="older"),now=150)["reason"]=="CLOCK_ROLLBACK"
+
+
+def test_cooperative_approval_replay_and_signature(setup):
+    import asyncio
+    from veriops.approval_dispatch import ApprovalDispatcher
+    fw,p,r,sign=setup
+    r=replace(r,records=3)
+    a,s=sign(r)
+    async def check():
+        dispatcher=ApprovalDispatcher(fw,lambda:150,max_pending=32)
+        invalid=await dispatcher.decide(p,r,approval=a,signature=b"x"*64)
+        assert invalid["reason"]=="APPROVAL_REQUIRED"
+        decisions=await asyncio.gather(*(dispatcher.decide(p,r,approval=a,signature=s) for _ in range(32)))
+        assert sum(x["allowed"] for x in decisions)==1
+        assert all(x["reason"] in {"AUTHORIZED_DECISION","REPLAY"} for x in decisions)
+        other=replace(r,request_id="other")
+        b,t=sign(other)
+        assert (await dispatcher.decide(p,other,approval=b,signature=t))["reason"]=="REPLAY"
+    asyncio.run(check())
+
+def test_cooperative_queue_overload_and_expiry(setup):
+    import asyncio
+    from veriops.approval_dispatch import ApprovalDispatcher,ApprovalDispatchBusy
+    fw,p,r,sign=setup
+    r=replace(r,records=3)
+    a,s=sign(r)
+    async def check():
+        now=150
+        dispatcher=ApprovalDispatcher(fw,lambda:now,max_pending=1)
+        pending=asyncio.create_task(dispatcher.decide(p,r,approval=a,signature=s))
+        await asyncio.sleep(0)
+        with pytest.raises(ApprovalDispatchBusy):
+            await dispatcher.decide(p,r,approval=a,signature=s)
+        now=200
+        assert (await pending)["reason"]=="APPROVAL_REQUIRED"
+        now=199
+        assert (await dispatcher.decide(p,r,approval=a,signature=s))["reason"]=="CLOCK_ROLLBACK"
+    asyncio.run(check())
+
+def test_cooperative_queue_cancel_before_execution_and_snapshot(setup):
+    import asyncio
+    from veriops.approval_dispatch import ApprovalDispatcher
+    fw,p,r,sign=setup
+    r=replace(r,records=3)
+    a,s=sign(r)
+    async def check():
+        dispatcher=ApprovalDispatcher(fw,lambda:150,max_pending=2)
+        task=asyncio.create_task(dispatcher.decide(p,r,approval=a,signature=s))
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):await task
+        fresh=dict(a)
+        task=asyncio.create_task(dispatcher.decide(p,r,approval=fresh,signature=s))
+        await asyncio.sleep(0)
+        fresh["issuer"]="wrong"
+        assert (await task)["allowed"]
+    asyncio.run(check())
+
+def test_dispatcher_never_normalizes_unexpected_approval(setup):
+    import asyncio
+    from veriops.approval_dispatch import ApprovalDispatcher
+    fw,p,r,_=setup
+    async def check():
+        dispatcher=ApprovalDispatcher(fw,lambda:150)
+        for invalid in ({},{str(i):i for i in range(9)}):
+            assert (await dispatcher.decide(p,r,approval=invalid))["reason"]=="UNEXPECTED_APPROVAL"
+        assert (await dispatcher.decide(p,r))["allowed"]
+    asyncio.run(check())
+
+@pytest.mark.parametrize("batch",[1,4])
+def test_batched_dispatch_uses_fresh_clock_per_request(setup,batch):
+    import asyncio
+    from veriops.approval_dispatch import ApprovalDispatcher
+    fw,p,r,sign=setup
+    one=replace(r,records=3)
+    two=replace(one,request_id="two")
+    a,s=sign(one)
+    b,t=sign(two,approval_id="a2")
+    async def check():
+        clock=iter([199,200])
+        dispatcher=ApprovalDispatcher(fw,lambda:next(clock),max_batch=batch)
+        first,second=await asyncio.gather(dispatcher.decide(p,one,approval=a,signature=s),
+                                        dispatcher.decide(p,two,approval=b,signature=t))
+        assert first["allowed"]
+        assert second["reason"]=="APPROVAL_REQUIRED"
+    asyncio.run(check())

@@ -1,7 +1,7 @@
 name: Synthetic runtime boundary benchmark
 on:
   push:
-    branches: [hardening/runtime-boundary-benchmark, hardening/runtime-boundary-latest-main, hardening/runtime-approval-digest-benchmark, hardening/release-regression-main, main, enhancement/exact-multirule-replay]
+    branches: [hardening/runtime-boundary-benchmark, hardening/runtime-boundary-latest-main, hardening/runtime-approval-digest-benchmark, hardening/release-regression-main, main, enhancement/exact-multirule-replay, hardening/signed-approval-latency]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 permissions:
@@ -24,6 +24,8 @@ jobs:
           python -m pip --isolated install --require-hashes --only-binary=:all: --no-deps --index-url https://pypi.org/simple -r constraints/runtime-pip-hashed.txt
           python -m pip --isolated install --no-index --no-deps --no-build-isolation -e '.[test]'
           python -m pip check
+      - name: Verify signature, replay, expiry and queue controls
+        run: python -m pytest -q tests/test_agentic_shield.py
       - name: Execute actual synthetic HTTP request measurements
         run: |
           set -euo pipefail
@@ -33,7 +35,7 @@ jobs:
           import json
           from pathlib import Path
           r=json.loads(Path("runtime-boundary-evidence/measurements.json").read_bytes())
-          print(json.dumps({"stats":r["stats"],"synthetic_p99_under_5ms":r["synthetic_p99_under_5ms"],"production_approved":False},indent=2))
+          print(json.dumps({"stats":r["stats"],"synthetic_p99_under_5ms":r["synthetic_p99_under_5ms"],"cooperative_stats":r["cooperative_approval"]["stats"],"cooperative_p99_under_5ms":r["cooperative_approval"]["synthetic_p99_under_5ms"],"production_approved":False},indent=2))
           PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
