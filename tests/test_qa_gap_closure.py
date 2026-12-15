@@ -88,3 +88,32 @@ def test_traceability_requires_each_operation(tmp_path):
     ET.SubElement(root[-1], "failure")
     ET.ElementTree(root).write(junit)
     assert mod.evaluate(matrix, junit, "a"*40)["regression_tracks_passed"] == 12
+
+
+def test_requirement_result_rejects_inconsistent_references():
+    from copy import deepcopy
+    from veriops.qa_results import seal, verify
+    ref = "a"*40
+    row = {
+        "id": "AC-1", "requirement": "Verify behavior",
+        "status": "MISSING_TEST",
+        "implementation_reference_count": 1, "test_reference_count": 0,
+        "omitted_references": 0,
+        "implementation_references": [{"file":"src/a.py","line":1}],
+        "test_references": [],
+    }
+    result = {"revision":ref, "criteria":[row], "satisfied":0, "skipped":0}
+    assert verify(seal("jira-verify", result, expected_revision=ref))
+    for change in [
+        {"implementation_reference_count": 2},
+        {"omitted_references": 1},
+        {"status": "PARTIAL"},
+        {"id":"AC-01"},
+        {"implementation_references":[{"file":"src/a.py","line":0}]},
+        {"implementation_reference_count":2, "implementation_references":[
+            {"file":"src/a.py","line":1},{"file":"src/a.py","line":1}]},
+    ]:
+        invalid=deepcopy(result)
+        invalid["criteria"][0].update(change)
+        with pytest.raises(ValueError):
+            seal("jira-verify", invalid, expected_revision=ref)

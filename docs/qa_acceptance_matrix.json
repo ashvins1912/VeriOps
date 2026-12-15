@@ -10,7 +10,35 @@
         "tests.test_qa_export_quality::test_invalid_inputs_fail_before_analysis",
         "tests.test_qa_closure::test_extra_input_boundaries",
         "tests.test_qa_gap_closure::test_enterprise_invalid_text",
-        "tests.test_qa_gap_closure::test_enterprise_input_contract"
+        "tests.test_qa_gap_closure::test_enterprise_input_contract",
+        "tests.test_qa_gap_closure::test_enterprise_input_contract[compliance]",
+        "tests.test_qa_gap_closure::test_enterprise_input_contract[defects]",
+        "tests.test_qa_gap_closure::test_enterprise_input_contract[scan-comparison]",
+        "tests.test_qa_gap_closure::test_enterprise_input_contract[extended-scan]",
+        "tests.test_qa_gap_closure::test_enterprise_input_contract[exact-rule-replay]",
+        "tests.test_qa_gap_closure::test_enterprise_input_contract[semantic-index]",
+        "tests.test_qa_gap_closure::test_enterprise_input_contract[impact-analysis]",
+        "tests.test_qa_gap_closure::test_enterprise_input_contract[contract-diff]",
+        "tests.test_qa_gap_closure::test_enterprise_input_contract[supply-chain]",
+        "tests.test_qa_gap_closure::test_enterprise_input_contract[aibom]",
+        "tests.test_qa_gap_closure::test_enterprise_input_contract[migrations]",
+        "tests.test_qa_gap_closure::test_enterprise_input_contract[topology]",
+        "tests.test_qa_gap_closure::test_enterprise_input_contract[benchmark]",
+        "tests.test_qa_gap_closure::test_enterprise_input_contract[integration-gaps]",
+        "tests.test_qa_gap_closure::test_enterprise_input_contract[declared-contracts]",
+        "tests.test_qa_gap_closure::test_enterprise_input_contract[performance-profile]",
+        "tests.test_qa_gap_closure::test_enterprise_input_contract[runtime-shield]",
+        "tests.test_qa_gap_closure::test_enterprise_input_contract[jira-verify]",
+        "tests.test_qa_gap_closure::test_enterprise_input_contract[incident-guard]",
+        "tests.test_qa_gap_closure::test_enterprise_input_contract[security-perimeter]",
+        "tests.test_qa_gap_closure::test_enterprise_input_contract[reachability-triage]",
+        "tests.test_qa_gap_closure::test_enterprise_input_contract[perimeter-recheck]",
+        "tests.test_qa_gap_closure::test_enterprise_input_contract[assurance-report]",
+        "tests.test_qa_gap_closure::test_enterprise_input_contract[fullstack-lineage]",
+        "tests.test_qa_gap_closure::test_enterprise_input_contract[lineage-recheck]",
+        "tests.test_qa_gap_closure::test_enterprise_input_contract[compliance-verifier]",
+        "tests.test_qa_gap_closure::test_enterprise_input_contract[incident-synthesizer]",
+        "tests.test_qa_gap_closure::test_enterprise_input_contract[rollout-compatibility]"
       ],
       "remaining": "Complete endpoint-level RBAC, malformed, boundary and idempotency matrix"
     },
@@ -165,7 +193,8 @@
       "owner": "Systems analysis",
       "tests": [
         "tests.test_qa_closure::test_requirements_unique_nonempty_traceable",
-        "tests.test_architecture_hardening::test_runtime_failure_is_not_a_conflict_and_releases_reservation"
+        "tests.test_architecture_hardening::test_runtime_failure_is_not_a_conflict_and_releases_reservation",
+        "tests.test_qa_gap_closure::test_requirement_result_rejects_inconsistent_references"
       ],
       "remaining": "Complete user-story traceability and all failure/timeout/retry cases"
     },

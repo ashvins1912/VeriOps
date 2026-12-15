@@ -127,7 +127,21 @@ def metrics(op,data):
     if op=="jira-verify":
         need(type(data["satisfied"]) is int and data["satisfied"]==0,"Unsupported requirements claim.")
         rows=data["criteria"]
-        need(all(type(v) is dict and type(v.get("id")) is str and type(v.get("requirement")) is str and bool(v["requirement"].strip()) for v in rows) and len({v["id"] for v in rows})==len(rows),"Invalid or duplicate requirement identity.")
+        need(1<=len(rows)<=100 and all(type(v) is dict and type(v.get("id")) is str and re.fullmatch(r"AC-[1-9][0-9]{0,4}",v["id"]) is not None and type(v.get("requirement")) is str and bool(v["requirement"].strip()) for v in rows) and len({v["id"] for v in rows})==len(rows),"Invalid or duplicate requirement identity.")
+        for row in rows:
+            totals=[]
+            omitted=0
+            for category in ("implementation","test"):
+                count=row.get(category+"_reference_count")
+                refs=row.get(category+"_references")
+                need(type(count) is int and count>=0 and type(refs) is list and len(refs)==min(count,100),"Requirement reference conservation failed.")
+                need(all(type(v) is dict and set(v)=={"file","line"} and type(v["file"]) is str and bool(v["file"]) and type(v["line"]) is int and v["line"]>=1 for v in refs),"Invalid requirement source coordinates.")
+                need(len({(v["file"],v["line"]) for v in refs})==len(refs),"Duplicate requirement references.")
+                totals.append(count)
+                omitted+=count-len(refs)
+            need(type(row.get("omitted_references")) is int and row["omitted_references"]==omitted,"Requirement omitted reference mismatch.")
+            expected="MISSING_IMPLEMENTATION" if not totals[0] else "MISSING_TEST" if not totals[1] else "PARTIAL"
+            need(row.get("status")==expected,"Requirement verification state mismatch.")
     if op=="incident-guard":need(data["verified_patch"] is None and data["red_test"] is None,"Unsupported incident fix claim.")
     if op=="contract-diff":need(data["compatibility_proven"] is False,"Unsupported compatibility claim.")
 
