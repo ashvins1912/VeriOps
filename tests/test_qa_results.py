@@ -80,3 +80,13 @@ def test_every_enterprise_operation_produces_validated_native_evidence(tmp_path,
     assert envelope["qa_validation"]["independently_verified"] is False
     assert envelope["qa_validation"]["production_approved"] is False
     assert git("status","--porcelain")==""
+
+
+def test_review_quality_does_not_mutate_or_conflate_evidence():
+    ref="a"*40
+    row={"rule_id":"DEF-004","file":"src/a.py","line":2,"column":1}
+    native={"revision":ref,"findings":[row,row,{**row,"column":4}],"coverage_details":{}}
+    envelope=seal("defects",native)
+    assert envelope["result"]==native
+    assert envelope["qa_validation"]["result_quality"]=={"input_observations":3,"unique_observations":2,"duplicate_observations":1}
+    assert verify(envelope)

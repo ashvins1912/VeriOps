@@ -167,6 +167,28 @@ def coverage(op,data):
     incomplete=any(v["incomplete"] for v in observations)
     return observations,"PARTIAL" if incomplete else "BOUNDED_REVIEW_ONLY"
 
+def finding_collections(data):
+    """Only review observations, never deduplicate runtime samples or history."""
+    scopes=[("",data)]
+    if type(data.get("core")) is dict:scopes.append(("core.",data["core"]))
+    if type(data.get("reports")) is dict:
+        scopes.extend(("reports."+key+".",v) for key,v in sorted(data["reports"].items()) if type(v) is dict)
+    if type(data.get("contracts")) is list:
+        scopes.extend(("contracts["+str(i)+"].",v) for i,v in enumerate(data["contracts"]) if type(v) is dict)
+    for prefix,scope in scopes:
+        for name in ("findings","policy_violations","specialized_findings"):
+            if type(scope.get(name)) is list:
+                yield prefix+name,scope[name]
+
+def result_quality(data):
+    totals={"input_observations":0,"unique_observations":0,"duplicate_observations":0}
+    for _,rows in finding_collections(data):
+        count=len({digest(row) for row in rows})
+        totals["input_observations"]+=len(rows)
+        totals["unique_observations"]+=count
+        totals["duplicate_observations"]+=len(rows)-count
+    return totals
+
 def seal(operation,raw,*,expected_revision=None,project_id=None):
     need(operation in CATALOG,"Unsupported QA result contract.")
     need(type(raw) is dict,"QA result object required.")
@@ -191,7 +213,7 @@ def seal(operation,raw,*,expected_revision=None,project_id=None):
           "observed_at":datetime.now(timezone.utc).isoformat(),
           "scope":"SYNTHETIC" if operation in SYNTHETIC else "AUTHORIZED_HTTP" if operation in ACTIVE else "HISTORY" if operation in UNBOUND else "WORKSPACE" if operation in MULTI else "COMMITTED_SOURCE",
           "validation_status":"CONTRACT_VALIDATED","coverage_status":status,"required_fields":list(fields),
-          "coverage_observations":observations,"record_counts":summary,"limitations":limit,
+          "coverage_observations":observations,"record_counts":summary,"result_quality":result_quality(data),"limitations":limit,
           "report_sha256":digest(data),"production_approved":False,"independently_verified":False}
     need(redact_data(body)==body,"Sensitive result metadata.")
     return {"result":data,"qa_validation":{**body,"validation_sha256":digest(body)}}
