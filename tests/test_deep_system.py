@@ -509,3 +509,23 @@ def test_all_supported_scoped_handoffs_and_exact_enterprise_selection(tmp_path):
     with pytest.raises(ValueError):candidate_selection(sealed,"other",ref,selected["finding_id"])
     with pytest.raises(ValueError):candidate_selection(sealed,"fixture","b"*40,selected["finding_id"])
     with pytest.raises(ValueError):candidate_selection(sealed,"fixture",ref,"0"*64)
+
+
+def test_parser_unavailable_reasons_distinguish_core_grammar_and_unsupported(monkeypatch):
+    from veriops import deep_native
+    import importlib
+    original=importlib.import_module
+    def missing_core(name):
+        if name=="tree_sitter":raise ImportError()
+        return original(name)
+    monkeypatch.setattr(deep_native.importlib,"import_module",missing_core)
+    with pytest.raises(deep_native.ParserUnavailable,match="core_missing"):deep_native.parser_for("javascript")
+    with pytest.raises(deep_native.ParserUnavailable,match="grammar_not_bundled"):deep_native.parser_for("sql")
+    def missing_grammar(name):
+        if name=="tree_sitter":return object()
+        if name=="tree_sitter_javascript":raise ImportError()
+        return original(name)
+    monkeypatch.setattr(deep_native.importlib,"import_module",missing_grammar)
+    with pytest.raises(deep_native.ParserUnavailable,match="grammar_missing"):deep_native.parser_for("javascript")
+    graph=snap("app",[("a.js","const value=1;")])
+    assert any(g["reason"]=="tree_sitter_grammar_missing_or_unloadable" for g in graph["coverage"])

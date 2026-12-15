@@ -70,3 +70,44 @@ def test_bundled_native_toolchain_and_new_grammar_nodes():
     assert not any(r["layer"]=="parser" for r in graph["coverage"]),graph["coverage"]
     for file,_ in items:
         assert any(n["kind"]=="syntax" and n["location"]["file"]==file for n in graph["nodes"])
+
+
+def test_static_contract_mismatch_correlates_with_real_synthetic_http_exchange():
+    """Real loopback-only HTTP on disposable fixture; no target repo execution."""
+    from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+    from threading import Thread
+    from urllib.request import Request,urlopen
+    from urllib.error import HTTPError
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            payload=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            accepted=type(payload.get("quantity")) is int
+            self.send_response(200 if accepted else 422)
+            self.send_header("Content-Type","application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"accepted":accepted}).encode())
+        def log_message(self,*args):pass
+    with ThreadingHTTPServer(("127.0.0.1",0),Handler) as server:
+        worker=Thread(target=server.serve_forever,daemon=True);worker.start()
+        try:
+            origin="http://127.0.0.1:"+str(server.server_port)
+            body={"type":"object","required":["quantity"],"properties":{"quantity":{"type":"integer"}}}
+            api={"openapi":"3.0.3","servers":[{"url":origin}],"paths":{"/orders":{"post":{
+                "requestBody":{"required":True,"content":{"application/json":{"schema":body}}}}}}}
+            provider=snap("server",[("openapi.json",json.dumps(api))])
+            for quantity,expected in (("two",422),(2,200)):
+                data=json.dumps({"quantity":quantity})
+                client=snap("client",[("client.js",'fetch('+json.dumps(origin+"/orders")+
+                    ',{method:"POST",body:JSON.stringify('+data+'),signal:controller.signal});')])
+                report=analyze([client,provider])
+                hits=[f for f in report["findings"] if f["rule_id"]=="DSA_FIELD_TYPE"]
+                assert bool(hits)==(expected==422)
+                req=Request(origin+"/orders",data=data.encode(),headers={"Content-Type":"application/json"},method="POST")
+                try:
+                    with urlopen(req,timeout=2) as response:status=response.status;observed=json.load(response)
+                except HTTPError as response:
+                    with response:status=response.code;observed=json.load(response)
+                assert status==expected and observed["accepted"]==(expected==200)
+                assert report["complete_for_all_integrations"] is False
+                assert all(f["runtime_verified"] is False for f in report["findings"])
+        finally:server.shutdown();worker.join(timeout=3)
