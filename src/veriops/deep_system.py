@@ -16,7 +16,7 @@ from .production_acceptance import canonical
 from .security import redact_data
 from .contract_compatibility import parse as parse_contract, METHODS
 
-VERSION="deep-system-v3"
+VERSION="deep-system-v4"
 MAX_NODES=20000
 MAX_EDGES=40000
 MAX_FINDINGS=2000
@@ -88,7 +88,7 @@ def schema_summary(s,doc):
     s=resolve_local(s,doc,"schemas")
     if not isinstance(s,dict) or any(k in s for k in ("oneOf","anyOf","allOf","not","$dynamicRef","if","then","else")):
         return {"type":"unknown","complex":True}
-    t=s.get("type","unknown");nullable=s.get("nullable") is True
+    t=s.get("type","unknown");nullable=str(doc.get("openapi","")).startswith("3.0.") and s.get("nullable") is True and "type" in s
     if str(doc.get("openapi","")).startswith("3.1.") and type(t) is list and len(t)==2 and all(type(v) is str for v in t) and "null" in t:
         t=next(v for v in t if v!="null") if t.count("null")==1 else "unknown";nullable=True
     if type(t) is not str or t not in {"string","integer","number","boolean","array","object","null"}:t="unknown"
@@ -101,6 +101,7 @@ def schema_summary(s,doc):
     out["unverified_constraints"]=sorted(set(s)-allowed)
     # readOnly/writeOnly affect request/response semantics; do not imply verification.
     if s.get("readOnly") is True or s.get("writeOnly") is True:out["unverified_constraints"].append("directionality")
+    if "nullable" in s and str(doc.get("openapi","")).startswith("3.1."):out["unverified_constraints"].append("legacy_nullable")
     return out
 
 def object_schema(s,doc):
@@ -111,7 +112,15 @@ def object_schema(s,doc):
     allowed={"type","required","properties","additionalProperties","title","description","example","examples"}
     unknown=sorted(set(s)-allowed)
     if type(s.get("additionalProperties",True)) is not bool:unknown.append("additionalProperties")
-    return {"required":sorted(set(required)),"properties":{k:schema_summary(v,doc) for k,v in sorted(props.items())},"strict":s.get("additionalProperties") is False,"unverified_constraints":unknown}
+    summaries={k:schema_summary(v,doc) for k,v in sorted(props.items())}
+    request_required=[]
+    for name in required:
+        resolved=resolve_local(props[name],doc,"schemas")
+        if resolved is None:unknown.append("required_property_schema");continue
+        if resolved.get("readOnly") is True:
+            unknown.append("request_read_only_property");continue
+        request_required.append(name)
+    return {"required":sorted(set(request_required)),"properties":summaries,"strict":s.get("additionalProperties") is False,"unverified_constraints":sorted(set(unknown))}
 def ts_text(node,data):
     if node is None:return None
     return data[node.start_byte:node.end_byte].decode("utf-8")
@@ -348,8 +357,8 @@ class Builder:
             if key is None:continue
             call=_public({"node":key,"method":n.func.attr.upper(),"origin":ep[0],"path":ep[1],
                  "location":loc(self.project,self.revision,path,n.lineno,n.col_offset+1),
-                 "body":fields(kw["json"]) if "json" in kw else {} if "data" not in kw else None,
-                 "body_supplied":"json" in kw or "data" in kw,
+                 "body":fields(kw["json"]) if "json" in kw and not ({"data","files"}&set(kw)) else {} if not ({"json","data","files"}&set(kw)) else None,
+                 "body_supplied":bool({"json","data","files"}&set(kw)),
                  "headers":fields(kw["headers"]) if "headers" in kw else {},
                  "query":fields(kw["params"]) if "params" in kw else {},
                  "auth_unknown":"auth" in kw or "cookies" in kw,
@@ -633,10 +642,12 @@ def analyze(snapshots):
             checks.append({"call":call["node"],"status":"UNRESOLVED","reason":"no_unique_explicit_contract","matches":len(targets)});continue
         c=targets[0];links.append({"from":call["node"],"to":c["node"],"kind":"HTTP_CONTRACT_CANDIDATE"})
         before=len(findings);unknown=c["unresolved_schema"] or call["auth_unknown"] or bool(c["auth_header"] or c["required"]["cookie"] or c["required"]["path"])
+        if any(s["skipped_sources"] or s["omitted_graph_records"] for s in snapshots):unknown=True
         for field in ("headers","query"):
             supplied=call[field]
             if supplied is None:unknown=True;continue
             names={k.lower() if field=="headers" else k:v for k,v in supplied.items()}
+            if len(names)!=len(supplied):unknown=True;continue
             required=c["required"]["header" if field=="headers" else "query"]
             if field=="headers" and c["auth_header"]:required=required+[c["auth_header"]]
             for name in sorted(set(n.lower() if field=="headers" else n for n in required)):
@@ -660,9 +671,10 @@ def analyze(snapshots):
                         if body["strict"]:lead(call,c,"DSA_EXTRA_FIELD",{"additionalProperties":False},{"name":name},"Extra literal JSON property rejected by declared strict schema.")
                         continue
                     if type(v) is not dict or type(target) is not dict:unknown=True;continue
+                    if "directionality" in target.get("unverified_constraints",[]):unknown=True;continue
                     t=v["type"];et=target["type"]
                     if t=="unknown" or et=="unknown" or target.get("unverified_constraints"):unknown=True
-                    if t!="unknown" and et!="unknown" and not (t==et or t=="integer" and et=="number" or t=="null" and target.get("nullable")):
+                    if t!="unknown" and et!="unknown" and "legacy_nullable" not in target.get("unverified_constraints",[]) and not (t==et or t=="integer" and et=="number" or t=="null" and target.get("nullable")):
                         lead(call,c,"DSA_FIELD_TYPE",{"name":name,"type":et},{"type":t},"Literal JSON property type differs from declared schema.")
                     if t=="array":
                         for bound,violates in (("maxItems",lambda n:v["length"]>n),("minItems",lambda n:v["length"]<n)):

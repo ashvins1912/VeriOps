@@ -445,3 +445,25 @@ def test_registered_workspace_pins_members_and_excludes_other_projects(tmp_path)
     assert report["production_approved"] is False
     registry.remove("orders")
     with pytest.raises(ValueError):workspace_report(registry,"pair")
+
+
+def test_http_ambiguous_headers_multipart_and_directionality_abstain():
+    doc=json.loads(schema())
+    op=doc["paths"]["/orders"]["post"]
+    body=op["requestBody"]["content"]["application/json"]["schema"]
+    body["required"].append("server_id")
+    body["properties"]["server_id"]={"type":"integer","readOnly":True}
+    server=snap("orders",[("openapi.json",json.dumps(doc))])
+    caller=snap("ui",[("client.py",consumer("{'name':'ok','quantity':2}"))])
+    report=analyze([caller,server])
+    assert not report["findings"]
+    assert report["integration_checks"][0]["status"]=="UNRESOLVED"
+    standard=snap("orders",[("openapi.json",schema())])
+    source=consumer("{'name':'ok','quantity':2}").replace("'X-Trace': 'trace'","'X-Trace': 'trace', 'x-trace': None")
+    report=analyze([snap("ui",[("client.py",source)]),standard])
+    assert not report["findings"] and report["integration_checks"][0]["status"]=="UNRESOLVED"
+    multipart=consumer("{'name':'ok','quantity':2}").replace("json=","files=")
+    report=analyze([snap("ui",[("client.py",multipart)]),standard])
+    assert not report["findings"] and report["integration_checks"][0]["status"]=="UNRESOLVED"
+    skipped=build_snapshot("ui",[("client.py",consumer("{'name':'ok','quantity':2}"))],1,"directory")
+    assert analyze([skipped,standard])["integration_checks"][0]["status"]=="UNRESOLVED"

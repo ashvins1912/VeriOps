@@ -91,3 +91,7 @@ A bounded request-local Python ParseSession reuses exact-content ASTs across the
 ## Registered workspace analysis
 
 `veriops deep-system --workspace WORKSPACE_ID --format json --output workspace-report.json` selects only members in the configured local ProjectRegistry namespace, pins their committed revisions before scanning, rejects duplicate roots and enforces combined graph budgets. SARIF is supported. This mode does not accept arbitrary peers or graph-registry writes, fetch remote repositories, execute projects or grant enterprise tenant access. It does not represent a completed tenant-facing workspace API.
+
+## Contract uncertainty and graph schema v4
+
+The v4 snapshot distinguishes multipart/competing body arguments, case-colliding literal headers, request read-only properties and legacy nullable declarations in OpenAPI 3.1. These cases abstain rather than invent a verified request match. Skipped/omitted sources also preclude a checked-subset status. Regenerate earlier graph snapshots in a reviewed private registry. No remote schema access or target requests are made.
