@@ -215,6 +215,15 @@ class Builder:
             self.gap(path,"parser","tree_sitter_parse_failed");return
         if tree.root_node.has_error:
             self.gap(path,"parser","syntax_errors")
+            # Record bounded coordinates without exposing source text.
+            pending=[tree.root_node];visited=0;reported=0
+            while pending and visited<10000 and reported<20:
+                bad=pending.pop();visited+=1
+                if bad.is_error or bad.is_missing:
+                    row,col=bad.start_point
+                    self.gap(path,"parser",f"syntax_diagnostic:{row+1}:{col+1}:"+("missing" if bad.is_missing else "error"))
+                    reported+=1
+                pending.extend(c for c in reversed(bad.children) if c.has_error or c.is_missing or c.is_error)
             # Do not spend the shared graph budget on invalid syntax trees.
             return
         data=source.encode("utf-8")
