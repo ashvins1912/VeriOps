@@ -1,0 +1,152 @@
+{
+  "version": 1,
+  "tracks": [
+    {
+      "id": "QA-01",
+      "priority": "P0",
+      "requirement": "Input and authorization",
+      "owner": "QA",
+      "tests": [
+        "tests.test_qa_export_quality::test_invalid_inputs_fail_before_analysis",
+        "tests.test_qa_closure::test_extra_input_boundaries"
+      ],
+      "remaining": "Complete endpoint-level RBAC, malformed, boundary and idempotency matrix"
+    },
+    {
+      "id": "QA-02",
+      "priority": "P0",
+      "requirement": "Revision and provenance",
+      "owner": "Architecture",
+      "tests": [
+        "tests.test_shared_analysis::test_report_shared_reads_preserve_evidence",
+        "tests.test_qa_results::test_revision_and_partial_coverage"
+      ],
+      "remaining": "Independent same-revision deployed image and policy provenance"
+    },
+    {
+      "id": "QA-03",
+      "priority": "P0",
+      "requirement": "Operation contract",
+      "owner": "QA",
+      "tests": [
+        "tests.test_qa_results::test_operation_catalog_complete",
+        "tests.test_qa_results::test_every_enterprise_operation_produces_validated_native_evidence",
+        "tests.test_qa_results::test_load_metrics_and_no_false_certification"
+      ],
+      "remaining": "All local and enterprise HTTP/worker routes and error cases"
+    },
+    {
+      "id": "QA-04",
+      "priority": "P0",
+      "requirement": "Duplicate-free review",
+      "owner": "Analysis",
+      "tests": [
+        "tests.test_qa_export_quality::test_exact_dedup_keeps_distinct_columns_and_analyzers",
+        "tests.test_qa_results::test_review_quality_does_not_mutate_or_conflate_evidence"
+      ],
+      "remaining": "Broader analyzer equivalence and cross-format reconciliation"
+    },
+    {
+      "id": "QA-05",
+      "priority": "P0",
+      "requirement": "Actionable exports",
+      "owner": "Frontend/QA",
+      "tests": [
+        "tests.test_qa_export_quality::test_actual_report_all_export_formats_and_tamper",
+        "tests.test_qa_export_quality::test_sarif_exact_dedup_and_distinct_columns"
+      ],
+      "remaining": "All operation export schemas, redaction and format interoperability"
+    },
+    {
+      "id": "QA-06",
+      "priority": "P0",
+      "requirement": "Detector accuracy",
+      "owner": "Independent QA",
+      "tests": [
+        "tests.test_frozen_holdout::test_signed_frozen_holdout_and_abstentions"
+      ],
+      "remaining": "Independent frozen rule/language holdout, precision/recall and Wilson bounds"
+    },
+    {
+      "id": "QA-07",
+      "priority": "P0",
+      "requirement": "Candidate correctness",
+      "owner": "Independent QA",
+      "tests": [
+        "tests.test_qa_closure::test_strict_holdout_uses_live_ranker",
+        "tests.test_unified_scan_remediation::test_live_ranker_requires_replay_and_mutations",
+        "tests.test_unified_scan_remediation::test_live_ranker_rejects_fabricated_mutation_summary"
+      ],
+      "remaining": "Independent strict v3 candidate tournaments and runtime regression evidence"
+    },
+    {
+      "id": "QA-08",
+      "priority": "P0",
+      "requirement": "Remediation traceability",
+      "owner": "Remediation",
+      "tests": [
+        "tests.test_unified_scan_remediation::test_selected_second_defect_never_falls_back",
+        "tests.test_multirule_replay::test_exact_rule_replay",
+        "tests.test_extended_scan_assurance::test_receipt_metadata_scoping_and_project_deletion"
+      ],
+      "remaining": "End-to-end role-authorized approve/apply/rescan on disposable environment"
+    },
+    {
+      "id": "QA-09",
+      "priority": "P1",
+      "requirement": "Operational experience",
+      "owner": "UX/QA",
+      "tests": [
+        "tests.test_qa_results::test_pinned_local_native_reports"
+      ],
+      "remaining": "Browser matrix of tenant roles, history, exports, approvals and cancellation"
+    },
+    {
+      "id": "QA-10",
+      "priority": "P0",
+      "requirement": "Performance and resilience",
+      "owner": "SRE/Security",
+      "tests": [
+        "tests.test_runtime_latency_evidence::test_latency_numeric_only",
+        "tests.test_runtime_latency_evidence::test_load_and_outcome_failures",
+        "tests.test_agentic_shield::test_approval_bound_and_single_use_under_concurrency"
+      ],
+      "remaining": "Full request mixed-workload p99, capacity, availability and recovery in reviewed staging"
+    },
+    {
+      "id": "QA-11",
+      "priority": "P0",
+      "requirement": "Release assurance",
+      "owner": "Release/Security",
+      "tests": [
+        "tests.test_production_acceptance::test_v4_requires_frozen_recomputed_holdouts_and_security_checks",
+        "tests.test_production_acceptance::test_signed_ci_tree_mismatch_and_branch_bypass_fail"
+      ],
+      "remaining": "Exact head/main CI, security artifacts, branch rules and independent signatures"
+    },
+    {
+      "id": "QA-12",
+      "priority": "P1",
+      "requirement": "Requirements and errors",
+      "owner": "Systems analysis",
+      "tests": [
+        "tests.test_qa_closure::test_requirements_unique_nonempty_traceable",
+        "tests.test_architecture_hardening::test_runtime_failure_is_not_a_conflict_and_releases_reservation"
+      ],
+      "remaining": "Complete user-story traceability and all failure/timeout/retry cases"
+    },
+    {
+      "id": "QA-13",
+      "priority": "P1",
+      "requirement": "Semantic and repair scope",
+      "owner": "Analysis/Remediation",
+      "tests": [
+        "tests.test_extended_scan_assurance::test_async_binding_relevance",
+        "tests.test_extended_scan_assurance::test_extended_scan_reports_partial_without_manifests",
+        "tests.test_multirule_replay::test_exact_rule_replay",
+        "tests.test_qa_closure::test_aibom_reports_invalid_configuration_and_unique_locations"
+      ],
+      "remaining": "Language/rule scope matrix, independent labels and additional runtime repair families"
+    }
+  ]
+}
