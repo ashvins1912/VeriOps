@@ -1,0 +1,101 @@
+# DeepSystemAnalyzer — incremental delivery and acceptance
+
+Status: experimental foundation on a review branch. All findings are static review leads. No claimed production accuracy, universal integration verification, or execution permission.
+
+## Run locally
+
+Use a committed checkout or a pre-connected project from the existing allowlisted GitConnector (HTTPS GitHub/GitLab/Bitbucket and explicitly configured hosts; existing shallow branch/tag/commit support). Do not automatically follow repository URLs, run hooks, or probe external endpoints.
+
+    veriops deep-system --root /approved/checkout --name orders --knowledge-registry /private/graphs --format graph --output orders-graph.json
+    veriops deep-system --root /approved/client --name client --knowledge-registry /private/graphs --peer orders:FULL_COMMIT_SHA --output analysis.json
+    veriops deep-system --archive /approved/input.zip --name imported --format graph --output graph.json
+    veriops deep-system --directory /approved/local --name local --format sarif --output findings.sarif
+    veriops deep-system --root /approved/checkout --name orders --base FULL_BASE_SHA --knowledge-registry /private/graphs --peer client:FULL_COMMIT_SHA
+
+Create the registry outside analyzed repositories, owned by the operator with mode 0700. It stores graph metadata and bounded contract summaries, not source file contents; metadata can still be confidential and must not be publicly uploaded. Each immutable snapshot has an integrity digest (not a signature). No tenant-facing registry API exists in this slice. ZIP/tar members are streamed/read without extraction; symlinks, traversal, special files, encryption and excessive sizes are rejected. Non-Git inputs are content-addressed and require a stable operator-owned directory. Commit scans reuse existing bounded Git blob handling. PR/MR base/head can be supplied once the commits are available locally; direct provider PR discovery is not implemented here.
+
+## Four-layer design and scope
+
+1. Ingestion: deep_ingest.py supplies committed, directory, archive sources with bounds. Existing GitConnector handles approved remote checkouts; no SSH/OAuth/App changes or organization auto-discovery.
+2. Parsing: Python built-in AST plus opt-in Tree-sitter syntax adapter for known grammar packages. Candidate-only Linux CPython 3.13 QA pins Tree-sitter, JavaScript/TypeScript/TSX/CSS grammars and Z3 wheel digests in constraints/deep-native-linux-py3.13-hashed.txt; the dedicated step must execute real native tests. Other grammars remain opt-in and unverified. Install only in a trusted analyzer environment outside untrusted checkout paths. PyPI checksums establish file identity, not independent provenance or vulnerability clearance. Default release dependencies remain unchanged; unavailable and syntax errors are explicit coverage gaps. Syntax is not type, DOM/CSS or dataflow semantics. No imports from analyzed source.
+3. CPG foundation: deterministic file and syntax nodes, AST_CHILD, bounded CFG_POSSIBLE_NEXT, DECLARES, conservative Python DIRECT_CALL_CANDIDATE and straight-line LOCAL_DEF_USE_CANDIDATE, cross-project HTTP_CONTRACT_CANDIDATE links; private immutable snapshot registry. No general interprocedural DFG or incremental parser cache yet. File digest comparison plus reverse explicit HTTP and conservative direct call traversal reports affected local and peer files; full regression is mandatory.
+4. Rules: literal Python requests/httpx calls with unambiguous import and bounded Tree-sitter JavaScript/TypeScript/TSX fetch candidates, absolute URL and literal dicts; direct OpenAPI server/path/method matching, required body/headers/query, flat property type/nullability/length and strict extra fields, timeout and explicitly disabled TLS verification review leads. Dynamic calls, auth validity, parameter schemas, refs, composite/nested schema and ambiguous matches are unresolved. Z3 optional only for statically false literal branch constraints, 100ms timeout; absent solver is not SMT proof. SARIF and JSON preserve source and target contract identity; unknown line is null. No automatic patch or executable target test generated. JavaScript fetch and CSS findings remain bounded static review leads; computed DOM layout, global bindings and runtime network behavior are not established.
+
+## Requirement traceability and remaining acceptance
+
+| Module | Implemented in this slice | Remaining mandatory engineering and acceptance |
+|---|---|---|
+| L0 | Committed blobs, non-extracting archives, local content identity, explicit private snapshots | Provider PR/MR, SSH/App auth, secure upload/API tenant registry, cross-repo authorization, lifecycle/quotas, incremental cache |
+| L1 | Python AST, optional syntax-only Tree-sitter adapters | Remaining grammar locks and parser ABI tests, normalized types/symbols for all languages, CSS/SQL/Prisma/GraphQL/Protobuf semantics |
+| L2 | Bounded AST, simple CFG, direct Python call and local def/use candidates, explicit HTTP links | Interprocedural CFG/DFG, binding-aware calls, DOM and DB schema edges, graph DB/indexes, incremental transaction parity |
+| A | Flat literal HTTP JSON contract drift | Controller-service-ORM flow, DDL nullability/precision, DTO/frontend mapping, gRPC/broker/status handling |
+| B | Literal numeric zero divisor, static false literal guards | Exceptions, general abstract domains, floating promises, resource/lock and transaction proof |
+| C | File-level diff and reverse explicit HTTP/direct-call impact | Function signature/side effects, transitive call closure, co-change history, N+1 and timing/transaction changes |
+| D | Parsed CSS fixed-width and 100vh local declaration review; JSX syntax nodes | Computed CSS/stacking/overflow/responsive, nullable UI bindings, real viewport verification |
+| E | Required declared auth header review, timeout and disabled TLS verification leads | Multi-hop taint, source/sink/sanitizer modeling, BOLA/BFLA, sessions/TLS/crypto, security fixture and independent review |
+| F | Explicit multi-project literal HTTP/OpenAPI, missing/extra fields and types | SDK/tools/webhooks/gRPC/GraphQL/events, UI props/providers, complete parameter constraints, environment/auth/resilience evidence |
+| G | Optional bounded literal SMT, structured JSON/SARIF, review-only findings | General symbolic path translation, CWE/OWASP mapping, syntax-preserving scoped patches and actual RED/GREEN full regression |
+| Benchmark | Authored synthetic multi-project regression tests | Independent frozen positive/negative corpus, per-language/rule confidence bounds, recall >=95%, false positive rate <=5%, abstentions and coverage |
+
+### Engineering gates
+- No production scanning, target execution, live external discovery, credentials, automatic patching, or deployment in this feature. Keep existing sandbox and review controls.
+- Required full CI, dedicated synthetic tests and security scan on exact integrated revision. Do not infer independent detection quality from authored examples.
+- Independent frozen corpus with labeled positive/negative cases per supported rule/language and reviewed representativeness; report TP/FP/FN/TN, abstentions, denominators, 95% Wilson intervals. Target >=95% lower-bound recall and <=5% upper-bound FPR (proposed strict acceptance). Missing labels or unsupported scope cannot pass.
+- Each patch family must use isolated reviewed fixtures, exact source and patch digest, original detector RED/GREEN, negative controls, behavioral RED/GREEN, full regression and explicit approval. No synthesized labels or signatures.
+- Track complete user specification against individual implemented/reviewed test IDs; 100% means explicitly approved supported scope, never arbitrary runtime behavior.
+
+## Extended bounded analysis passes
+
+`deep_passes.py` reuses the existing declared TS/FastAPI/SQL/event lineage analyzer, binding-aware discarded coroutine and loop DB inspection, and explicit service manifest format. Adds declared lineage nodes/edges, cross-project Kafka/RabbitMQ/gRPC/GraphQL/HTTP flat producer/consumer checks, literal environment references versus dotenv examples, swallowed exceptions, literal empty indexing, discarded file handles, and syntactic top-level signature/effect diffs. All remain review leads; runtime calls, actual broker schemas, complete CFG/taint, effective DB schema, deployment bindings and patch behavior are not certified. Missing declarations and ambiguous providers remain unresolved.
+
+## Application integration and scoped repair handoff
+
+The local and enterprise QA Lab now expose `deep-system` for one authorized committed checkout. The same operation catalog, revision validation, durable enterprise queue and result envelope apply. The evidence panel exposes graph counts, findings, integration checks and coverage gaps. Cross-project registry selection remains CLI-only; there is no cross-tenant registry access. Graph snapshot schema is now `deep-system-v2`; regenerate v1 snapshots in a reviewed registry. A narrow Python mutable-list-default finding may expose an exact existing detector target and deterministic candidate patch digests. The local UI can select it for the existing scoped repair workflow, which still requires explicit consent, reviewed Docker sandbox image, exact source and original detector replay, and isolated RED/GREEN evidence. This does not run target code or authorize execution by default. Existing test suites require reviewed full recipes; no new generalized AST fix family is certified.
+
+## Frozen fixture benchmark
+
+`veriops deep-benchmark --dataset /private/holdout.json --dataset-sha256 FULL_SHA256 --output benchmark.json` evaluates operator-supplied bounded source fixtures without executing target code. Each record has `id`, `rule`, `expected` (boolean), and `projects` (object mapping project IDs to file-path/source objects). Duplicate/contradictory cases are rejected. Reports per-rule TP/FP/FN/TN, positive/negative abstentions, precision, recall, FPR, coverage and conservative Wilson endpoints. The strict observed gate requires all supported benchmark rules and at least 100 positive and negative cases per rule, >=95% Wilson lower recall, <=5% conservative negative-failure upper bound, and >=99% coverage. No label independence or production approval is asserted. Independent reviewed corpus and expanded rule/language coverage remain external acceptance requirements.
+
+## Additional restricted source-to-sink review
+
+The supplementary pass follows direct Flask request sources through straight-line local assignments and string concatenation/formatting to explicit shell, URL and query-text sink candidates. It deliberately abstains at unmodeled control flow or unknown calls and does not mistake a parameter passed separately to a constant SQL statement for interpolated query text. This is not a general sanitizer, interprocedural taint or BOLA/BFLA proof. The benchmark input ceiling allows the strict minimum per-rule sample counts to fit.
+
+## D1/D2: restricted JSX layout review
+
+Native Tree-sitter JSX extraction recognizes literal inline style objects on intrinsic elements. The pass reports declared intersecting same-mode sibling rectangles, direct child/parent/sibling z-index traps, and dynamic text in fixed-width overflow-hidden containers without local truncation/wrapping declarations. Spreads, class-based styles, dynamic values, unknown selectors, actual browser containing blocks and computed layout remain unverified. Positive and negative native fixtures are required; this is not a computed CSS cascade or visual overlap proof.
+
+## Restricted local abstract interpretation and SMT
+
+`deep_abstract.py` tracks straight-line known integer, None and empty sequence local domains. It detects local zero divisors, null dereferences and empty sequence indexing with definition-to-use coordinates. With the locked Z3 dependency, simple known-integer branch comparisons are checked for satisfiability before traversing a branch. Unknown calls, nonlocal/global bindings, unsupported statements, post-branch merges and excessive depth abstain. This is not general symbolic execution. Direct snapshot input now has deterministic source ordering, case-insensitive path uniqueness and byte/file bounds.
+
+## Evidence integrity gate
+
+The graph verifier now validates graph cardinalities, expected fields, node identity, location membership, edge kinds and referential integrity, finding uniqueness, source/revision binding, non-execution claims and scoped handoff identity. Rehashing a malformed object does not establish valid evidence. The QA envelope also rejects unsupported runtime and repair-authorization claims even when its internal report digest is recomputed. This is structural integrity, not an independent signature or proof that source analysis is correct.
+
+## Task-level acceptance register
+
+`docs/deep_system_acceptance.json` covers all 21 A1–G3 tasks and all 12 prioritized phases, with the implemented subset, exact regression test IDs and remaining acceptance. `scripts/deep_acceptance.py` reads both unit and native JUnit evidence for the exact revision and rejects missing, failed, skipped or ambiguous mapped tests. Its CI artifact is `scan-validation/deep-acceptance.json`. Even a fully green mapped regression gate does not close the broader tasks or approve release; independent evidence and remaining engineering are required.
+
+## Resource and deployment declaration review
+
+The bounded runtime pass adds builtin file handle acquisition/return, explicit close after potentially throwing operations, and context-manager/finally negative controls. Escaped handles, complex ownership, locks and DB transaction lifecycle remain unresolved. Selected Compose and single-document Kubernetes declarations produce name-only candidate environment links; no dotenv values, secret contents, external requests or effective service binding proof. Existing perimeter configuration rules are reused for selected configuration sources. Runtime deployment and authorization acceptance remain open.
+
+## Same-document OpenAPI component resolution
+
+The v3 graph schema adds bounded local `components/schemas`, `components/requestBodies` and `components/parameters` references, simple nullable type unions and literal array size review. Remote, recursive, sibling-bearing and unsupported references abstain; unfamiliar schema constraints explicitly block a checked-subset status. Registry v2 snapshots must be regenerated, not silently reused. Full recursive JSON Schema/IDL conformance and runtime serialization are still pending.
+
+## Incremental parse reuse and impact ranking
+
+A bounded request-local Python ParseSession reuses exact-content ASTs across the base and head of CLI diff analysis and across supplementary passes. The graph is still rebuilt with the current revision and all rules re-run; regression tests compare shared-session results with independent full builds. No cross-tenant or persistent source cache is introduced. Reverse impact candidates are ranked by cross-project status and shortest observed graph distance, not a probability or complete transitive risk score. Native incremental parsing, broader graph reuse and historical effects remain open.
+
+## Registered workspace analysis
+
+`veriops deep-system --workspace WORKSPACE_ID --format json --output workspace-report.json` selects only members in the configured local ProjectRegistry namespace, pins their committed revisions before scanning, rejects duplicate roots and enforces combined graph budgets. SARIF is supported. This mode does not accept arbitrary peers or graph-registry writes, fetch remote repositories, execute projects or grant enterprise tenant access. It does not represent a completed tenant-facing workspace API.
+
+## Contract uncertainty and graph schema v4
+
+The v4 snapshot distinguishes multipart/competing body arguments, case-colliding literal headers, request read-only properties and legacy nullable declarations in OpenAPI 3.1. These cases abstain rather than invent a verified request match. Skipped/omitted sources also preclude a checked-subset status. Regenerate earlier graph snapshots in a reviewed private registry. No remote schema access or target requests are made.
+
+## Declared response status review
+
+A literal bound Python HTTP call assigned to a local followed immediately by `return response.json()` is linked to explicit declared 204, 429 and 5xx responses. Diagnostics include the call, provider declaration and decode coordinates. Intervening status handling or complex response lifetime is outside this rule; no execution or general exception-propagation proof is implied.

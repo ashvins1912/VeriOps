@@ -48,10 +48,13 @@ def audit(registry,kind,body,*,pinned_revision=None):
     if kind=="supply-chain":fields|={"base","verify_registries"}
     if kind=="aibom":fields|={"approved"}
     if kind=="compliance":fields|={"policy_packs"}
-    if kind not in {"jira-verify","incident-guard","supply-chain","aibom","migrations","topology","compliance","defects","scan-comparison","extended-scan","exact-rule-replay","remediation-history","runtime-shield","auto-heal","semantic-index","impact-analysis","contract-diff","performance-profile"} or set(body)-fields or "project_id" not in body:
+    if kind not in {"deep-system","jira-verify","incident-guard","supply-chain","aibom","migrations","topology","compliance","defects","scan-comparison","extended-scan","exact-rule-replay","remediation-history","runtime-shield","auto-heal","semantic-index","impact-analysis","contract-diff","performance-profile"} or set(body)-fields or "project_id" not in body:
         raise ValueError("Invalid audit parameters.")
     project=registry.get(body["project_id"])
     root=project["root"]
+    if kind=="deep-system":
+        from .deep_system import committed_report
+        return committed_report(root,pinned_revision)
     if kind=="semantic-index":
         from .semantic_index import index
         return index(root,ref=pinned_revision)
@@ -132,7 +135,7 @@ def audit(registry,kind,body,*,pinned_revision=None):
     ref,items,skipped=tracked(root,ref=pinned_revision)
     return {"revision":ref,"topology":detect_topology([p for p,_ in items]),"skipped":skipped,"confidence":"heuristic"}
 
-KINDS=("project-profile","remove-workspace","integration-gaps","jira-verify","pentest","load-test","chaos-test","aibom","supply-chain","migrations","incident-guard","topology","compliance","defects","scan-comparison","extended-scan","exact-rule-replay","remediation-history","runtime-shield","auto-heal","semantic-index","impact-analysis","contract-diff","performance-profile","declared-contracts")
+KINDS=("deep-system","project-profile","remove-workspace","integration-gaps","jira-verify","pentest","load-test","chaos-test","aibom","supply-chain","migrations","incident-guard","topology","compliance","defects","scan-comparison","extended-scan","exact-rule-replay","remediation-history","runtime-shield","auto-heal","semantic-index","impact-analysis","contract-diff","performance-profile","declared-contracts")
 
 def checked_audit(registry,kind,body):
     from .qa_results import seal,CATALOG,MULTI,ACTIVE,UNBOUND

@@ -39,7 +39,8 @@
         "tests.test_qa_gap_closure::test_enterprise_input_contract[compliance-verifier]",
         "tests.test_qa_gap_closure::test_enterprise_input_contract[incident-synthesizer]",
         "tests.test_qa_gap_closure::test_enterprise_input_contract[rollout-compatibility]",
-        "tests.test_qa_gap_closure::test_invalid_unicode_and_revision_rejected"
+        "tests.test_qa_gap_closure::test_invalid_unicode_and_revision_rejected",
+        "tests.test_qa_gap_closure::test_enterprise_input_contract[deep-system]"
       ],
       "remaining": "Complete endpoint-level RBAC, malformed, boundary and idempotency matrix"
     },
@@ -94,7 +95,8 @@
         "tests.test_qa_results::test_every_enterprise_operation_produces_validated_native_evidence[rollout-compatibility]",
         "tests.test_qa_gap_closure::test_enterprise_catalog_readme_ui_parity",
         "tests.test_qa_gap_closure::test_traceability_requires_each_operation",
-        "tests.test_qa_gap_closure::test_ai_inventory_identity_and_boundary"
+        "tests.test_qa_gap_closure::test_ai_inventory_identity_and_boundary",
+        "tests.test_qa_results::test_every_enterprise_operation_produces_validated_native_evidence[deep-system]"
       ],
       "remaining": "All local and enterprise HTTP/worker routes and error cases"
     },
