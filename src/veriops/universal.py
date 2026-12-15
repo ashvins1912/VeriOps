@@ -1,8 +1,9 @@
 """Shared application service for universal audit CLI and local REST."""
 from .security import redact_data
 
-def audit(registry,kind,body):
-    if not isinstance(body,dict):raise ValueError("Object required.")
+def audit(registry,kind,body,*,pinned_revision=None):
+    from .qa_inputs import validate_local
+    validate_local(kind,body)
     if kind in {"pentest","load-test","chaos-test"}:
         fields={"target","confirm_authorized_target"}
         if kind=="pentest":
@@ -53,39 +54,39 @@ def audit(registry,kind,body):
     root=project["root"]
     if kind=="semantic-index":
         from .semantic_index import index
-        return index(root)
+        return index(root,ref=pinned_revision)
     if kind=="impact-analysis":
         from .semantic_index import affected
-        return affected(root,body.get("base"))
+        return affected(root,body.get("base"),ref=pinned_revision)
     if kind=="contract-diff":
         from .contract_compatibility import audit as diff
-        return diff(root,body.get("base"))
+        return diff(root,body.get("base"),ref=pinned_revision)
     if kind=="performance-profile":
         from .performance_profile import profile
-        return profile(root,body.get("iterations",3))
+        return profile(root,body.get("iterations",3),ref=pinned_revision)
     if kind=="remediation-history":
         return {"receipts":registry.state.remediation_history(registry.namespace,body["project_id"]),"production_approved":False}
     if kind=="exact-rule-replay":
         from .multirule_replay import replay,replay_spec
         from .projects import revision
-        return replay(root,body.get("base"),revision(root),**replay_spec(body.get("spec")))
+        return replay(root,body.get("base"),pinned_revision or revision(root),**replay_spec(body.get("spec")))
     if kind=="extended-scan":
         from .extended_scan import scan
         from .projects import revision
-        return scan(root,revision(root))
+        return scan(root,pinned_revision or revision(root))
     if kind=="scan-comparison":
         from .projects import inventory,revision,git
         from .unified_findings import compare
         import re
-        old=body.get("base");head=revision(root)
+        old=body.get("base");head=pinned_revision or revision(root)
         if type(old) is not str or not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}",old) or git(root,"cat-file","-t",old).strip()!=b"commit":raise ValueError("Immutable base required.")
         return compare(inventory(root,old)["unified_scan"],inventory(root,head)["unified_scan"])
     if kind=="defects":
         from .defect_analyzer import defect_audit
-        return defect_audit(root)
+        return defect_audit(root,ref=pinned_revision)
     if kind=="runtime-shield":
         from .runtime_shield import generate_shield
-        return generate_shield(root)
+        return generate_shield(root,ref=pinned_revision)
     if kind=="auto-heal":
         if not project["trusted"] or body.get("confirm_trusted_code") is not True:
             raise ValueError("Authorize trusted execution and confirm the current revision.")
@@ -93,6 +94,7 @@ def audit(registry,kind,body):
         from .projects import revision
         import re
         ref=revision(root)
+        if pinned_revision is not None and pinned_revision!=ref:raise ValueError("Repository changed before repair.")
         target=body.get("remediation_target")
         expected=body.get("expected_revision")
         if "remediation_target" in body or "expected_revision" in body:
@@ -108,26 +110,39 @@ def audit(registry,kind,body):
         from .policy_engine import load_packs,DEFAULT_PACKS,OPTIONAL_PACKS
         packs=body.get("policy_packs")
         if not isinstance(packs,list) or not packs or any(p not in (*DEFAULT_PACKS,*OPTIONAL_PACKS) for p in packs) or len(set(packs))!=len(packs):raise ValueError("Select installed policy packs.")
-        return inventory(root,policy_rules=load_packs(packs))
+        return inventory(root,ref=pinned_revision,policy_rules=load_packs(packs))
     if kind=="jira-verify":
         from .jira_verifier import jira_spec,verify_requirements
         if ("spec" in body)==("issue" in body):raise ValueError("Choose one requirements source.")
-        return verify_requirements(root,body["spec"] if "spec" in body else jira_spec(body["issue"]))
+        return verify_requirements(root,body["spec"] if "spec" in body else jira_spec(body["issue"]),ref=pinned_revision)
     if kind=="incident-guard":
         from .incident_guard import incident_guard
-        return incident_guard(root,body["incident"])
+        return incident_guard(root,body["incident"],ref=pinned_revision)
     if kind=="supply-chain":
         from .supply_chain_guard import supply_chain
-        return supply_chain(root,body.get("base"),body.get("verify_registries",False))
+        return supply_chain(root,body.get("base"),body.get("verify_registries",False),ref=pinned_revision)
     if kind=="aibom":
         from .aibom import aibom
-        return aibom(root,body.get("approved"))
+        return aibom(root,body.get("approved"),ref=pinned_revision)
     if kind=="migrations":
         from .migration_guard import migration_audit
-        return migration_audit(root)
+        return migration_audit(root,ref=pinned_revision)
     from .topology import detect_topology
     from .tracked import tracked
-    ref,items,skipped=tracked(root)
+    ref,items,skipped=tracked(root,ref=pinned_revision)
     return {"revision":ref,"topology":detect_topology([p for p,_ in items]),"skipped":skipped,"confidence":"heuristic"}
 
 KINDS=("project-profile","remove-workspace","integration-gaps","jira-verify","pentest","load-test","chaos-test","aibom","supply-chain","migrations","incident-guard","topology","compliance","defects","scan-comparison","extended-scan","exact-rule-replay","remediation-history","runtime-shield","auto-heal","semantic-index","impact-analysis","contract-diff","performance-profile","declared-contracts")
+
+def checked_audit(registry,kind,body):
+    from .qa_results import seal,CATALOG,MULTI,ACTIVE,UNBOUND
+    from .projects import revision
+    if kind not in CATALOG:raise ValueError("Not a QA analysis operation.")
+    from .qa_inputs import validate_local
+    validate_local(kind,body)
+    ref=None
+    project=body.get("project_id")
+    if kind not in MULTI|ACTIVE|UNBOUND:
+        ref=revision(registry.get(project)["root"])
+    data=audit(registry,kind,body,pinned_revision=ref)
+    return seal(kind,data,expected_revision=ref,project_id=project)

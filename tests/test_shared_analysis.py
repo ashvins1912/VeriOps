@@ -11,6 +11,9 @@ def test_report_shared_reads_preserve_evidence(tmp_path):
     ref=revision(root)
     baseline=_build_report(root,None,None,ref)
     result=build_report(root)
+    from veriops.assurance_models import digest as report_digest
+    checksum=result.pop("report_sha256")
+    assert checksum==report_digest(result)
     work=result.pop("analysis_work")
     assert result==baseline
     assert work["tree_reads"]==1 and work["tree_reuses"]>=4

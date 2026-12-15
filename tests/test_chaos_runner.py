@@ -39,6 +39,10 @@ def test_actual_http_posture_and_bounded_load():
         load=run_load(url,True,vus=2,duration_sec=1)
         assert 0<load["requests"]<=2000 and load["sla_passed"]
         assert load["p50_ms"]<=load["p95_ms"]<=load["p99_ms"]
+        from veriops.qa_results import seal,verify
+        assert verify(seal("load-test",load)) and verify(seal("pentest",result))
+        assert len(load["samples"])==load["requests"]
+        assert "not-persisted" not in str(load)
 
 def test_actual_chaos_proxy():
     with local_service() as url:
@@ -50,6 +54,8 @@ def test_actual_chaos_proxy():
         result=chaos_test(url,True,error_rate_pct=100)
         assert result["upstream_health_ok"] and result["faults"]["injected"]>0
         assert not result["behavior_verified"]
+        from veriops.qa_results import seal,verify
+        assert verify(seal("chaos-test",result))
 
 
 def test_total_deadline_stops_trickling_response():

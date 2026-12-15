@@ -808,6 +808,10 @@ def test_enterprise_role_import_and_access_lifecycle(tmp_path,monkeypatch):
             assert result.status_code==200,(operation,result.status_code,result.text[:1000])
             assert result.json()["operation"]==operation and result.json()["revision"]==ref
             assert "result" in result.json()
+            from veriops.qa_results import verify
+            checked=result.json()
+            assert verify({"result":checked["result"],"qa_validation":checked["qa_validation"]},operation=operation,revision=ref,project_id=project)
+            assert checked["qa_validation"]["production_approved"] is False
             if operation=="scan-comparison":
                 assert result.json()["result"]["resolved_findings"]==0
                 assert result.json()["result"]["base"]==ref
@@ -836,6 +840,7 @@ def test_enterprise_role_import_and_access_lifecycle(tmp_path,monkeypatch):
                 assert evidence["status"]=="scanned",(operation,evidence.get("error"))
                 assert evidence["kind"]=="qa" and evidence["revision"]==ref and evidence["operation"]==operation
                 assert "result" in evidence and "qa_input" not in evidence
+                assert verify({"result":evidence["result"],"qa_validation":evidence["qa_validation"]},operation=operation,revision=ref,project_id=project)
         queued_input={**payload,"operation":"defects"}
         qh=headers(tokens["qa"])
         queued=client.post("/v1/qa-runs",json=queued_input,headers=qh)

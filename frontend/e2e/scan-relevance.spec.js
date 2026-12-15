@@ -31,6 +31,13 @@ test('real defect scan filters findings and a ranked selection opens revision-bo
    await page.getByLabel('Audit type').selectOption('defects');
    await page.getByRole('button',{name:'Run Static defect diagnosis'}).click();
    await expect(page.getByText('2 of 2 review leads',{exact:true})).toBeVisible();
+   await expect(page.getByRole('region',{name:'QA evidence validation'})).toContainText('Contract validated');
+   const exported=page.waitForEvent('download');
+   await page.getByRole('button',{name:'Export unique review findings'}).click();
+   const download=await exported;
+   const output=JSON.parse(readFileSync(await download.path(),'utf8'));
+   expect(output.source_report_sha256).toMatch(/^[a-f0-9]{64}$/);
+   expect(output.groups[0].findings).toHaveLength(2);
    await page.getByLabel('Rule filter').selectOption('DEF-002');
    await expect(page.getByText('1 of 2 review leads',{exact:true})).toBeVisible();
    await expect(page.getByText('src/b.ts:2:16',{exact:true})).toBeVisible();

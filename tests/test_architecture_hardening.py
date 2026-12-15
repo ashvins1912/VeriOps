@@ -37,7 +37,7 @@ def test_runtime_failure_is_not_a_conflict_and_releases_reservation(api,monkeypa
     base,store=api
     def unavailable(*args):
         raise RuntimeError("fixture internal failure")
-    monkeypatch.setattr(server,"universal_audit",unavailable)
+    monkeypatch.setattr(server,"checked_audit",unavailable)
     with pytest.raises(HTTPError) as exc:
         request(base,"/api/audit/semantic-index",{"project_id":"fixture"})
     assert exc.value.code==503
