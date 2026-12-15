@@ -37,10 +37,14 @@ def test_revision_and_partial_coverage():
     with pytest.raises(ValueError,match="Missing"):seal("defects",{"revision":ref,"findings":[]})
 
 def test_load_metrics_and_no_false_certification():
-    data={"requests":20,"errors":2,"error_rate":.1,"measurement_complete":False,"sla_passed":False}
+    data={"requests":20,"errors":2,"error_rate":.1,"measurement_complete":False,"sla_passed":False,
+          "issued_requests":21,"request_cap_reached":False,"target_sha256":"a"*64,
+          "p50_ms":10.0,"p95_ms":10.0,"p99_ms":10.0,"thresholds":{"max_p95_ms":1000,"max_error_rate":.05},
+          "samples":[{"id":i,"latency_ms":10.0,"http_status":503 if i<=2 else 200,"outcome":"http_error" if i<=2 else "success"} for i in range(1,21)]}
     assert seal("load-test",data)["qa_validation"]["coverage_status"]=="PARTIAL"
     with pytest.raises(ValueError):seal("load-test",{**data,"error_rate":0})
     with pytest.raises(ValueError):seal("load-test",{**data,"sla_passed":True})
+    with pytest.raises(ValueError,match="percentile"):seal("load-test",{**data,"p95_ms":0})
     with pytest.raises(ValueError):seal("load-test",{**data,"production_approved":True})
 
 def test_pinned_local_native_reports(tmp_path):

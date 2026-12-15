@@ -45,7 +45,7 @@ CATALOG={
  "remediation-history":(("receipts",),"Metadata-only history; no approval or applied patch."),
  "auto-heal":(("status","revision"),"Scoped candidate checks only; no live application, full regression or release approval."),
  "pentest":(("http_status","findings","checks"),"Authorized read-only HTTP posture, not comprehensive penetration testing."),
- "load-test":(("requests","errors","error_rate","measurement_complete"),"Bounded client-observed load, not production capacity."),
+ "load-test":(("requests","errors","error_rate","measurement_complete","samples","thresholds","target_sha256"),"Bounded client-observed load, not production capacity."),
  "chaos-test":(("before_status","after_status","load","behavior_verified"),"Bounded proxy fault probes, not validated recovery behavior."),
 }
 ARRAYS={"findings","policy_violations","comparisons","sections","specialized_findings","files","symbols","calls","changed","affected","suggested_tests","contracts","dependencies","duplicates","components","outcomes","edges","samples","checklist","criteria","candidate_files","steps","rechecks","receipts"}
@@ -94,7 +94,30 @@ def metrics(op,data):
         rate=data["error_rate"]
         if n:need(type(rate) in (int,float) and abs(rate-e/n)<=0.0001,"Load error rate mismatch.")
         else:need(rate is None,"Undefined load error rate must be null.")
-        if data.get("sla_passed"):need(data["measurement_complete"] is True and n>0,"Incomplete load result passed.")
+        from .load_tester import percentile
+        samples=data.get("samples");thresholds=data.get("thresholds")
+        need(type(samples) is list and len(samples)==n,"Missing measured request samples.")
+        need(type(thresholds) is dict and set(thresholds)=={"max_p95_ms","max_error_rate"} and all(type(v) in (int,float) and math.isfinite(v) for v in thresholds.values()) and 1<=thresholds["max_p95_ms"]<=60000 and 0<=thresholds["max_error_rate"]<=1,"Invalid load threshold evidence.")
+        need(type(data.get("target_sha256")) is str and re.fullmatch(r"[a-f0-9]{64}",data["target_sha256"]) is not None,"Missing target identity.")
+        ids=[];latencies=[];failed=0
+        for row in samples:
+            need(type(row) is dict and set(row)=={"id","latency_ms","http_status","outcome"},"Invalid request sample.")
+            ident,t,status,outcome=(row[k] for k in ("id","latency_ms","http_status","outcome"))
+            need(type(ident) is int and type(t) in (int,float) and math.isfinite(t) and t>=0,"Invalid sample identity or latency.")
+            need(type(outcome) is str and outcome in {"success","http_error","timeout","transport_error"},"Invalid request outcome.")
+            if outcome in {"success","http_error"}:
+                need(type(status) is int and 100<=status<=599 and (200<=status<300)==(outcome=="success"),"HTTP outcome mismatch.")
+            else:need(status is None,"Transport outcome cannot have HTTP status.")
+            ids.append(ident);latencies.append(t);failed+=outcome!="success"
+        need(sorted(ids)==list(range(1,n+1)) and failed==e,"Request sample conservation failed.")
+        for p in (50,95,99):
+            need(data.get("p"+str(p)+"_ms")==percentile(latencies,p/100),"Load percentile mismatch.")
+        issued=data.get("issued_requests")
+        need(type(issued) is int and n<=issued<=2000,"Invalid issuance count.")
+        need(data.get("request_cap_reached") is (issued==2000),"Request cap mismatch.")
+        need(data["measurement_complete"] is (issued==n and issued<2000),"Load completeness mismatch.")
+        passed=bool(data["measurement_complete"] and n and data["p95_ms"]<=thresholds["max_p95_ms"] and rate<=thresholds["max_error_rate"])
+        need(data.get("sla_passed") is passed,"Load SLA verdict mismatch.")
     if op=="chaos-test":
         metrics("load-test",data["load"])
         need(data["behavior_verified"] is False,"Unverified recovery claim.")

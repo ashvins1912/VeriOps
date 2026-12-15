@@ -639,7 +639,13 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
                 try:
                     validated=body.pop('include_validation',False)
                     if type(validated) is not bool:raise ValueError('Invalid validation option.')
-                    result=checked_audit(store.registry,kind,body) if validated else store.registry.save_workspace(body) if kind=='workspace' else universal_audit(store.registry,kind,body)
+                    from .qa_results import CATALOG
+                    if kind in CATALOG:
+                        envelope=checked_audit(store.registry,kind,body)
+                        result=envelope if validated else envelope['result']
+                    else:
+                        if validated:raise ValueError('Not an analysis operation.')
+                        result=store.registry.save_workspace(body) if kind=='workspace' else universal_audit(store.registry,kind,body)
                 finally:
                     store.state.end_operation(store.namespace,owner)
             except (ValueError,TypeError):
