@@ -443,6 +443,16 @@ def test_registered_workspace_pins_members_and_excludes_other_projects(tmp_path)
     assert len(report["integration_links"])==1
     assert {f["rule_id"] for f in report["findings"]}=={"DSA_FIELD_TYPE"}
     assert report["production_approved"] is False
+    from veriops.universal import checked_audit
+    from veriops.qa_results import verify
+    sealed=checked_audit(registry,"deep-workspace",{"workspace_id":"pair"})
+    assert verify(sealed,operation="deep-workspace")
+    assert sealed["qa_validation"]["scope"]=="WORKSPACE"
+    assert sealed["qa_validation"]["coverage_status"]=="PARTIAL"
+    assert sealed["result"]["revisions"]==report["revisions"]
+    assert sealed["result"]["integration_evidence"][0]["source"]["project"]=="client"
+    assert sealed["result"]["integration_evidence"][0]["target"]["project"]=="orders"
+    with pytest.raises(ValueError):checked_audit(registry,"deep-workspace",{"workspace_id":"pair","project_id":"excluded"})
     with pytest.raises(ValueError,match="Remove project from workspace"):
         registry.remove("orders")
     assert workspace_report(registry,"pair")["revisions"]==report["revisions"]

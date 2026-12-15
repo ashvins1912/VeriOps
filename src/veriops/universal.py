@@ -25,6 +25,10 @@ def audit(registry,kind,body,*,pinned_revision=None):
         if set(body)!={"workspace_id"} or not isinstance(body["workspace_id"],str):raise ValueError("Select one workspace.")
         registry.delete_workspace(body["workspace_id"])
         return {"removed":True}
+    if kind=="deep-workspace":
+        if set(body)!={"workspace_id"}:raise ValueError("Select one registered workspace.")
+        from .deep_cli import workspace_report
+        return workspace_report(registry,body["workspace_id"])
     if kind=="declared-contracts":
         from .service_contracts import compare_workspace
         if set(body)=={"workspace_id"}:return compare_workspace(registry,registry.workspace(body["workspace_id"])["projects"])
@@ -135,7 +139,7 @@ def audit(registry,kind,body,*,pinned_revision=None):
     ref,items,skipped=tracked(root,ref=pinned_revision)
     return {"revision":ref,"topology":detect_topology([p for p,_ in items]),"skipped":skipped,"confidence":"heuristic"}
 
-KINDS=("deep-system","project-profile","remove-workspace","integration-gaps","jira-verify","pentest","load-test","chaos-test","aibom","supply-chain","migrations","incident-guard","topology","compliance","defects","scan-comparison","extended-scan","exact-rule-replay","remediation-history","runtime-shield","auto-heal","semantic-index","impact-analysis","contract-diff","performance-profile","declared-contracts")
+KINDS=("deep-workspace","deep-system","project-profile","remove-workspace","integration-gaps","jira-verify","pentest","load-test","chaos-test","aibom","supply-chain","migrations","incident-guard","topology","compliance","defects","scan-comparison","extended-scan","exact-rule-replay","remediation-history","runtime-shield","auto-heal","semantic-index","impact-analysis","contract-diff","performance-profile","declared-contracts")
 
 def checked_audit(registry,kind,body):
     from .qa_results import seal,CATALOG,MULTI,ACTIVE,UNBOUND

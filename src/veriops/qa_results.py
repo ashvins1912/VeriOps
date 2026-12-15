@@ -14,6 +14,7 @@ from .security import redact_data
 REV=re.compile(r"[a-f0-9]{40}|[a-f0-9]{64}")
 # Required native fields and the actual limits of each supported operation.
 CATALOG={
+ "deep-workspace":(("findings","integration_checks","integration_links","graph_counts","snapshots","revisions","workspace_id","report_sha256"),"Bounded cross-project static graph; no application runtime execution."),
  "deep-system":(("findings","integration_checks","integration_links","graph_counts","snapshots","report_sha256"),"Bounded static graph and declared contract checks; no full integration or runtime verification."),
  "compliance":(("findings","policy_violations","scanned_files"),"Static inventory and policy leads; not regulatory certification."),
  "defects":(("findings","coverage_details"),"AST and lexical defect leads; no general runtime reproduction."),
@@ -52,7 +53,7 @@ CATALOG={
 ARRAYS={"findings","policy_violations","comparisons","sections","specialized_findings","files","symbols","calls","changed","affected","suggested_tests","contracts","dependencies","duplicates","components","outcomes","edges","samples","checklist","criteria","candidate_files","steps","rechecks","receipts"}
 SYNTHETIC={"benchmark"}
 ACTIVE={"pentest","load-test","chaos-test"}
-MULTI={"integration-gaps","declared-contracts"}
+MULTI={"integration-gaps","declared-contracts","deep-workspace"}
 UNBOUND={"remediation-history"}
 SPECIALIZED={"security-perimeter","reachability-triage","fullstack-lineage","compliance-verifier","incident-synthesizer","rollout-compatibility"}
 COUNT_KEYS=("skipped","skipped_files","policy_skipped_files","parse_errors","policy_parse_errors","unresolved","unresolved_calls","truncated","omitted_findings","omitted_specialized_findings","invalid_observations","unsupported_files","defect_unsupported_files")
@@ -81,12 +82,17 @@ def native_revision(op,data,expected):
     return actual
 
 def metrics(op,data):
-    if op=="deep-system":
+    if op in {"deep-system","deep-workspace"}:
         need(data.get("report_sha256")==digest({k:v for k,v in data.items() if k!="report_sha256"}),"Deep system report digest mismatch.")
         need(data.get("complete_for_all_integrations") is False and type(data["integration_checks"]) is list and type(data["integration_links"]) is list,"Invalid deep system claims.")
         need(type(data["graph_counts"]) is dict and set(data["graph_counts"])=={"files","nodes","edges"} and all(type(v) is int and v>=0 for v in data["graph_counts"].values()),"Invalid graph counts.")
         from .deep_system import VERSION,MAX_NODES,MAX_EDGES,MAX_FINDINGS
-        need(data.get("version")==VERSION and data["graph_counts"]["files"]<=1500 and data["graph_counts"]["nodes"]<=MAX_NODES and data["graph_counts"]["edges"]<=MAX_EDGES,"Graph count exceeds bounds.")
+        limits=(1500,MAX_NODES,MAX_EDGES) if op=="deep-system" else (24000,80000,160000)
+        need(data.get("version")==VERSION and all(data["graph_counts"][k]<=limit for k,limit in zip(("files","nodes","edges"),limits)),"Graph count exceeds bounds.")
+        if op=="deep-workspace":
+            refs=data["revisions"]
+            need(type(data["snapshots"]) is list and 1<=len(data["snapshots"])<=16 and all(type(s) is dict and type(s.get("project")) is str and immutable(s.get("revision")) for s in data["snapshots"]),"Invalid workspace snapshots.")
+            need(len(refs)==len(data["snapshots"]) and {s["project"]:s["revision"] for s in data["snapshots"]}==refs,"Workspace snapshot revision mismatch.")
         seen=set()
         need(len(data["findings"])<=MAX_FINDINGS,"Finding count exceeds bounds.")
         for row in data["findings"]:
@@ -96,8 +102,8 @@ def metrics(op,data):
             seen.add(fid)
             if "remediation_handoff" in row:
                 h=row["remediation_handoff"]
-                need(type(h) is dict and h.get("execution_authorized") is False and h.get("revision")==data["revision"] and h.get("status")=="UNVERIFIED_CANDIDATE_HANDOFF","Invalid remediation authorization claim.")
-        need(type(data["snapshots"]) is list and len(data["snapshots"])==1 and data["snapshots"][0].get("revision")==data["revision"],"Graph snapshot revision mismatch.")
+                need(type(h) is dict and h.get("execution_authorized") is False and h.get("revision")==(data["revision"] if op=="deep-system" else data["revisions"].get(row.get("location",{}).get("project"))) and h.get("status")=="UNVERIFIED_CANDIDATE_HANDOFF","Invalid remediation authorization claim.")
+        if op=="deep-system":need(type(data["snapshots"]) is list and len(data["snapshots"])==1 and data["snapshots"][0].get("revision")==data["revision"],"Graph snapshot revision mismatch.")
     if op=="assurance-report":
         from .release_attestation import verify_bundle
         verify_bundle(data["manifest"],data["sha256"],data["reports"])
