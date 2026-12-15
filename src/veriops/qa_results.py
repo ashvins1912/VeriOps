@@ -124,7 +124,10 @@ def metrics(op,data):
     if op=="scan-comparison":need(type(data["resolved_findings"]) is int and data["resolved_findings"]==0,"Unsupported resolution claim.")
     if op=="exact-rule-replay":
         need(data["runtime_verified"] is False and type(data["red_verified"]) is bool and type(data["green_verified"]) is bool and (not data["green_verified"] or data["red_verified"]),"Unsupported replay claim.")
-    if op=="jira-verify":need(type(data["satisfied"]) is int and data["satisfied"]==0,"Unsupported requirements claim.")
+    if op=="jira-verify":
+        need(type(data["satisfied"]) is int and data["satisfied"]==0,"Unsupported requirements claim.")
+        rows=data["criteria"]
+        need(all(type(v) is dict and type(v.get("id")) is str and type(v.get("requirement")) is str and bool(v["requirement"].strip()) for v in rows) and len({v["id"] for v in rows})==len(rows),"Invalid or duplicate requirement identity.")
     if op=="incident-guard":need(data["verified_patch"] is None and data["red_test"] is None,"Unsupported incident fix claim.")
     if op=="contract-diff":need(data["compatibility_proven"] is False,"Unsupported compatibility claim.")
 
@@ -159,10 +162,10 @@ def coverage(op,data):
                 observations.append({"field":"sections["+str(i)+"].complete","value":row["complete"],"incomplete":not row["complete"]})
     if op=="aibom":
         for row in data["metadata"]["properties"]:
-            if row.get("name")=="veriops:skipped":
+            if row.get("name") in {"veriops:skipped","veriops:parse-errors","veriops:omitted-locations"}:
                 value=row.get("value")
                 need(type(value) is str and value.isdecimal(),"Invalid AIBOM skipped count.")
-                observations.append({"field":"aibom.skipped","count":int(value),"incomplete":int(value)>0})
+                observations.append({"field":"aibom."+row["name"].split(":")[1],"count":int(value),"incomplete":int(value)>0})
     # Empty result arrays do not establish a complete detector scope.
     incomplete=any(v["incomplete"] for v in observations)
     return observations,"PARTIAL" if incomplete else "BOUNDED_REVIEW_ONLY"

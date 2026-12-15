@@ -263,12 +263,13 @@ def verify(bundle,policy_path,policy_sha256,revision,image_digest,environment,no
             if gate in {"detector_holdout","candidate_holdout"}:
                 report=_decode(raw)
                 expected={"dataset_digest_matches","language_scope_matches"} if gate=="detector_holdout" else {"dataset_digest","positive_sample","negative_sample","top1_lower","safe_rejection_lower"}
-                if limits is not None and gate=="candidate_holdout" and (not isinstance(report,dict) or report.get("policy_version")!=2):
+                if limits is not None and gate=="candidate_holdout" and (not isinstance(report,dict) or report.get("policy_version") not in (2,3)):
                     raise ValueError("Extended ranking policy required.")
                 strict_detector=gate=="detector_holdout" and isinstance(report,dict) and report.get("policy_version")==2
                 if strict_detector:
                     expected.add("rule_scope_matches")
-                if gate=="candidate_holdout" and isinstance(report,dict) and report.get("policy_version")==2:
+                if gate=="candidate_holdout" and isinstance(report,dict) and report.get("policy_version") in (2,3):
+                    if report["policy_version"]==3 and report.get("strict_live_ranker") is not True:raise ValueError("Strict live ranking evidence required.")
                     expected|={"top5_lower","mrr","ndcg_at_5","positive_abstention","incorrect_winner"}
                     if not _hex(report.get("policy_sha256")):
                         raise ValueError("Missing ranking policy digest.")
