@@ -48,7 +48,7 @@ jobs:
           npm run build
           npx playwright install --with-deps chromium
           npx playwright test e2e/scan-relevance.spec.js --reporter=line
-          npx playwright test e2e/enterprise-ux.spec.js --grep "enterprise QA unique export|enterprise scoped finding selection" --reporter=line
+          npx playwright test e2e/enterprise-ux.spec.js --grep "enterprise QA unique export|enterprise scoped finding selection|enterprise deep workspace queue" --reporter=line
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

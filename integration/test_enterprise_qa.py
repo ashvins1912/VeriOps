@@ -1432,7 +1432,10 @@ def test_tenant_workspace_deep_queue_pinned_revisions_roles_and_membership(tmp_p
     with TestClient(create_app(store)) as http:
         assert http.post(path,json=payload,headers=headers(tokens["viewer"])).status_code==403
         assert http.post(path,json=payload,headers=headers(foreign)).status_code==404
-        assert http.post(path,json={**payload,"revisions":{client:cref,excluded:xref}},headers=headers(tokens["qa"])).status_code==409
+        # Both sides of the sorted internal anchor boundary must return the
+        # same group-level denial. Do not depend on random UUID order.
+        for invalid in ({client:cref,excluded:xref},{"0"*32:xref,client:cref},{"f"*32:xref,provider:pref}):
+            assert http.post(path,json={**payload,"revisions":invalid},headers=headers(tokens["qa"])).status_code==409
         assert http.post(path,json={**payload,"version":group["version"]+1},headers=headers(tokens["qa"])).status_code==409
         for role in ("admin","qa","operator"):
             key=uuid4().hex

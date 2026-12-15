@@ -609,14 +609,19 @@ class Store:
         with self.tenant_connection(tenant) as conn:
             # Tenant advisory lock avoids granting tenant roles access to the tenants table.
             conn.execute("SELECT pg_advisory_xact_lock(1283261002,hashtext(%s))",(tenant,))
-            registered=conn.execute("SELECT archived_at FROM projects WHERE tenant_id=%s AND id=%s",(tenant,project)).fetchone()
-            if not registered:raise NotFound("Project not found.")
+            workspace_job=kind=="qa" and operation=="deep-workspace"
+            if not workspace_job:
+                registered=conn.execute("SELECT archived_at FROM projects WHERE tenant_id=%s AND id=%s",(tenant,project)).fetchone()
+                if not registered:raise NotFound("Project not found.")
             existing=conn.execute("SELECT * FROM runs WHERE tenant_id=%s AND request_key=%s",(tenant,key)).fetchone()
             if existing:
                 if existing["fingerprint"]!=fingerprint:raise Conflict("Idempotency key is bound to a different request.")
                 return public_run(existing)
-            if registered["archived_at"] is not None:raise Conflict("Restore the project before queuing new runs.")
-            if kind=="qa" and operation=="deep-workspace":self.workspace_selection(conn,tenant,qa_input,require_current=True)
+            if workspace_job:
+                # Validate the tenant-owned group and entire member set before
+                # interpreting the internal sorted storage anchor as a project.
+                self.workspace_selection(conn,tenant,qa_input,require_current=True)
+            elif registered["archived_at"] is not None:raise Conflict("Restore the project before queuing new runs.")
             epoch=None
             if kind=="candidate":
                 image=candidate_image()
