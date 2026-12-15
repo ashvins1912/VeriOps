@@ -1,0 +1,411 @@
+"""DeepSystemAnalyzer v1: bounded source graph and conservative integration leads.
+
+No target execution, automatic network access, source edits or production approval.
+Only supported syntax and explicit contracts are checked. Unknown is not pass.
+"""
+import ast
+import hashlib
+import importlib
+import json
+import re
+from collections import defaultdict,deque
+from pathlib import PurePosixPath
+from urllib.parse import urlsplit,quote
+from .deep_ingest import PROJECT, SHA, language, checked_path, snapshot_identity
+from .production_acceptance import canonical
+from .security import redact_data
+from .contract_compatibility import parse as parse_contract, METHODS
+
+VERSION="deep-system-v1"
+MAX_NODES=20000
+MAX_EDGES=40000
+MAX_FINDINGS=2000
+MAX_CONTRACTS=1000
+MAX_REPORT=16*1024*1024
+GRAMMARS={
+ "javascript":("tree_sitter_javascript","language"),"typescript":("tree_sitter_typescript","language_typescript"),
+ "tsx":("tree_sitter_typescript","language_tsx"),"go":("tree_sitter_go","language"),"java":("tree_sitter_java","language"),
+ "html":("tree_sitter_html","language"),"css":("tree_sitter_css","language"),"sql":("tree_sitter_sql","language"),
+ "yaml":("tree_sitter_yaml","language"),"json":("tree_sitter_json","language"),
+ "protobuf":("tree_sitter_proto","language"),"graphql":("tree_sitter_graphql","language"),
+ "scss":("tree_sitter_scss","language"),
+}
+def digest(obj):return hashlib.sha256(canonical(obj)).hexdigest()
+def ident(value):
+    if type(value) is not str or not PROJECT.fullmatch(value):raise ValueError("Invalid project identity.")
+    return value
+def _public(value):
+    # Best-effort redaction is not DLP. Graphs must stay in private storage.
+    return redact_data(value)
+def loc(project,revision,path,line=None,column=None):
+    return {"project":project,"revision":revision,"file":path,"line":line,"column":column}
+def literal(node):
+    if isinstance(node,ast.Constant) and type(node.value) in {str,int,float,bool,type(None)}:
+        v=node.value
+        if v is None:return {"type":"null"}
+        if type(v) is str:return {"type":"string","length":len(v)}
+        if type(v) is bool:return {"type":"boolean"}
+        if type(v) is int:return {"type":"integer"}
+        return {"type":"number"}
+    if isinstance(node,(ast.List,ast.Tuple)):return {"type":"array","length":len(node.elts)}
+    if isinstance(node,ast.Dict):return {"type":"object"}
+    return {"type":"unknown"}
+def fields(node):
+    if not isinstance(node,ast.Dict):return None
+    out={}
+    for key,value in zip(node.keys,node.values):
+        if not isinstance(key,ast.Constant) or type(key.value) is not str or len(key.value)>128 or key.value in out:return None
+        out[key.value]=literal(value)
+    return out
+def endpoint(url):
+    if type(url) is not str or len(url)>2048:return None
+    try:
+        u=urlsplit(url)
+        if u.scheme not in {"http","https"} or not u.hostname or u.username or u.password or u.query or u.fragment:return None
+        if not re.fullmatch(r"[A-Za-z0-9.-]+",u.hostname):return None
+        return u.scheme+"://"+u.hostname.lower()+((":"+str(u.port)) if u.port else ""),u.path or "/"
+    except ValueError:return None
+def schema_summary(s):
+    if not isinstance(s,dict) or any(k in s for k in ("$ref","oneOf","anyOf","allOf","not","$dynamicRef","if","then","else")):
+        return {"type":"unknown","complex":True}
+    t=s.get("type","unknown")
+    if type(t) is not str:t="unknown"
+    out={"type":t,"nullable":s.get("nullable") is True}
+    for k in ("minLength","maxLength"):
+        if type(s.get(k)) is int and 0<=s[k]<=1000000:out[k]=s[k]
+    out["unverified_constraints"]=sorted(k for k in ("enum","format","pattern","minimum","maximum","items","properties","additionalProperties") if k in s)
+    return out
+def object_schema(s):
+    if not isinstance(s,dict) or s.get("type")!="object" or any(k in s for k in ("$ref","oneOf","anyOf","allOf","not","if","then","else","patternProperties")):return None
+    required=s.get("required",[]);props=s.get("properties",{})
+    if not isinstance(required,list) or not isinstance(props,dict) or len(props)>200 or not all(type(k) is str for k in required) or not set(required)<=set(props) or not all(type(k) is str for k in props):return None
+    return {"required":sorted(set(required)),"properties":{k:schema_summary(v) for k,v in sorted(props.items())},"strict":s.get("additionalProperties") is False}
+class Builder:
+    def __init__(self,project,revision):
+        self.project=ident(project);self.revision=revision
+        if type(revision) is not str or not SHA.fullmatch(revision):raise ValueError("Invalid source revision.")
+        self.nodes={};self.edges=set();self.calls=[];self.contracts=[];self.findings=[];self.coverage=[];self.files={};self.omitted=0
+    def node(self,kind,path,line=None,column=None,**attrs):
+        where=loc(self.project,self.revision,path,line,column)
+        body=_public({"kind":kind,"location":where,"attributes":attrs})
+        key=digest(body)
+        if key not in self.nodes:
+            if len(self.nodes)>=MAX_NODES:self.omitted+=1;return None
+            self.nodes[key]={"id":key,**body}
+        return key
+    def edge(self,a,b,kind):
+        if a is None or b is None:return
+        if len(self.edges)>=MAX_EDGES:self.omitted+=1;return
+        self.edges.add((a,b,kind))
+    def finding(self,rule,where,message,*,cwe=None,expected=None,actual=None,steps=None):
+        if len(self.findings)>=MAX_FINDINGS:self.omitted+=1;return
+        row=_public({"rule_id":rule,"severity":"MEDIUM","confidence":"STATIC_REVIEW_LEAD","location":where,
+            "message":message,"cwe":cwe,"expected":expected,"actual":actual,"steps":steps or [where],
+            "runtime_verified":False,"patch":None})
+        self.findings.append({"finding_id":digest(row),**row})
+    def gap(self,path,layer,reason):
+        if len(self.coverage)<5000:self.coverage.append(_public({"file":path,"layer":layer,"reason":reason}))
+        else:self.omitted+=1
+    def syntax(self,path,source,lang,file_id):
+        grammar=GRAMMARS.get(lang)
+        if not grammar:self.gap(path,"parser","grammar_not_implemented");return
+        try:
+            ts=importlib.import_module("tree_sitter");module=importlib.import_module(grammar[0])
+            parser=ts.Parser(ts.Language(getattr(module,grammar[1])()))
+            tree=parser.parse(source.encode("utf-8"))
+        except (ImportError,AttributeError,TypeError,ValueError,OSError,RuntimeError):
+            self.gap(path,"parser","tree_sitter_unavailable");return
+        if tree.root_node.has_error:self.gap(path,"parser","syntax_errors")
+        stack=[(tree.root_node,file_id)]
+        while stack:
+            if len(self.nodes)>=MAX_NODES:self.omitted+=1;break
+            node,parent=stack.pop()
+            row,col=node.start_point
+            key=self.node("syntax",path,row+1,col+1,syntax_kind=node.type,language=lang,end_byte=node.end_byte,start_byte=node.start_byte)
+            self.edge(parent,key,"AST_CHILD")
+            stack.extend((child,key) for child in reversed(node.named_children))
+        self.gap(path,"semantic","syntax_only_no_framework_dataflow")
+    def python(self,path,source,file_id):
+        try:tree=ast.parse(source)
+        except (SyntaxError,ValueError,RecursionError):self.gap(path,"parser","syntax_errors");return
+        stack=[(tree,file_id,())]; mapping={}
+        # Bounded AST; never serialize literal values or arbitrary source.
+        while stack:
+            if len(self.nodes)>=MAX_NODES:self.omitted+=1;break
+            n,parent,guards=stack.pop()
+            line=getattr(n,"lineno",None);col=getattr(n,"col_offset",None)
+            key=self.node("python_ast",path,line,col+1 if col is not None else None,syntax_kind=type(n).__name__,end_line=getattr(n,"end_lineno",None),end_column=getattr(n,"end_col_offset",None))
+            mapping[id(n)]=key;self.edge(parent,key,"AST_CHILD")
+            # Only sequential siblings in an uncomplicated statement list.
+            # No claim that exceptional control flow is represented.
+            if isinstance(n,ast.If) and isinstance(n.test,ast.Constant) and type(n.test.value) is bool:
+                stack.extend((c,key,guards+(not n.test.value,)) for c in reversed(n.orelse))
+                stack.extend((c,key,guards+(n.test.value,)) for c in reversed(n.body))
+                stack.append((n.test,key,guards))
+            else:
+                stack.extend((c,key,guards) for c in reversed(list(ast.iter_child_nodes(n))))
+            if isinstance(n,ast.BinOp) and isinstance(n.op,(ast.Div,ast.FloorDiv,ast.Mod)) and isinstance(n.right,ast.Constant) and type(n.right.value) in {int,float} and n.right.value==0:
+                # No inferred guards, overloaded arithmetic, or dynamic values
+                # are used to suppress a lead. Optional SMT only literal paths.
+                if False in guards:
+                    try:
+                        import z3
+                        solver=z3.Solver();solver.set(timeout=100)
+                        solver.add(*[z3.BoolVal(v) for v in guards])
+                        if solver.check()==z3.unsat:
+                            self.gap(path,"smt","literal_unreachable_branch_pruned");continue
+                    except (ImportError,AttributeError,RuntimeError):pass
+                    self.gap(path,"smt","unreachable_literal_guard_not_smt_verified")
+                    continue
+                if isinstance(n.left,ast.Constant) and type(n.left.value) in {int,float}:
+                    self.finding("DSA_LITERAL_ZERO_DIVISOR",loc(self.project,self.revision,path,line,col+1),"Literal numeric division or modulo by zero if this expression executes.",cwe="CWE-369")
+        # Conservative direct module-level import binding. Refuse aliases,
+        # rebinding, dynamic receivers and unsupported request arguments.
+        from .semantic_index import _module_bindings
+        counts,_,wildcard=_module_bindings(tree)
+        imports={a.name for n in tree.body if isinstance(n,ast.Import) for a in n.names if a.name in {"requests","httpx"} and a.asname is None and counts[a.name]==1}
+        shadow={a.arg for a in ast.walk(tree) if isinstance(a,ast.arg)}|{n.id for n in ast.walk(tree) if isinstance(n,ast.Name) and isinstance(n.ctx,(ast.Store,ast.Del))}
+        imports-=shadow
+        if wildcard:imports.clear()
+        for n in ast.walk(tree):
+            if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)):
+                seq=n.body
+                for left,right in zip(seq,seq[1:]):
+                    if isinstance(left,(ast.Assign,ast.AnnAssign,ast.Expr,ast.Pass)):
+                        self.edge(mapping.get(id(left)),mapping.get(id(right)),"CFG_POSSIBLE_NEXT")
+            if not isinstance(n,ast.Call) or not isinstance(n.func,ast.Attribute) or not isinstance(n.func.value,ast.Name):continue
+            if n.func.value.id not in imports or n.func.attr.lower() not in METHODS:continue
+            if len(self.calls)>=MAX_CONTRACTS:self.omitted+=1;continue
+            kw={k.arg:k.value for k in n.keywords}
+            target=n.args[0] if len(n.args)==1 else kw.get("url") if not n.args else None
+            ep=endpoint(target.value) if isinstance(target,ast.Constant) else None
+            if ep is None or None in kw or len(n.args)>1:
+                self.gap(path,"integration","dynamic_or_unsupported_http_call");continue
+            key=mapping.get(id(n))
+            if key is None:continue
+            call=_public({"node":key,"method":n.func.attr.upper(),"origin":ep[0],"path":ep[1],
+                 "location":loc(self.project,self.revision,path,n.lineno,n.col_offset+1),
+                 "body":fields(kw["json"]) if "json" in kw else {} if "data" not in kw else None,
+                 "body_supplied":"json" in kw or "data" in kw,
+                 "headers":fields(kw["headers"]) if "headers" in kw else {},
+                 "query":fields(kw["params"]) if "params" in kw else {},
+                 "auth_unknown":"auth" in kw or "cookies" in kw,
+                 "timeout_declared":"timeout" in kw})
+            self.calls.append(call)
+            if not call["timeout_declared"]:self.finding("DSA_HTTP_TIMEOUT_UNDECLARED",call["location"],"Direct HTTP call has no explicit timeout argument; library and runtime defaults require review.",cwe="CWE-400")
+        self.gap(path,"semantic","partial_ast_cfg_no_general_dfg_or_exception_propagation")
+    def openapi(self,path,source,file_id):
+        try:doc=parse_contract(source)
+        except (ValueError,TypeError,RecursionError):
+            self.gap(path,"contract","invalid_or_unsupported_contract");return
+        except Exception as exc:
+            # PyYAML parser/scanner errors, not arbitrary target execution.
+            import yaml
+            if not isinstance(exc,yaml.YAMLError):raise
+            self.gap(path,"contract","invalid_yaml");return
+        if "openapi" not in doc:return
+        if not isinstance(doc.get("paths"),dict):self.gap(path,"contract","paths_unavailable");return
+        for route,methods in sorted(doc["paths"].items(),key=lambda p:str(p[0])):
+            if type(route) is not str or not route.startswith("/") or not isinstance(methods,dict):continue
+            for method,op in sorted(methods.items(),key=lambda p:str(p[0])):
+                if method not in METHODS or not isinstance(op,dict):continue
+                if len(self.contracts)>=MAX_CONTRACTS:self.omitted+=1;return
+                servers=op.get("servers",methods.get("servers",doc.get("servers",[])))
+                if not isinstance(servers,list):self.gap(path,"contract","invalid_servers");continue
+                for server in servers[:20]:
+                    ep=endpoint(server.get("url")) if isinstance(server,dict) else None
+                    if ep is None or "{" in ep[1] or "{" in ep[0]:self.gap(path,"contract","relative_or_dynamic_server");continue
+                    if len(self.contracts)>=MAX_CONTRACTS:self.omitted+=1;return
+                    target=ep[1].rstrip("/")+route
+                    where=loc(self.project,self.revision,path) # no invented line
+                    key=self.node("http_contract",path,method=method.upper(),origin=ep[0],path_template=target)
+                    if key is None:continue
+                    self.edge(file_id,key,"DECLARES")
+                    params={};unknown=False
+                    for group in (methods.get("parameters",[]),op.get("parameters",[])):
+                        if not isinstance(group,list) or len(group)>200:unknown=True;continue
+                        for p in group:
+                            if not isinstance(p,dict) or "$ref" in p or type(p.get("name")) is not str or p.get("in") not in {"header","query","path","cookie"}:unknown=True;continue
+                            params[(p["in"],p["name"])]=p.get("required") is True
+                    required={k:sorted(n for (place,n),v in params.items() if place==k and v) for k in ("header","query","path","cookie")}
+                    request=op.get("requestBody")
+                    body=None;body_required=False
+                    if request is not None:
+                        if isinstance(request,dict) and "$ref" not in request:
+                            body_required=request.get("required") is True
+                            content=request.get("content")
+                            if isinstance(content,dict) and isinstance(content.get("application/json"),dict):body=object_schema(content["application/json"].get("schema"))
+                        if body is None:unknown=True
+                    security=op.get("security",doc.get("security",[]))
+                    # No inference of token values or validity. Recognize only
+                    # unambiguous single HTTP bearer or header API-key scheme.
+                    auth=None
+                    if security:
+                        schemes=doc.get("components",{});schemes=schemes.get("securitySchemes",{}) if isinstance(schemes,dict) else {}
+                        if isinstance(security,list) and len(security)==1 and isinstance(security[0],dict) and len(security[0])==1 and isinstance(schemes,dict):
+                            s=schemes.get(next(iter(security[0])),{})
+                            if isinstance(s,dict):
+                                if s.get("type")=="http" and str(s.get("scheme")).lower()=="bearer":auth="authorization"
+                                elif s.get("type")=="apiKey" and s.get("in")=="header" and type(s.get("name")) is str:auth=s["name"].lower()
+                        if auth is None:unknown=True
+                    self.contracts.append(_public({"node":key,"location":where,"method":method.upper(),"origin":ep[0],"path":target,"required":required,"body":body,"body_required":body_required,"auth_header":auth,"unresolved_schema":unknown}))
+    def build(self,items,skipped,source_kind):
+        for path,source in items:
+            checked_path(path);lang=language(path)
+            if not lang:continue
+            # Refuse exporting path names matching configured secret patterns.
+            if _public(path)!=path:self.gap("[REDACTED]","ingest","sensitive_path");continue
+            self.files[path]=hashlib.sha256(source.encode("utf-8")).hexdigest()
+            f=self.node("file",path,language=lang,content_sha256=self.files[path])
+            if lang=="python":self.python(path,source,f)
+            elif lang=="env-schema":
+                # Names only, never values.
+                for n,line in enumerate(source.splitlines(),1):
+                    m=re.match(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=",line)
+                    if m:self.edge(f,self.node("env_declaration",path,n,1,name=m[1]),"DECLARES")
+            else:self.syntax(path,source,lang,f)
+            if lang in {"json","yaml"} and re.search(r'(?m)^\s*["\x27]?openapi["\x27]?\s*:',source):
+                self.openapi(path,source,f)
+        body={"version":VERSION,"project":self.project,"revision":self.revision,"source_kind":source_kind,
+             "files":self.files,"nodes":sorted(self.nodes.values(),key=lambda v:v["id"]),
+             "edges":[{"from":a,"to":b,"kind":k} for a,b,k in sorted(self.edges)],
+             "http_calls":self.calls,"http_contracts":self.contracts,
+             "findings":sorted({r["finding_id"]:r for r in self.findings}.values(),key=lambda v:v["finding_id"]),
+             "coverage":self.coverage,"skipped_sources":skipped,"omitted_graph_records":self.omitted,
+             "complete_for_all_integrations":False,"production_approved":False}
+        body=_public(body)
+        if len(canonical(body))>MAX_REPORT:raise ValueError("Graph exceeds serialized size budget.")
+        return {**body,"snapshot_sha256":digest(body)}
+
+def build_snapshot(project,items,skipped,source_kind,revision=None):
+    if source_kind not in {"git","archive","directory"}:raise ValueError("Invalid source kind.")
+    if source_kind=="git" and revision is None:raise ValueError("Commit required.")
+    return Builder(project,revision or snapshot_identity(items,skipped)).build(items,skipped,source_kind)
+
+def verify_snapshot(snapshot):
+    if type(snapshot) is not dict or snapshot.get("version")!=VERSION or snapshot.get("production_approved") is not False or snapshot.get("complete_for_all_integrations") is not False:raise ValueError("Invalid graph snapshot.")
+    body={k:v for k,v in snapshot.items() if k!="snapshot_sha256"}
+    if len(canonical(body))>MAX_REPORT or snapshot.get("snapshot_sha256")!=digest(body) or _public(body)!=body:raise ValueError("Graph integrity mismatch.")
+    ident(snapshot["project"])
+    if not SHA.fullmatch(snapshot["revision"]):raise ValueError("Invalid graph revision.")
+    nodes={n["id"] for n in snapshot["nodes"]}
+    if len(nodes)!=len(snapshot["nodes"]) or len(nodes)>MAX_NODES or len(snapshot["edges"])>MAX_EDGES:raise ValueError("Invalid graph cardinality.")
+    for n in snapshot["nodes"]:
+        if n["id"]!=digest({k:v for k,v in n.items() if k!="id"}) or n["location"]["project"]!=snapshot["project"] or n["location"]["revision"]!=snapshot["revision"]:raise ValueError("Invalid graph node identity.")
+        checked_path(n["location"]["file"])
+    if any(e["from"] not in nodes or e["to"] not in nodes for e in snapshot["edges"]):raise ValueError("Dangling graph edge.")
+    for row in snapshot["http_calls"]+snapshot["http_contracts"]:
+        if row["node"] not in nodes or row["location"]["project"]!=snapshot["project"] or row["location"]["revision"]!=snapshot["revision"]:raise ValueError("Invalid integration identity.")
+    return True
+
+def match_path(template,path):
+    # Whole segment placeholders only. No arbitrary regex supplied by target.
+    a=template.split("/");b=path.split("/")
+    return len(a)==len(b) and all(x==y or (bool(y) and re.fullmatch(r"\{[A-Za-z_][A-Za-z0-9_]*\}",x)) for x,y in zip(a,b))
+
+def analyze(snapshots):
+    if not 1<=len(snapshots)<=16:raise ValueError("Select 1–16 snapshots.")
+    for s in snapshots:verify_snapshot(s)
+    projects=[s["project"] for s in snapshots]
+    if len(projects)!=len(set(projects)):raise ValueError("Select one revision per project.")
+    contracts=[x for s in snapshots for x in s["http_contracts"]]
+    calls=[x for s in snapshots for x in s["http_calls"]]
+    if len(contracts)>4000 or len(calls)>4000:raise ValueError("Cross-project integration budget exceeded.")
+    links=[];findings=[f for s in snapshots for f in s["findings"]];checks=[]
+    def lead(call,contract,rule,expected,actual,message):
+        row={"rule_id":rule,"severity":"MEDIUM","confidence":"STATIC_REVIEW_LEAD","location":call["location"],"message":message,
+             "expected":expected,"actual":actual,"cwe":None,"steps":[call["location"],contract["location"]],"runtime_verified":False,"patch":None}
+        row=_public(row);findings.append({"finding_id":digest(row),**row})
+    by_origin=defaultdict(list)
+    for c in contracts:by_origin[(c["origin"],c["method"])].append(c)
+    for call in calls:
+        targets=[c for c in by_origin[(call["origin"],call["method"])] if match_path(c["path"],call["path"])]
+        if len(targets)!=1:
+            checks.append({"call":call["node"],"status":"UNRESOLVED","reason":"no_unique_explicit_contract","matches":len(targets)});continue
+        c=targets[0];links.append({"from":call["node"],"to":c["node"],"kind":"HTTP_CONTRACT_CANDIDATE"})
+        before=len(findings);unknown=c["unresolved_schema"] or call["auth_unknown"] or bool(c["required"]["cookie"] or c["required"]["path"])
+        for field in ("headers","query"):
+            supplied=call[field]
+            if supplied is None:unknown=True;continue
+            names={k.lower() if field=="headers" else k:v for k,v in supplied.items()}
+            required=c["required"]["header" if field=="headers" else "query"]
+            if field=="headers" and c["auth_header"]:required=required+[c["auth_header"]]
+            for name in sorted(set(n.lower() if field=="headers" else n for n in required)):
+                if name not in names or names[name]["type"]=="null":
+                    lead(call,c,"DSA_REQUIRED_PARAMETER",{"location":field,"name":name},{"presence":"absent_or_null"},"Required declared parameter not supplied in literal call; runtime injection remains unverified.")
+                elif names[name]["type"]=="unknown":unknown=True
+        if c["body_required"] and not call["body_supplied"]:
+            lead(call,c,"DSA_REQUIRED_BODY",{"required":True},{"supplied":False},"Required request body is absent.")
+        body=c["body"];actual=call["body"]
+        if body is not None:
+            if actual is None:unknown=True
+            elif call["body_supplied"] or c["body_required"]:
+                for name in body["required"]:
+                    if name not in actual:
+                        lead(call,c,"DSA_REQUIRED_FIELD",{"name":name},{"presence":"absent"},"Required JSON body property is absent.")
+                for name,v in actual.items():
+                    target=body["properties"].get(name)
+                    if target is None:
+                        if body["strict"]:lead(call,c,"DSA_EXTRA_FIELD",{"additionalProperties":False},{"name":name},"Extra literal JSON property rejected by declared strict schema.")
+                        continue
+                    t=v["type"];et=target["type"]
+                    if t=="unknown" or et=="unknown" or target.get("unverified_constraints"):unknown=True
+                    if t!="unknown" and et!="unknown" and not (t==et or t=="integer" and et=="number" or t=="null" and target.get("nullable")):
+                        lead(call,c,"DSA_FIELD_TYPE",{"name":name,"type":et},{"type":t},"Literal JSON property type differs from declared schema.")
+                    if t=="string":
+                        for bound,violates in (("maxLength",lambda n:v["length"]>n),("minLength",lambda n:v["length"]<n)):
+                            if bound in target and violates(target[bound]):
+                                lead(call,c,"DSA_FIELD_LENGTH",{"name":name,bound:target[bound]},{"length":v["length"]},"Literal JSON string violates declared length bound.")
+        status="REVIEW_LEADS" if len(findings)>before else "UNRESOLVED" if unknown else "CHECKED_LITERAL_SUBSET"
+        checks.append({"call":call["node"],"contract":c["node"],"status":status,"runtime_verified":False,"unsupported_constraints":bool(unknown)})
+        if len(findings)>MAX_FINDINGS:raise ValueError("Finding budget exceeded.")
+    result={"version":VERSION,"snapshots":[{"project":s["project"],"revision":s["revision"],"snapshot_sha256":s["snapshot_sha256"]} for s in snapshots],
+            "integration_links":links,"integration_checks":checks,
+            "findings":sorted({r["finding_id"]:r for r in findings}.values(),key=lambda v:v["finding_id"]),
+            "coverage":[{"project":s["project"],"skipped_sources":s["skipped_sources"],"omitted_graph_records":s["omitted_graph_records"],"unresolved":s["coverage"]} for s in snapshots],
+            "complete_for_all_integrations":False,"production_approved":False,"scope":"Literal Python HTTP calls and explicit absolute OpenAPI contracts; static review only. Unknown targets and unsupported constraints are not passing checks."}
+    if len(canonical(result))>MAX_REPORT:raise ValueError("Analysis report exceeds budget.")
+    return {**result,"report_sha256":digest(result)}
+
+def sarif(report):
+    rules={};results=[]
+    def physical(where):
+        artifact={"uri":quote(where["project"]+"/"+where["file"],safe="/")}
+        p={"artifactLocation":artifact}
+        if where["line"] is not None:
+            p["region"]={"startLine":where["line"]}
+            if where["column"] is not None:p["region"]["startColumn"]=where["column"]
+        return {"physicalLocation":p}
+    for f in report["findings"]:
+        rules[f["rule_id"]]={"id":f["rule_id"],"shortDescription":{"text":f["rule_id"]}}
+        row={"ruleId":f["rule_id"],"level":"warning","message":{"text":f["message"]},"locations":[physical(f["location"])],
+             "partialFingerprints":{"deepSystem/v1":f["finding_id"]},"properties":{"confidence":f["confidence"],"runtimeVerified":False,"expected":f["expected"],"actual":f["actual"]}}
+        if len(f["steps"])>1:row["codeFlows"]=[{"threadFlows":[{"locations":[{"location":physical(s)} for s in f["steps"]]}]}]
+        results.append(row)
+    return {"version":"2.1.0","$schema":"https://json.schemastore.org/sarif-2.1.0.json","runs":[{"tool":{"driver":{"name":"DeepSystemAnalyzer","rules":list(rules.values())}},"results":results,"properties":{"reportSha256":report["report_sha256"],"productionApproved":False}}]}
+
+def impact(old,new,peers=()):
+    """File-level change comparison and reverse closure of explicit HTTP links."""
+    verify_snapshot(old);verify_snapshot(new)
+    if old["project"]!=new["project"]:raise ValueError("Compare revisions of the same project.")
+    changed=sorted(p for p in old["files"].keys()|new["files"].keys() if old["files"].get(p)!=new["files"].get(p))
+    affected=set()
+    for version in (old,new):
+        graphs=[version,*peers];report=analyze(graphs)
+        nodes={n["id"]:n for g in graphs for n in g["nodes"]}
+        reverse=defaultdict(set)
+        # Affected contract -> caller, and caller -> lexical parents.
+        for e in report["integration_links"]:reverse[e["to"]].add(e["from"])
+        for g in graphs:
+            for e in g["edges"]:
+                if e["kind"] in {"AST_CHILD","DECLARES"}:reverse[e["to"]].add(e["from"])
+        todo=deque((n["id"],0) for n in version["nodes"] if n["location"]["file"] in changed)
+        seen=set()
+        while todo:
+            key,depth=todo.popleft()
+            if key in seen:continue
+            seen.add(key)
+            n=nodes[key];where=n["location"]
+            if where["project"]!=version["project"]:affected.add((where["project"],where["file"]))
+            todo.extend((v,depth+1) for v in reverse[key] if v not in seen)
+    return {"project":new["project"],"base":old["revision"],"revision":new["revision"],"changed_files":changed,"affected_peer_files":[{"project":p,"file":f} for p,f in sorted(affected)],"full_regression_required":True,"complete":False}
