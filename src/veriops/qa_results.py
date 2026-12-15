@@ -284,7 +284,7 @@ def seal(operation,raw,*,expected_revision=None,project_id=None):
     body={"schema_version":1,"operation":operation,"project_id":project_id,
           "requested_revision":expected_revision,"observed_revision":actual,
           "observed_at":datetime.now(timezone.utc).isoformat(),
-          "scope":"SYNTHETIC" if operation in SYNTHETIC else "AUTHORIZED_HTTP" if operation in ACTIVE else "HISTORY" if operation in UNBOUND else "WORKSPACE" if operation in MULTI else "COMMITTED_SOURCE",
+          "scope":"REVIEWED_OFFLINE_RUNTIME" if operation=="deep-runtime" else "SYNTHETIC" if operation in SYNTHETIC else "AUTHORIZED_HTTP" if operation in ACTIVE else "HISTORY" if operation in UNBOUND else "WORKSPACE" if operation in MULTI else "COMMITTED_SOURCE",
           "validation_status":"CONTRACT_VALIDATED","coverage_status":status,"required_fields":list(fields),
           "coverage_observations":observations,"record_counts":summary,"result_quality":result_quality(data),"limitations":limit,
           "report_sha256":digest(data),"production_approved":False,"independently_verified":False}

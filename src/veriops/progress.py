@@ -58,7 +58,7 @@ def repository_status(projects,runs,counts=None):
     for project in projects:
         history=grouped[project["id"]]
         latest=next((r for r in history if r["status"]=="running"),None) or next(iter(history),None)
-        scan=next((r for r in history if r["status"]=="scanned"),None)
+        scan=next((r for r in history if r["status"]=="scanned" and r.get("mode")!="runtime"),None)
         readiness="verification_ready" if project["can_heal"] else "recipe_required" if project["can_execute"] else "read_only"
         if latest and latest["status"]=="running":
             next_action="Audit running; follow live stages."

@@ -919,7 +919,9 @@ def _execute_claimed(store,job,lease_seconds):
                 result=seal("deep-runtime",execute(root,job["project_id"],ref,inputs["plan_id"],job["tenant_id"]),expected_revision=ref,project_id=job["project_id"])
             else:result=seal(job["operation"],run(root,ref,job["operation"],inputs["base"],inputs["spec"]),expected_revision=ref,project_id=job["project_id"])
             if len(json.dumps(result).encode())>4*1024*1024:raise ValueError("QA evidence exceeds export budget.")
-            if not lost.is_set():store.finish(job,result=result)
+            if not lost.is_set():
+                failed=job["operation"]=="deep-runtime" and result["result"]["runtime_status"]!="PASSED_REVIEWED_SUITE"
+                store.finish(job,result=result,error="Reviewed runtime suite failed or was incomplete." if failed else None)
         else:
             result=inventory(root,ref)
             if not lost.is_set():store.finish(job,result=result)
