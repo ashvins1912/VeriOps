@@ -8,17 +8,21 @@ not an authorization. Never put network or blocking I/O in this queue.
 """
 import asyncio
 from collections import deque
+from time import perf_counter_ns
 from .agentic_shield import AgentFirewall
 
 class ApprovalDispatchBusy(RuntimeError):
     pass
 
 class ApprovalDispatcher:
-    def __init__(self,firewall,clock,*,max_pending=32):
+    def __init__(self,firewall,clock,*,max_pending=32,max_batch=4):
         if type(firewall) is not AgentFirewall or not callable(clock):
             raise ValueError("Trusted firewall and clock required.")
         if type(max_pending) is not int or not 1<=max_pending<=128:
             raise ValueError("Invalid decision queue budget.")
+        if type(max_batch) is not int or not 1<=max_batch<=4:
+            raise ValueError("Invalid decision batch budget.")
+        self._max_batch=max_batch
         self._firewall=firewall
         self._clock=clock
         self._max_pending=max_pending
@@ -40,14 +44,16 @@ class ApprovalDispatcher:
         self._pending.append((future,principal,request,approval,signature))
         if not self._scheduled:
             self._scheduled=True
-            self._loop.call_soon(self._drain_one)
+            self._loop.call_soon(self._drain_batch)
         return await future
 
-    def _drain_one(self):
-        # Process at most one bounded local crypto decision per loop turn,
-        # giving other request handlers an opportunity to run.
+    def _drain_batch(self):
+        # At most four decisions and a soft 500us CPU budget per callback.
+        # A single verification may exceed the budget; never interrupt it.
+        deadline=perf_counter_ns()+500_000
         try:
-            if self._pending:
+            for i in range(self._max_batch):
+                if not self._pending or (i and perf_counter_ns()>=deadline):break
                 future,p,r,a,s=self._pending.popleft()
                 if not future.cancelled():
                     try:
@@ -58,6 +64,6 @@ class ApprovalDispatcher:
                         future.set_result(result)
         finally:
             if self._pending:
-                self._loop.call_soon(self._drain_one)
+                self._loop.call_soon(self._drain_batch)
             else:
                 self._scheduled=False

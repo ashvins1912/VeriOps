@@ -208,3 +208,21 @@ def test_dispatcher_never_normalizes_unexpected_approval(setup):
             assert (await dispatcher.decide(p,r,approval=invalid))["reason"]=="UNEXPECTED_APPROVAL"
         assert (await dispatcher.decide(p,r))["allowed"]
     asyncio.run(check())
+
+@pytest.mark.parametrize("batch",[1,4])
+def test_batched_dispatch_uses_fresh_clock_per_request(setup,batch):
+    import asyncio
+    from veriops.approval_dispatch import ApprovalDispatcher
+    fw,p,r,sign=setup
+    one=replace(r,records=3)
+    two=replace(one,request_id="two")
+    a,s=sign(one)
+    b,t=sign(two,approval_id="a2")
+    async def check():
+        clock=iter([199,200])
+        dispatcher=ApprovalDispatcher(fw,lambda:next(clock),max_batch=batch)
+        first,second=await asyncio.gather(dispatcher.decide(p,one,approval=a,signature=s),
+                                        dispatcher.decide(p,two,approval=b,signature=t))
+        assert first["allowed"]
+        assert second["reason"]=="APPROVAL_REQUIRED"
+    asyncio.run(check())
