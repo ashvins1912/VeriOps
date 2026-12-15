@@ -14,12 +14,13 @@ def consumer(body):
     return "import requests\n\ndef send():\n    return requests.post('https://orders.example/v1/orders', json="+body+", headers={'X-Trace': 'trace'}, timeout=5)\n"
 
 def schema(length=5):
+    body={"type":"object","required":["name","quantity"],"additionalProperties":False,
+          "properties":{"name":{"type":"string","maxLength":length},"quantity":{"type":"integer"}}}
+    operation={"parameters":[{"name":"X-Trace","in":"header","required":True}],
+               "requestBody":{"required":True,"content":{"application/json":{"schema":body}}},
+               "responses":{"201":{"description":"created"}}}
     return json.dumps({"openapi":"3.0.3","servers":[{"url":"https://orders.example/v1"}],
-        "paths":{"/orders":{"post":{"parameters":[{"name":"X-Trace","in":"header","required":True}],
-        "requestBody":{"required":True,"content":{"application/json":{"schema":{"type":"object",
-            "required":["name","quantity"],"additionalProperties":False,
-            "properties":{"name":{"type":"string","maxLength":length},"quantity":{"type":"integer"}}}}}},
-        "responses":{"201":{"description":"created"}}}}}})
+                       "paths":{"/orders":{"post":operation}}})
 
 def snap(project,items):
     return build_snapshot(project,items,0,"directory")

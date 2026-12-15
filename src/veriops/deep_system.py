@@ -80,6 +80,48 @@ def object_schema(s):
     required=s.get("required",[]);props=s.get("properties",{})
     if not isinstance(required,list) or not isinstance(props,dict) or len(props)>200 or not all(type(k) is str for k in required) or not set(required)<=set(props) or not all(type(k) is str for k in props):return None
     return {"required":sorted(set(required)),"properties":{k:schema_summary(v) for k,v in sorted(props.items())},"strict":s.get("additionalProperties") is False}
+def ts_text(node,data):
+    if node is None:return None
+    return data[node.start_byte:node.end_byte].decode("utf-8")
+def ts_string(node,data):
+    if node is None or node.type!="string":return None
+    raw=ts_text(node,data)
+    if raw.startswith('"'):
+        try:
+            value=json.loads(raw)
+            return value if type(value) is str else None
+        except ValueError:return None
+    if re.fullmatch(r"'[^'\\\r\n]*'",raw):return raw[1:-1]
+    return None
+def ts_object(node,data):
+    if node is None or node.type!="object":return None
+    out={}
+    for p in node.named_children:
+        if p.type=="comment":continue
+        if p.type!="pair":return None
+        key=p.child_by_field_name("key");value=p.child_by_field_name("value")
+        if key is None or value is None:return None
+        name=ts_text(key,data) if key.type in {"property_identifier","identifier"} else ts_string(key,data)
+        if name is None or len(name)>128 or name in out:return None
+        out[name]=value
+    return out
+def ts_literal(node,data):
+    text=ts_string(node,data)
+    if text is not None:return {"type":"string","length":len(text)}
+    if node.type=="null":return {"type":"null"}
+    if node.type in {"true","false"}:return {"type":"boolean"}
+    if node.type=="number":
+        raw=ts_text(node,data)
+        if re.fullmatch(r"[0-9]+",raw):return {"type":"integer"}
+        if re.fullmatch(r"[0-9]+\.[0-9]+",raw):return {"type":"number"}
+    if node.type=="object":return {"type":"object"}
+    if node.type=="array":return {"type":"array"}
+    return {"type":"unknown"}
+def ts_fields(node,data):
+    values=ts_object(node,data)
+    return {k:ts_literal(v,data) for k,v in values.items()} if values is not None else None
+def ts_args(node):
+    return [n for n in node.named_children if n.type!="comment"] if node is not None else []
 class Builder:
     def __init__(self,project,revision):
         self.project=ident(project);self.revision=revision
@@ -116,15 +158,80 @@ class Builder:
         except (ImportError,AttributeError,TypeError,ValueError,OSError,RuntimeError):
             self.gap(path,"parser","tree_sitter_unavailable");return
         if tree.root_node.has_error:self.gap(path,"parser","syntax_errors")
-        stack=[(tree.root_node,file_id)]
+        data=source.encode("utf-8")
+        stack=[(tree.root_node,file_id)];parsed=[]
         while stack:
             if len(self.nodes)>=MAX_NODES:self.omitted+=1;break
             node,parent=stack.pop()
             row,col=node.start_point
             key=self.node("syntax",path,row+1,col+1,syntax_kind=node.type,language=lang,end_byte=node.end_byte,start_byte=node.start_byte)
             self.edge(parent,key,"AST_CHILD")
+            if key:parsed.append((node,key))
             stack.extend((child,key) for child in reversed(node.named_children))
-        self.gap(path,"semantic","syntax_only_no_framework_dataflow")
+        # No semantic extraction from an erroneous or truncated syntax tree.
+        if not tree.root_node.has_error and not stack:
+            if lang in {"javascript","typescript","tsx"}:self.javascript(path,data,parsed)
+            if lang=="css":self.css(path,data,parsed)
+        self.gap(path,"semantic","syntax_and_bounded_rules_no_framework_dataflow")
+    def javascript(self,path,data,parsed):
+        # Only an unqualified literal fetch candidate. If the identifier has
+        # any other occurrence, including a binding, abstain for this file.
+        call_nodes=[]
+        for n,key in parsed:
+            if n.type!="call_expression":continue
+            f=n.child_by_field_name("function")
+            if f is not None and f.type=="identifier" and ts_text(f,data)=="fetch":
+                call_nodes.append((n,key,f.start_byte))
+        call_positions={pos for _,_,pos in call_nodes}
+        if any(n.type in {"identifier","shorthand_property_identifier","shorthand_property_identifier_pattern"} and ts_text(n,data)=="fetch" and n.start_byte not in call_positions for n,_ in parsed):
+            if call_nodes:self.gap(path,"integration","fetch_binding_or_noncall_reference")
+            return
+        for n,key,_ in call_nodes:
+            if len(self.calls)>=MAX_CONTRACTS:self.omitted+=1;break
+            args=ts_args(n.child_by_field_name("arguments"))
+            ep=endpoint(ts_string(args[0],data)) if args else None
+            options=ts_object(args[1],data) if len(args)==2 else {} if len(args)==1 else None
+            if ep is None or options is None or len(args)>2:
+                self.gap(path,"integration","dynamic_fetch_target_or_options");continue
+            method=ts_string(options["method"],data) if "method" in options else "GET"
+            if method is None or method.lower() not in METHODS:
+                self.gap(path,"integration","dynamic_fetch_method");continue
+            body={}
+            if "body" in options:
+                value=options["body"]
+                body=None
+                if value.type=="call_expression":
+                    f=value.child_by_field_name("function")
+                    arguments=ts_args(value.child_by_field_name("arguments"))
+                    if f is not None and ts_text(f,data)=="JSON.stringify" and len(arguments)==1:
+                        body=ts_fields(arguments[0],data)
+            row,col=n.start_point
+            where=loc(self.project,self.revision,path,row+1,col+1)
+            call=_public({"node":key,"method":method.upper(),"origin":ep[0],"path":ep[1],"location":where,
+                         "body":body,"body_supplied":"body" in options,
+                         "headers":ts_fields(options["headers"],data) if "headers" in options else {},
+                         "query":{},"auth_unknown":"credentials" in options,
+                         "timeout_declared":"signal" in options})
+            self.calls.append(call)
+            if "signal" not in options:
+                self.finding("DSA_FETCH_ABORT_UNDECLARED",where,"Literal fetch call has no explicit abort signal; wrapper or runtime cancellation remains unverified.",cwe="CWE-400")
+    def css(self,path,data,parsed):
+        # Only local declarations in a successfully parsed block. No global
+        # cascade or computed-layout claim. Responsive overrides may exist.
+        for n,key in parsed:
+            if n.type!="block":continue
+            declarations=[c for c in n.named_children if c.type=="declaration"]
+            texts=[ts_text(d,data).strip().rstrip(";").strip() for d in declarations]
+            if not texts:continue
+            has_max=any(re.fullmatch(r"max-width\s*:\s*100%",v,re.I) for v in texts)
+            has_dvh=any(re.fullmatch(r"height\s*:\s*100dvh",v,re.I) for v in texts)
+            for d,value in zip(declarations,texts):
+                width=re.fullmatch(r"width\s*:\s*([0-9]{1,6})px",value,re.I)
+                row,col=d.start_point;where=loc(self.project,self.revision,path,row+1,col+1)
+                if width and int(width[1])>360 and not has_max:
+                    self.finding("DSA_CSS_FIXED_WIDTH",where,"Fixed width above 360px without a local max-width:100% declaration; computed responsive layout remains unverified.",expected={"review":"responsive constraint"},actual={"width_px":int(width[1])})
+                if re.fullmatch(r"height\s*:\s*100vh",value,re.I) and not has_dvh:
+                    self.finding("DSA_CSS_VIEWPORT_HEIGHT",where,"100vh without a local 100dvh declaration; mobile viewport behavior requires browser verification.")
     def python(self,path,source,file_id):
         try:tree=ast.parse(source)
         except (SyntaxError,ValueError,RecursionError):self.gap(path,"parser","syntax_errors");return
@@ -441,7 +548,7 @@ def analyze(snapshots):
             "integration_links":links,"integration_checks":checks,
             "findings":sorted({r["finding_id"]:r for r in findings}.values(),key=lambda v:v["finding_id"]),
             "coverage":[{"project":s["project"],"skipped_sources":s["skipped_sources"],"omitted_graph_records":s["omitted_graph_records"],"unresolved":s["coverage"]} for s in snapshots],
-            "complete_for_all_integrations":False,"production_approved":False,"scope":"Literal Python HTTP calls and explicit absolute OpenAPI contracts; static review only. Unknown targets and unsupported constraints are not passing checks."}
+            "complete_for_all_integrations":False,"production_approved":False,"scope":"Literal Python HTTP and optional JavaScript fetch calls, explicit absolute OpenAPI contracts; static review only. Unknown targets and unsupported constraints are not passing checks."}
     if len(canonical(result))>MAX_REPORT:raise ValueError("Analysis report exceeds budget.")
     return {**result,"report_sha256":digest(result)}
 
