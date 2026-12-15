@@ -16,6 +16,17 @@ DECLARED_RULES={"DSA_SERVICE_REQUIRED","DSA_SERVICE_TYPE"}
 PY_RULES={"DSA_LITERAL_ZERO_DIVISOR","DSA_EMPTY_SEQUENCE_INDEX","DSA_SWALLOWED_EXCEPTION"}
 CSS_RULES={"DSA_CSS_FIXED_WIDTH","DSA_CSS_VIEWPORT_HEIGHT"}
 RULES=HTTP_RULES|DECLARED_RULES|PY_RULES|CSS_RULES
+HTTP_LANGUAGES={"python","javascript","typescript","tsx"}
+REQUIRED_SCOPES={f"{r}/{lang}" for r in HTTP_RULES for lang in HTTP_LANGUAGES}|{f"{r}/manifest" for r in DECLARED_RULES}|{f"{r}/python" for r in PY_RULES}|{f"{r}/css" for r in CSS_RULES}
+
+def fixture_language(rule,graphs):
+    if rule in DECLARED_RULES:return "manifest"
+    if rule in PY_RULES:return "python" if all(language(p)=="python" for g in graphs for p in g["files"]) else "unresolved"
+    if rule in CSS_RULES:return "css" if all(language(p)=="css" for g in graphs for p in g["files"]) else "unresolved"
+    candidates={language(c["location"]["file"]) for g in graphs for c in g["http_calls"]}
+    if not candidates:candidates={language(p) for g in graphs for p in g["files"]}&HTTP_LANGUAGES
+    return next(iter(candidates)) if len(candidates)==1 and candidates<=HTTP_LANGUAGES else "unresolved"
+
 
 def metrics(rows):
     tp=sum(r["expected"] and r["detected"] is True for r in rows)
@@ -56,19 +67,17 @@ def evaluated_absence(rule,graphs,report):
 
 def evaluate(path,expected_sha):
     if type(expected_sha) is not str or not re.fullmatch(r"[a-f0-9]{64}",expected_sha):raise ValueError("Frozen dataset SHA-256 required.")
-    raw=_read(path,32*1024*1024)
+    raw=_read(path,64*1024*1024)
     if hashlib.sha256(raw).hexdigest()!=expected_sha:raise ValueError("Dataset digest mismatch.")
     cases=_decode(raw)
-    if type(cases) is not list or not 1<=len(cases)<=4000:raise ValueError("Bounded dataset required.")
+    if type(cases) is not list or not 1<=len(cases)<=10000:raise ValueError("Bounded dataset required.")
     seen=set();ids=set();out=[]
     for case in cases:
         if type(case) is not dict or set(case)!={"id","rule","expected","projects"}:raise ValueError("Invalid case.")
         ident,rule,expected,projects=(case[k] for k in ("id","rule","expected","projects"))
-        if type(ident) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}",ident) or ident in ids or rule not in RULES or type(expected) is not bool or type(projects) is not dict or not 1<=len(projects)<=4:raise ValueError("Invalid fixture identity or unsupported rule.")
+        if type(ident) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}",ident) or ident in ids or type(rule) is not str or rule not in RULES or type(expected) is not bool or type(projects) is not dict or not 1<=len(projects)<=4:raise ValueError("Invalid fixture identity or unsupported rule.")
         ids.add(ident)
-        graphs=[];key=digest({"rule":rule,"projects":projects})
-        if key in seen:raise ValueError("Duplicate or contradictory fixture.")
-        seen.add(key)
+        graphs=[];content_groups=[];key=digest({"rule":rule,"projects":projects})
         for project,files in sorted(projects.items()):
             if type(files) is not dict or not 1<=len(files)<=12:raise ValueError("Bounded source files required.")
             items=[]
@@ -76,16 +85,25 @@ def evaluate(path,expected_sha):
                 checked_path(name)
                 if not language(name) or type(source) is not str or len(source.encode("utf-8"))>32768:raise ValueError("Unsupported fixture source.")
                 items.append((name,source))
+            content_groups.append(digest(sorted((language(name),hashlib.sha256(source.encode("utf-8")).hexdigest()) for name,source in items)))
             graphs.append(build_snapshot(project,items,0,"directory"))
+        content_key=digest({"rule":rule,"projects":sorted(content_groups)})
+        if content_key in seen:raise ValueError("Duplicate or contradictory fixture, including renamed project/file copies.")
+        seen.add(content_key)
         report=analyze(graphs)
         hit=any(f["rule_id"]==rule for f in report["findings"])
-        observed=True if hit else False if evaluated_absence(rule,graphs,report) else None
-        out.append({"id":ident,"rule":rule,"expected":expected,"detected":observed,"fixture_sha256":key})
+        lang=fixture_language(rule,graphs)
+        observed=None if lang=="unresolved" else True if hit else False if evaluated_absence(rule,graphs,report) else None
+        out.append({"id":ident,"rule":rule,"language":lang,"expected":expected,"detected":observed,"fixture_sha256":key,"content_sha256":content_key})
     groups=defaultdict(list)
     for row in out:groups[row["rule"]].append(row)
     by_rule={k:metrics(v) for k,v in sorted(groups.items())}
+    scopes=defaultdict(list)
+    for row in out:scopes[row["rule"]+"/"+row["language"]].append(row)
+    by_rule_language={k:metrics(v) for k,v in sorted(scopes.items())}
     return {"dataset_sha256":expected_sha,"dataset_cases":len(out),"by_rule":by_rule,"overall":metrics(out),"outcomes":out,
-            "all_supported_rules_present":set(groups)==RULES,
-            "observed_thresholds_met":set(groups)==RULES and all(v["thresholds_met"] for v in by_rule.values()),
+            "all_supported_rules_present":set(groups)==RULES,"by_rule_language":by_rule_language,
+            "required_rule_language_scopes":sorted(REQUIRED_SCOPES),"missing_rule_language_scopes":sorted(REQUIRED_SCOPES-set(scopes)),
+            "observed_thresholds_met":set(scopes)==REQUIRED_SCOPES and all(v["thresholds_met"] for v in by_rule_language.values()),
             "independent_labels_verified":False,"production_approved":False,
             "scope":"Operator-supplied frozen fixtures for explicitly supported rules, not general or independently certified production accuracy."}

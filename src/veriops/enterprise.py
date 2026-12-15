@@ -814,6 +814,11 @@ class Store:
     def finish(self,job,result=None,error=None):
         state="scanned" if result is not None and error is None else "blocked"
         with self.connect() as conn:
+            if job.get("operation")=="deep-workspace" and result is not None:
+                # Hold membership/project row locks through publication, preventing
+                # a concurrent group edit/archive after the worker's final check.
+                try:self.workspace_selection(conn,job["tenant_id"],job["qa_input"])
+                except (ValueError,OSError):state="blocked";result=None;error="Workspace membership or availability changed; result discarded."
             if job.get("kind")=="candidate" and (not candidate_image() or self.approved_image(job,conn,lock=True)!=candidate_image()):
                 state="blocked";result=None;error="Candidate approval or image revoked; result discarded."
             row=conn.execute("""UPDATE runs SET status=CASE WHEN cancel_requested THEN 'blocked' ELSE %s END,

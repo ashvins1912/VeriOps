@@ -219,6 +219,12 @@ def test_frozen_deep_benchmark_reports_abstentions_and_no_certification(tmp_path
     assert report["overall"]["tp"]==1 and report["overall"]["tn"]==1
     assert report["overall"]["positive_abstentions"]==1
     assert report["overall"]["recall"]==.5
+    assert report["by_rule_language"]["DSA_LITERAL_ZERO_DIVISOR/python"]["cases"]==3
+    assert report["missing_rule_language_scopes"]
+    renamed={**cases[0],"id":"renamed","projects":{"renamed":{"other.py":"x=1/0\n"}}}
+    repeated=json.dumps([*cases,renamed]).encode();path.write_bytes(repeated)
+    with pytest.raises(ValueError,match="Duplicate"):evaluate(path,hashlib.sha256(repeated).hexdigest())
+    path.write_bytes(raw)
     assert not report["observed_thresholds_met"] and not report["independent_labels_verified"] and not report["production_approved"]
     with pytest.raises(ValueError):evaluate(path,"0"*64)
 

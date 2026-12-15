@@ -2,6 +2,8 @@
 import hashlib
 import re
 import tempfile
+import subprocess
+from xml.etree.ElementTree import ParseError
 from pathlib import Path
 from .production_acceptance import _read,_decode
 from .deep_system import committed_report,digest
@@ -36,6 +38,5 @@ def run(root,plan_path,plan_sha256,confirm):
             evidence=parse_reports([xml],result.returncode)
             report["evidence"]=evidence
             report["runtime_status"]="PASSED_REVIEWED_SUITE" if evidence["exit_code"]==0 and evidence["test_ids"]==sorted(expected) and not any(evidence[x] for x in ("failures","errors","skipped")) else "FAILED_OR_INCOMPLETE_SUITE"
-    except (ValueError,OSError,RuntimeError,TimeoutError):pass
-    except __import__("subprocess").SubprocessError:pass
+    except (ValueError,OSError,RuntimeError,TimeoutError,ParseError,subprocess.SubprocessError):pass
     return {**report,"evidence_sha256":digest(report)}
