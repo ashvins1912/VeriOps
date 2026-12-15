@@ -82,8 +82,13 @@ test('deep-system real QA route displays bounded evidence and exact scoped repai
   await page.getByLabel('Connected repository').selectOption(id);
   await page.getByRole('navigation',{name:'Main navigation'}).getByRole('button',{name:'Workspace & QA Lab'}).click();
   await page.getByLabel('Audit type').selectOption('deep-system');
+  const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  const response=page.waitForResponse(r=>r.url().endsWith('/api/audit/deep-system')&&r.request().method()==='POST');
   await page.getByRole('button',{name:'Run Deep system analysis'}).click();
-  await expect(page.getByRole('region',{name:'Deep system evidence'})).toBeVisible();
+  const reply=await response;expect(reply.status(),await reply.text()).toBe(200);
+  expect((await reply.json()).qa_validation.validation_status).toBe('CONTRACT_VALIDATED');
+  await expect(page.getByRole('region',{name:'Deep system evidence'})).toBeVisible({timeout:10000});
+  expect(errors).toEqual([]);
   await expect(page.getByText('DSA_MUTABLE_LIST_DEFAULT',{exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Choose scoped repair candidate'}).click();
   await expect(page.getByLabel('Audit type')).toHaveValue('auto-heal');

@@ -248,3 +248,20 @@ def guarded():
     assert set(rows)=={"DSA_TAINT_COMMAND","DSA_TAINT_QUERY_TEXT"}
     assert all(len(f["steps"])>=3 and not f["runtime_verified"] for f in rows.values())
     assert rows["DSA_TAINT_QUERY_TEXT"]["location"]["line"]==14
+
+
+def test_local_deep_system_handoff_envelope(tmp_path):
+    from veriops.projects import ProjectRegistry
+    from veriops.universal import checked_audit
+    from veriops.qa_results import verify
+    root=tmp_path/"repo";root.mkdir();(root/"src").mkdir()
+    (root/"src/a.py").write_text("def f(items=[]):\n    items.append(7)\n    return items\n")
+    def git(*args):return subprocess.check_output(["git","-C",str(root),*args],text=True).strip()
+    git("init","-q");git("add",".");git("-c","user.name=QA","-c","user.email=qa@example.invalid","commit","-qm","fixture")
+    ref=git("rev-parse","HEAD")
+    registry=ProjectRegistry(tmp_path/"registry.json");registry.add("fixture",root)
+    report=checked_audit(registry,"deep-system",{"project_id":"fixture"})
+    assert verify(report,operation="deep-system",revision=ref,project_id="fixture")
+    assert report["qa_validation"]["coverage_status"]=="PARTIAL"
+    row=next(x for x in report["result"]["findings"] if x["rule_id"]=="DSA_MUTABLE_LIST_DEFAULT")
+    assert row["remediation_handoff"]["execution_authorized"] is False
