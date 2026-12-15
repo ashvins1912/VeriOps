@@ -54,6 +54,14 @@ def rank_candidates(records,*,require_verified_replay=False):
             if not valid_scoped_replay(row.get("replay"),row["revision"],digest):
                 reasons.append("original_detector_replay")
             if mutation is None:reasons.append("negative_controls_missing")
+            else:
+                outcomes=mutation.get("outcomes") if type(mutation) is dict else None
+                required={"shared_default","missing_append","wrong_return"}
+                if (type(outcomes) is not list or len(outcomes)!=len(required)
+                        or any(type(v) is not dict or set(v)!={"id","status"} or type(v["id"]) is not str or v["status"]!="killed" for v in outcomes)
+                        or {v["id"] for v in outcomes}!=required
+                        or mutation.get("total")!=len(required) or mutation.get("killed")!=len(required)):
+                    reasons.append("negative_control_evidence_invalid")
         if mutation is not None:
             if (not isinstance(mutation,dict) or mutation.get("complete") is not True
                 or type(mutation.get("score")) not in {int,float} or mutation["score"]!=1

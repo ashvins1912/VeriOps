@@ -2,7 +2,7 @@ name: Supply chain security QA
 on:
   workflow_dispatch:
   push:
-    branches: [main, orchestrator/t02-uv-image-remediation, orchestrator/t02-tar8-callsite-image, hardening/security-evidence-closure, feature/enterprise-role-workspace, feature/ux-and-product-guide, hardening/consolidated-product-security-architecture]
+    branches: [main, orchestrator/t02-uv-image-remediation, orchestrator/t02-tar8-callsite-image, hardening/security-evidence-closure, feature/enterprise-role-workspace, feature/ux-and-product-guide, hardening/consolidated-product-security-architecture, enhancement/exact-multirule-replay]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 permissions:

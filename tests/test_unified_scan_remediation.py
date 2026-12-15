@@ -52,3 +52,12 @@ def test_live_ranker_requires_replay_and_mutations():
     result=rank_candidates([row],require_verified_replay=True)
     assert result["winner"] is None
     assert set(result["rejected"][0]["reasons"])>={"original_detector_replay","negative_controls_missing"}
+
+def test_live_ranker_rejects_fabricated_mutation_summary():
+    row={"revision":"a"*40,"defect_id":"d","candidate_id":"c","patch_sha256":"b"*64,
+         "gates":dict.fromkeys(GATES,True),"lines_changed":3,"duplicate_leads":0,
+         "mutation":{"complete":True,"score":1,"killed":3,"total":3,
+                     "outcomes":[{"id":"shared_default","status":"killed"}]*3}}
+    result=rank_candidates([row],require_verified_replay=True)
+    assert result["winner"] is None
+    assert "negative_control_evidence_invalid" in result["rejected"][0]["reasons"]
