@@ -251,7 +251,7 @@ class AuditStore:
             self._progress(record,"command_suite")
             from .reviewed_commands import execute
             from .qa_results import seal
-            report=execute(current["root"],record["project_id"],record["baseline_ref"],record["plan_id"])
+            report=execute(current["root"],record["project_id"],record["baseline_ref"],record["plan_id"],state_database=self.state.path)
             self._progress(record,"report")
             final={**record,"status":"blocked" if report["gate_passed"] is False else "scanned","command_evidence":seal("reviewed-command",report,expected_revision=record["baseline_ref"],project_id=record["project_id"])}
         except Exception:pass
@@ -559,6 +559,13 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
                     self.send_data(200,providers())
                 except ValueError:
                     self.error(503,'Invalid Git host configuration.')
+            elif path == '/api/local-scan-queue':
+                try:
+                    from .local_scan_queue import LocalScanQueue
+                    queue=LocalScanQueue(store.registry)
+                    job=parse_qs(parsed.query).get("job",[""])[0]
+                    self.send_data(200,queue.status(job) if job else queue.list(project_id or None))
+                except (ValueError,OSError):self.error(400,"Local scan queue unavailable.")
             elif path == '/api/command-plans':
                 try:
                     project=store.registry.get(project_id)
@@ -765,7 +772,7 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
             match=re.fullmatch(r'/api/projects/([A-Za-z0-9][A-Za-z0-9._-]{0,62})/(sync|authorize-execution|scaffold-recipe)',self.path)
             if match:
                 return self.git_request(match[2],match[1])
-            if self.path not in ('/api/runs','/api/proposals','/api/guardrail/audit-diff','/api/runtime-runs','/api/command-runs'):
+            if self.path not in ('/api/runs','/api/proposals','/api/guardrail/audit-diff','/api/runtime-runs','/api/command-runs','/api/local-scan-queue'):
                 return self.error(404, 'Not found.')
             if self.headers.get_content_type() != 'application/json':
                 return self.error(415, 'JSON required.')
@@ -792,6 +799,22 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
                         finally:
                             store.state.end_operation(store.namespace,owner)
                     self.send_data(200,result)
+                    return
+                if self.path == '/api/local-scan-queue':
+                    try:
+                        from .local_scan_queue import LocalScanQueue
+                        queue=LocalScanQueue(store.registry)
+                        if type(body) is not dict:raise ValueError("Queue object required.")
+                        action=body.get("action")
+                        if action=="enqueue" and set(body)=={"action","project_id","revision","request_key"}:
+                            self.send_data(202,queue.enqueue(body["project_id"],body["revision"],body["request_key"]))
+                        elif action=="cancel" and set(body)=={"action","job"}:self.send_data(200,queue.cancel(body["job"]))
+                        elif action=="work-once" and set(body)=={"action","confirm"} and body["confirm"] is True:
+                            # The durable queue itself owns claim/lease/heartbeat.
+                            self.send_data(200,queue.work_once())
+                        else:raise ValueError("Unsupported queue action.")
+                    except (ValueError,TypeError,OSError):self.error(400,"Invalid local scan queue action.")
+                    except RuntimeError:self.error(409,"Local scan queue busy.")
                     return
                 if self.path == '/api/command-runs':
                     try:self.send_data(202,store.start_reviewed_command(body))

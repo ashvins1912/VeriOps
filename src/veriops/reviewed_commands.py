@@ -26,8 +26,9 @@ SCHEMAS={
     "deep-archive":{"archive":64*1024*1024},
     "scale-profile":{},
     "state-recovery-drill":{"backup":64*1024*1024},
+    "state-backup":{},
 }
-LOCAL_ONLY={"state-recovery-drill","doctor"}
+LOCAL_ONLY={"state-recovery-drill","state-backup","doctor"}
 def directory(project,tenant=None):
     for value in ([project] if tenant is None else [tenant,project]):
         if type(value) is not str or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}",value):raise ValueError("Invalid reviewed command scope.")
@@ -72,7 +73,7 @@ def listing(project,ref,tenant=None):
         rows.append({"id":path.stem,"command":p["command"],"revision":ref,"inputs":p["inputs"],"parameters":p["parameters"]})
     return {"enabled":True,"plans":sorted(rows,key=lambda v:(v["command"],v["id"]))}
 
-def execute(root,project,ref,plan_id,tenant=None):
+def execute(root,project,ref,plan_id,tenant=None,*,state_database=None):
     folder,p=approved(project,plan_id,ref,tenant)
     from .projects import git
     if git(root,"cat-file","-t",ref).strip()!=b"commit":raise ValueError("Committed revision unavailable.")
@@ -127,6 +128,16 @@ def execute(root,project,ref,plan_id,tenant=None):
         elif command=="scale-profile":
             from .performance_profile import scale_profile
             result=scale_profile(params["files"]);passed=result["full_scan_equivalent"]
+        elif command=="state-backup":
+            from .state_backup import backup_state
+            from uuid import uuid4
+            configured=os.environ.get("VERIOPS_STATE_BACKUP_DIR")
+            if tenant is not None or not configured or state_database is None:raise ValueError("Host-enabled local backup directory required.")
+            dest=Path(configured)
+            if not dest.is_absolute() or dest.is_symlink():raise ValueError("Private absolute backup directory required.")
+            backup_id=uuid4().hex+".sqlite"
+            result=backup_state(state_database,dest/backup_id)
+            result={**result,"backup_id":backup_id};passed=result["valid"]
         elif command=="state-recovery-drill":
             from .state_backup import recovery_drill
             result=recovery_drill(files["backup"],p["inputs"]["backup"]);passed=result["valid"]

@@ -218,10 +218,10 @@
   {
     "command": "state-backup",
     "label": "Backup metadata",
-    "local": null,
+    "local": "reviewed-commands",
     "enterprise": null,
-    "kind": null,
-    "note": "Host-only protected state and destination."
+    "kind": "state-backup",
+    "note": "Host-enabled private backup directory; exact local audit metadata database, no arbitrary destinations or download of raw DB."
   },
   {
     "command": "state-recovery-drill",
@@ -250,10 +250,10 @@
   {
     "command": "local-scan-queue",
     "label": "Local durable scan queue",
-    "local": null,
+    "local": "local-scan-queue",
     "enterprise": null,
     "kind": null,
-    "note": "CLI queue administration; UI audit history has a distinct execution store."
+    "note": "Actual durable local queue: enqueue, inspect, cancel, process next read-only job."
   },
   {
     "command": "scale-profile",

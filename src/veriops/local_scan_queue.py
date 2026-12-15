@@ -54,6 +54,17 @@ class LocalScanQueue:
             row={"id":uuid4().hex,"project_id":project_id,"revision":ref,"root_digest":digest,"request_key":key,"status":"queued","created":self.clock(),"attempts":0,"cancel_requested":False}
             self._save(conn,row,"queued");return _public(row)
 
+    def list(self,project_id=None):
+        if project_id is not None:self.registry.get(project_id)
+        with closing(self.state.connect()) as conn:
+            rows=conn.execute("SELECT payload,digest FROM local_scan_jobs WHERE namespace=? ORDER BY created DESC,id DESC LIMIT 100",(self.namespace,)).fetchall()
+            public=[]
+            for packed in rows:
+                row=unpack(*packed)
+                if project_id is None or row["project_id"]==project_id:
+                    public.append({k:v for k,v in _public(row).items() if k!="result"})
+            return public
+
     def status(self,ident):
         with closing(self.state.connect()) as conn:return _public(self._get(conn,ident))
 
