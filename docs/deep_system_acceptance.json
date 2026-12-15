@@ -1,0 +1,404 @@
+{
+  "version": 1,
+  "tasks": [
+    {
+      "id": "A1",
+      "priority": "P0",
+      "implemented": "Declared cross-layer mapping and direct call candidates; request-local exact-content Python parse reuse and full graph parity regression",
+      "tests": [
+        "test_deep_system::test_declared_lineage_reuses_existing_cross_layer_analyzer",
+        "test_deep_system::test_direct_call_and_local_def_use_graph",
+        "test_deep_native_adapters::test_real_js_ts_tsx_parser_and_http_integration",
+        "test_deep_system::test_request_local_python_parse_reuse_and_full_graph_parity"
+      ],
+      "remaining": "Binding-aware interprocedural controller/service/ORM/DB dataflow across supported frameworks and dynamic call abstentions.",
+      "acceptance_closed": false
+    },
+    {
+      "id": "A2",
+      "priority": "P0",
+      "implemented": "Flat contract field/type/length and declared SQL lineage; bounded same-document OpenAPI references and array length constraints",
+      "tests": [
+        "test_deep_system::test_cross_project_contract_and_sarif",
+        "test_deep_system::test_declared_lineage_reuses_existing_cross_layer_analyzer",
+        "test_deep_system::test_local_openapi_refs_and_array_bounds_with_unresolved_cycles",
+        "test_deep_system::test_unsupported_schema_constraints_never_mark_literal_subset_checked"
+      ],
+      "remaining": "Effective migration schema, precision, nullable DTOs, defaults and ORM mappings across real supported dialects.",
+      "acceptance_closed": false
+    },
+    {
+      "id": "A3",
+      "priority": "P0",
+      "implemented": "Declared HTTP and event contracts; bounded same-document OpenAPI references and array length constraints",
+      "tests": [
+        "test_deep_system::test_deep_declared_broker_contracts_and_ambiguity",
+        "test_deep_system::test_missing_field_positive_and_ambiguous_target",
+        "test_deep_system::test_local_openapi_refs_and_array_bounds_with_unresolved_cycles",
+        "test_deep_system::test_unsupported_schema_constraints_never_mark_literal_subset_checked"
+      ],
+      "remaining": "Actual IDL and broker definitions, enum and HTTP response handling, version compatibility.",
+      "acceptance_closed": false
+    },
+    {
+      "id": "B1",
+      "priority": "P0",
+      "implemented": "Swallowed exception review",
+      "tests": [
+        "test_deep_system::test_runtime_risks_env_and_effect_diff"
+      ],
+      "remaining": "Interprocedural exceptional CFG, rejection propagation, handler delegation and safe error exposure.",
+      "acceptance_closed": false
+    },
+    {
+      "id": "B2",
+      "priority": "P0",
+      "implemented": "Local literal and abstract domains",
+      "tests": [
+        "test_deep_system::test_local_abstract_domains_and_unknown_abstention",
+        "test_deep_native_adapters::test_real_z3_local_integer_guard_prunes_unreachable_path"
+      ],
+      "remaining": "Conservative domain joins, loops, widening, typed parameters and external payload validation.",
+      "acceptance_closed": false
+    },
+    {
+      "id": "B3",
+      "priority": "P0",
+      "implemented": "Discarded resource and database I/O review; modeled builtin file ownership and exception-sensitive close review",
+      "tests": [
+        "test_deep_system::test_runtime_risks_env_and_effect_diff",
+        "test_deep_system::test_bounded_file_release_and_exception_review"
+      ],
+      "remaining": "Ownership and release paths, transaction dominance, concurrent read-modify-write and locks.",
+      "acceptance_closed": false
+    },
+    {
+      "id": "C1",
+      "priority": "P0",
+      "implemented": "Reverse file and direct call impact; request-local exact-content Python parse reuse and full graph parity regression",
+      "tests": [
+        "test_deep_system::test_diff_reverse_http_impact",
+        "test_deep_system::test_direct_call_and_local_def_use_graph",
+        "test_deep_system::test_request_local_python_parse_reuse_and_full_graph_parity"
+      ],
+      "remaining": "Incremental full parity, complete supported reverse dependencies, ranked function-level blast radius.",
+      "acceptance_closed": false
+    },
+    {
+      "id": "C2",
+      "priority": "P1",
+      "implemented": "Signature and syntactic effect candidates",
+      "tests": [
+        "test_deep_system::test_runtime_risks_env_and_effect_diff"
+      ],
+      "remaining": "Co-change history, transaction changes, N+1 introductions, side-effect equivalence and rollback.",
+      "acceptance_closed": false
+    },
+    {
+      "id": "D1",
+      "priority": "P1",
+      "implemented": "Literal JSX inline sibling overlap and stacking",
+      "tests": [
+        "test_deep_native_adapters::test_real_jsx_inline_layout_leads_and_negative_controls"
+      ],
+      "remaining": "Computed DOM and CSS cascade, viewport geometry, transforms and browser controls.",
+      "acceptance_closed": false
+    },
+    {
+      "id": "D2",
+      "priority": "P1",
+      "implemented": "Literal inline dynamic text clipping",
+      "tests": [
+        "test_deep_native_adapters::test_real_jsx_inline_layout_leads_and_negative_controls"
+      ],
+      "remaining": "Actual text measurement, external styles, flex/grid and accessible truncation.",
+      "acceptance_closed": false
+    },
+    {
+      "id": "D3",
+      "priority": "P1",
+      "implemented": "Local CSS fixed dimensions and viewport declarations",
+      "tests": [
+        "test_deep_native_adapters::test_real_tree_sitter_shadowed_fetch_and_css"
+      ],
+      "remaining": "Media queries, Tailwind responsive classes, computed mobile viewports and browser assertions.",
+      "acceptance_closed": false
+    },
+    {
+      "id": "D4",
+      "priority": "P0",
+      "implemented": "Declared response schema lineage",
+      "tests": [
+        "test_deep_system::test_declared_lineage_reuses_existing_cross_layer_analyzer"
+      ],
+      "remaining": "Nullable field propagation into JSX expression evaluation and guards.",
+      "acceptance_closed": false
+    },
+    {
+      "id": "E1",
+      "priority": "P0",
+      "implemented": "Restricted Flask taint with parameterized negative control",
+      "tests": [
+        "test_deep_system::test_straight_line_taint_and_parameterized_negative"
+      ],
+      "remaining": "Interprocedural multi-hop taint, sanitization, XSS, SSRF allowlists and injection coverage.",
+      "acceptance_closed": false
+    },
+    {
+      "id": "E2",
+      "priority": "P0",
+      "implemented": "Declared unscoped query review",
+      "tests": [
+        "test_deep_system::test_declared_lineage_reuses_existing_cross_layer_analyzer"
+      ],
+      "remaining": "Authorization dominance, principal scoping and isolated horizontal/vertical authorization regressions.",
+      "acceptance_closed": false
+    },
+    {
+      "id": "E3",
+      "priority": "P0",
+      "implemented": "Explicit TLS and declared header review; reused static perimeter configuration checks",
+      "tests": [
+        "test_deep_system::test_explicit_disabled_timeout_and_tls_review",
+        "test_deep_system::test_missing_field_positive_and_ambiguous_target",
+        "test_deep_system::test_deployment_names_and_security_configuration"
+      ],
+      "remaining": "Context-sensitive secrets, entropy, cookie flags, crypto and session verification.",
+      "acceptance_closed": false
+    },
+    {
+      "id": "F1",
+      "priority": "P0",
+      "implemented": "Explicit private registry and committed/archived sources",
+      "tests": [
+        "test_deep_system::test_graph_integrity_and_registry",
+        "test_deep_system::test_archive_and_directory_no_extraction",
+        "test_deep_system::test_git_snapshot_reads_committed_not_worktree"
+      ],
+      "remaining": "Tenant-aware registry, provider PR/MR, SSH/App auth and authorized workspace discovery.",
+      "acceptance_closed": false
+    },
+    {
+      "id": "F2",
+      "priority": "P0",
+      "implemented": "Literal payload and declared producer/consumer checks; bounded same-document OpenAPI references and array length constraints",
+      "tests": [
+        "test_deep_system::test_cross_project_contract_and_sarif",
+        "test_deep_system::test_deep_declared_broker_contracts_and_ambiguity",
+        "test_deep_native_adapters::test_real_js_ts_tsx_parser_and_http_integration",
+        "test_deep_system::test_local_openapi_refs_and_array_bounds_with_unresolved_cycles",
+        "test_deep_system::test_unsupported_schema_constraints_never_mark_literal_subset_checked"
+      ],
+      "remaining": "Actual SDK/IDL/webhooks, complete schema constraints, UI props/providers and form binding.",
+      "acceptance_closed": false
+    },
+    {
+      "id": "F3",
+      "priority": "P0",
+      "implemented": "Literal env, auth header and timeout review; Compose and Kubernetes declared environment bindings",
+      "tests": [
+        "test_deep_system::test_runtime_risks_env_and_effect_diff",
+        "test_deep_system::test_explicit_disabled_timeout_and_tls_review",
+        "test_deep_system::test_deployment_names_and_security_configuration"
+      ],
+      "remaining": "Compose/Kubernetes/CI deployment binding, HMAC verification, credential scopes, retry and idempotency.",
+      "acceptance_closed": false
+    },
+    {
+      "id": "G1",
+      "priority": "P0",
+      "implemented": "Native Z3 literal and known-integer branch checks",
+      "tests": [
+        "test_deep_native_adapters::test_real_z3_unsat_literal_guard",
+        "test_deep_native_adapters::test_real_z3_local_integer_guard_prunes_unreachable_path"
+      ],
+      "remaining": "General path encoding, solver budgets, sanitizer constraints and proof provenance.",
+      "acceptance_closed": false
+    },
+    {
+      "id": "G2",
+      "priority": "P0",
+      "implemented": "JSON/SARIF, graph identity and evidence validation",
+      "tests": [
+        "test_deep_system::test_cross_project_contract_and_sarif",
+        "test_deep_system::test_rehashed_graph_and_report_claims_fail_closed",
+        "test_deep_system::test_local_deep_system_handoff_envelope"
+      ],
+      "remaining": "Complete exact coordinates, evidence provenance, CWE/OWASP mapping, export parity and diagnostic quality.",
+      "acceptance_closed": false
+    },
+    {
+      "id": "G3",
+      "priority": "P0",
+      "implemented": "Existing narrow AST candidate handoff",
+      "tests": [
+        "test_deep_system::test_remediation_handoff_requires_git_and_exact_detector",
+        "test_deep_system::test_local_deep_system_handoff_envelope"
+      ],
+      "remaining": "New scoped repair families, real isolated original detector RED/GREEN, full behavioral regression and independent approval.",
+      "acceptance_closed": false
+    }
+  ],
+  "phases": [
+    {
+      "id": "P01",
+      "priority": "P0",
+      "title": "Tenant-aware intake and registry",
+      "tasks": [
+        "F1"
+      ],
+      "remaining": "Two-tenant import and registry lifecycle tests, provider ref fixtures and authorization proof.",
+      "acceptance_closed": false
+    },
+    {
+      "id": "P02",
+      "priority": "P0",
+      "title": "Language and incremental IR",
+      "tasks": [
+        "A1",
+        "F1"
+      ],
+      "remaining": "Remaining native grammar supply chain, AST/IR validation, incremental/full equivalence.",
+      "acceptance_closed": false
+    },
+    {
+      "id": "P03",
+      "priority": "P0",
+      "title": "Interprocedural CFG, DFG and domains",
+      "tasks": [
+        "A1",
+        "B1",
+        "B2"
+      ],
+      "remaining": "Binding and exceptional control-flow fixtures, fixed-point domain acceptance.",
+      "acceptance_closed": false
+    },
+    {
+      "id": "P04",
+      "priority": "P0",
+      "title": "ORM and effective schema",
+      "tasks": [
+        "A2",
+        "D4"
+      ],
+      "remaining": "Migration evolution, precision, nullability, controller-to-DB positive/negative tests.",
+      "acceptance_closed": false
+    },
+    {
+      "id": "P05",
+      "priority": "P0",
+      "title": "Protocol and SDK integration",
+      "tasks": [
+        "A3",
+        "F2"
+      ],
+      "remaining": "IDL, SDK, webhooks, broker and strict contract differential tests.",
+      "acceptance_closed": false
+    },
+    {
+      "id": "P06",
+      "priority": "P0",
+      "title": "Security and authorization",
+      "tasks": [
+        "E1",
+        "E2",
+        "E3",
+        "F3"
+      ],
+      "remaining": "Taint/sanitizer, tenant/role authorization, runtime vs declared evidence.",
+      "acceptance_closed": false
+    },
+    {
+      "id": "P07",
+      "priority": "P0",
+      "title": "Exception/resource/concurrency",
+      "tasks": [
+        "B1",
+        "B3"
+      ],
+      "remaining": "Release/lock/transaction path proof and synthetic race regressions.",
+      "acceptance_closed": false
+    },
+    {
+      "id": "P08",
+      "priority": "P1",
+      "title": "UI and responsive layout",
+      "tasks": [
+        "D1",
+        "D2",
+        "D3",
+        "D4",
+        "F2"
+      ],
+      "remaining": "Computed browser layout, component props and responsive viewport coverage.",
+      "acceptance_closed": false
+    },
+    {
+      "id": "P09",
+      "priority": "P1",
+      "title": "Behavioral diff and blast radius",
+      "tasks": [
+        "C1",
+        "C2"
+      ],
+      "remaining": "Timing, N+1, co-change and side-effect regressions.",
+      "acceptance_closed": false
+    },
+    {
+      "id": "P10",
+      "priority": "P0",
+      "title": "Symbolic proof and patch synthesis",
+      "tasks": [
+        "G1",
+        "G3"
+      ],
+      "remaining": "Path proof, scoped AST patches, negative controls.",
+      "acceptance_closed": false
+    },
+    {
+      "id": "P11",
+      "priority": "P0",
+      "title": "Isolated verification and evidence",
+      "tasks": [
+        "G2",
+        "G3"
+      ],
+      "remaining": "Exact revision, isolated RED/PATCH/GREEN, full regression and independent review.",
+      "acceptance_closed": false
+    },
+    {
+      "id": "P12",
+      "priority": "P0",
+      "title": "Independent accuracy and release acceptance",
+      "tasks": [
+        "A1",
+        "A2",
+        "A3",
+        "B1",
+        "B2",
+        "B3",
+        "C1",
+        "C2",
+        "D1",
+        "D2",
+        "D3",
+        "D4",
+        "E1",
+        "E2",
+        "E3",
+        "F1",
+        "F2",
+        "F3",
+        "G1",
+        "G2",
+        "G3"
+      ],
+      "remaining": "Independent frozen holdout by rule/language, recall lower bound >=95%, negative failure upper bound <=5%, coverage >=99%, signed acceptance and full exact-head CI.",
+      "acceptance_closed": false
+    }
+  ],
+  "benchmark_tests": [
+    "test_deep_system::test_frozen_deep_benchmark_reports_abstentions_and_no_certification"
+  ],
+  "production_approved": false
+}

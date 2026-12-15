@@ -3,7 +3,7 @@ import re
 from .projects import git,inventory
 from .analysis_context import analysis_scope
 
-OPERATIONS=("compliance","defects","scan-comparison","extended-scan","exact-rule-replay","semantic-index","impact-analysis","contract-diff","supply-chain","aibom","migrations","topology","benchmark","integration-gaps","declared-contracts","performance-profile","runtime-shield","jira-verify","incident-guard","security-perimeter","reachability-triage","perimeter-recheck","assurance-report","fullstack-lineage","lineage-recheck","compliance-verifier","incident-synthesizer","rollout-compatibility")
+OPERATIONS=("deep-system","compliance","defects","scan-comparison","extended-scan","exact-rule-replay","semantic-index","impact-analysis","contract-diff","supply-chain","aibom","migrations","topology","benchmark","integration-gaps","declared-contracts","performance-profile","runtime-shield","jira-verify","incident-guard","security-perimeter","reachability-triage","perimeter-recheck","assurance-report","fullstack-lineage","lineage-recheck","compliance-verifier","incident-synthesizer","rollout-compatibility")
 def validate_inputs(operation,base=None,spec=None):
     if type(operation) is not str or operation not in OPERATIONS:raise ValueError("Unsupported enterprise QA operation.")
     if base is not None and (not isinstance(base,str) or not re.fullmatch(r"[a-f0-9]{40}",base)):raise ValueError("Full immutable base commit required.")
@@ -31,6 +31,9 @@ def run(root,ref,operation,base=None,spec=None):
         data["coverage"]="Observed static analysis timings in shared QA process; not a production SLA."
         return data
     with analysis_scope(root,ref):
+        if operation=="deep-system":
+            from .deep_system import committed_report
+            return committed_report(root,ref)
         if operation=="security-perimeter":
             from .security_perimeter import PerimeterAnalyzer
             return PerimeterAnalyzer().analyze(root,ref)
