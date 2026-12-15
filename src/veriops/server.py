@@ -35,7 +35,7 @@ from .metrics import scorecard
 from .exporters.sarif import export_sarif
 from .finding_context import finding_context
 from .progress import initial,advance,finish,observe,stage,repository_status
-from .universal import audit as universal_audit,KINDS
+from .universal import audit as universal_audit,checked_audit,KINDS
 from .ai_providers import provider_catalog,configuration,profile_scope
 from .policy_engine import policy_scope,gate_packs,load_packs
 
@@ -502,7 +502,11 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
                     self.error(503,'Finding preview unavailable.')
             elif path == '/api/accuracy-benchmark':
                 from .accuracy_benchmark import benchmark
-                self.send_data(200,benchmark())
+                result=benchmark()
+                if parse_qs(parsed.query).get('validated')==['1']:
+                    from .qa_results import seal
+                    result=seal('benchmark',result)
+                self.send_data(200,result)
             elif path == '/api/telemetry':
                 self.send_data(200,telemetry.prometheus(),'text/plain; version=0.0.4; charset=utf-8')
             elif path == '/api/metrics':
@@ -633,7 +637,9 @@ def make_server(store, port=8000, dist=None, access=None, limiter=None):
                 return self.error(503,'Audit state temporarily unavailable.')
             try:
                 try:
-                    result=store.registry.save_workspace(body) if kind=='workspace' else universal_audit(store.registry,kind,body)
+                    validated=body.pop('include_validation',False)
+                    if type(validated) is not bool:raise ValueError('Invalid validation option.')
+                    result=checked_audit(store.registry,kind,body) if validated else store.registry.save_workspace(body) if kind=='workspace' else universal_audit(store.registry,kind,body)
                 finally:
                     store.state.end_operation(store.namespace,owner)
             except (ValueError,TypeError):

@@ -153,7 +153,19 @@ def candidate_image():
     return image if os.environ.get("VERIOPS_ENABLE_DISTRIBUTED_CANDIDATES")=="1" and re.fullmatch(r"sha256:[0-9a-f]{64}",image) else None
 
 def public_run(row):
-    return {k:v for k,v in row.items() if k not in {"tenant_id","request_key","fingerprint","lease","lease_until","traceparent","approval_epoch","qa_input"}}
+    public={k:v for k,v in row.items() if k not in {"tenant_id","request_key","fingerprint","lease","lease_until","traceparent","approval_epoch","qa_input"}}
+    if row.get("kind")=="qa" and type(row.get("result")) is dict:
+        stored=row["result"]
+        if set(stored)=={"result","qa_validation"}:
+            from .qa_results import verify
+            try:
+                verify(stored,operation=row["operation"],revision=row["revision"],project_id=row["project_id"])
+                public.update(stored)
+            except (ValueError,TypeError,KeyError,RecursionError):
+                public.update(result=None,qa_validation={"validation_status":"INVALID_EVIDENCE","production_approved":False},error="Stored QA evidence failed integrity validation.")
+        else:
+            public["qa_validation"]={"validation_status":"LEGACY_UNVALIDATED","production_approved":False}
+    return public
 
 class Store:
     def __init__(self, dsn, repository_root=None, tenant_dsn=None, oidc=None, tracing=None, auth_dsn=None):
@@ -412,10 +424,11 @@ class Store:
         with self.connect() as conn:
             if not conn.execute("SELECT pg_try_advisory_xact_lock(1283261004,1) AS acquired").fetchone()["acquired"]:
                 raise Conflict("Another QA analysis is active; retry later.")
-            result=redact_data(run(root,ref,operation,base,spec))
-            if len(json.dumps(result,default=str).encode())>4*1024*1024:raise ValueError("QA evidence exceeds export budget.")
+            from .qa_results import seal
+            envelope=seal(operation,run(root,ref,operation,base,spec),expected_revision=ref,project_id=project)
+            if len(json.dumps(envelope).encode())>4*1024*1024:raise ValueError("QA evidence exceeds export budget.")
             self.event(conn,tenant,actor,"analysis."+operation,project)
-            return {"project_id":project,"revision":ref,"operation":operation,"result":result}
+            return {"project_id":project,"revision":ref,"operation":operation,**envelope}
 
     def list_keys(self,tenant):
         with self.connect() as conn:
@@ -812,8 +825,9 @@ def _execute_claimed(store,job,lease_seconds):
         elif job.get("kind")=="qa":
             from .enterprise_lab import run
             inputs=job["qa_input"]
-            result=redact_data(run(root,ref,job["operation"],inputs["base"],inputs["spec"]))
-            if len(json.dumps(result,default=str).encode())>4*1024*1024:raise ValueError("QA evidence exceeds export budget.")
+            from .qa_results import seal
+            result=seal(job["operation"],run(root,ref,job["operation"],inputs["base"],inputs["spec"]),expected_revision=ref,project_id=job["project_id"])
+            if len(json.dumps(result).encode())>4*1024*1024:raise ValueError("QA evidence exceeds export budget.")
             if not lost.is_set():store.finish(job,result=result)
         else:
             result=inventory(root,ref)

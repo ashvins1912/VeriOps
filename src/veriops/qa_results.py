@@ -87,10 +87,12 @@ def metrics(op,data):
         if "by_rule" in data:
             need(data["by_rule"]=={rule:summarize([v for v in outcomes if v["rule_id"]==rule]) for rule in {v["rule_id"] for v in outcomes}},"Benchmark rule metrics mismatch.")
     if op=="load-test":
+        need(type(data.get("measurement_complete")) is bool,"Load completeness flag invalid.")
         n,e=data["requests"],data["errors"]
         need(type(n) is int and type(e) is int and 0<=e<=n<=2000,"Load counts invalid.")
         rate=data["error_rate"]
         if n:need(type(rate) in (int,float) and abs(rate-e/n)<=0.0001,"Load error rate mismatch.")
+        else:need(rate is None,"Undefined load error rate must be null.")
         if data.get("sla_passed"):need(data["measurement_complete"] is True and n>0,"Incomplete load result passed.")
     if op=="chaos-test":
         metrics("load-test",data["load"])
@@ -107,11 +109,13 @@ def coverage(op,data):
     scopes=[("",data)]
     for name in ("coverage_details","semantic_coverage","core"):
         if type(data.get(name)) is dict:scopes.append((name+".",data[name]))
-    if type(data.get("core",{}).get("coverage_details")) is dict:scopes.append(("core.coverage_details.",data["core"]["coverage_details"]))
+    if type(data.get("core")) is dict and type(data["core"].get("coverage_details")) is dict:scopes.append(("core.coverage_details.",data["core"]["coverage_details"]))
     for prefix,source in scopes:
         for k in COUNT_KEYS:
             v=source.get(k)
-            if type(v) in (int,list,dict):
+            if type(v) is bool:
+                observations.append({"field":prefix+k,"value":v,"incomplete":v})
+            elif type(v) in (int,list,dict):
                 n=v if type(v) is int else len(v)
                 need(n>=0,"Negative coverage count.")
                 observations.append({"field":prefix+k,"count":n,"incomplete":n>0})
@@ -135,7 +139,8 @@ def seal(operation,raw,*,expected_revision=None,project_id=None):
     need(data.get("production_approved",False) is False,"QA report cannot approve production.")
     actual=native_revision(operation,data,expected_revision)
     if operation in SPECIALIZED:
-        validate_analyzer_report(data,revision=actual,analyzer=data["analyzer"],version=data["analyzer_version"],allow_legacy_envelope=True)
+        expected_analyzer={"security-perimeter":"security_perimeter","reachability-triage":"reachability_triage","fullstack-lineage":"fullstack_lineage_auditor","compliance-verifier":"compliance_verifier","incident-synthesizer":"incident_synthesizer","rollout-compatibility":"rollout_compatibility_gate"}[operation]
+        validate_analyzer_report(data,revision=actual,analyzer=expected_analyzer,version=data["analyzer_version"],allow_legacy_envelope=True)
     if operation in {"scan-comparison","extended-scan","exact-rule-replay"}:
         need(data.get("artifact_sha256")==digest({k:v for k,v in data.items() if k!="artifact_sha256"}),"Native report digest mismatch.")
     metrics(operation,data)
