@@ -126,7 +126,7 @@ class Builder:
     def __init__(self,project,revision):
         self.project=ident(project);self.revision=revision
         if type(revision) is not str or not SHA.fullmatch(revision):raise ValueError("Invalid source revision.")
-        self.nodes={};self.edges=set();self.calls=[];self.contracts=[];self.findings=[];self.coverage=[];self.files={};self.omitted=0;self.python_modules=defaultdict(list);self.python_symbols={};self.pending_calls=[]
+        self.nodes={};self.edges=set();self.calls=[];self.contracts=[];self.findings=[];self.coverage=[];self.files={};self.omitted=0;self.service_contracts=[];self.function_summaries=[];self.file_nodes={};self.python_modules=defaultdict(list);self.python_symbols={};self.pending_calls=[]
     def node(self,kind,path,line=None,column=None,**attrs):
         where=loc(self.project,self.revision,path,line,column)
         body=_public({"kind":kind,"location":where,"attributes":attrs})
@@ -436,6 +436,7 @@ class Builder:
             if _public(path)!=path:self.gap("[REDACTED]","ingest","sensitive_path");continue
             self.files[path]=hashlib.sha256(source.encode("utf-8")).hexdigest()
             f=self.node("file",path,language=lang,content_sha256=self.files[path])
+            if f:self.file_nodes[path]=f
             if lang=="python":self.python(path,source,f)
             elif lang=="env-schema":
                 # Names only, never values.
@@ -446,10 +447,12 @@ class Builder:
             if lang in {"json","yaml"} and re.search(r'(?m)(?:^\s*openapi\s*:|"openapi"\s*:)',source):
                 self.openapi(path,source,f)
         self.resolve_python_links()
+        from .deep_passes import run
+        run(self,items,self.file_nodes)
         body={"version":VERSION,"project":self.project,"revision":self.revision,"source_kind":source_kind,
              "files":self.files,"nodes":sorted(self.nodes.values(),key=lambda v:v["id"]),
              "edges":[{"from":a,"to":b,"kind":k} for a,b,k in sorted(self.edges)],
-             "http_calls":self.calls,"http_contracts":self.contracts,
+             "http_calls":self.calls,"http_contracts":self.contracts,"service_contracts":self.service_contracts,"function_summaries":self.function_summaries,
              "findings":sorted({r["finding_id"]:r for r in self.findings}.values(),key=lambda v:v["finding_id"]),
              "coverage":self.coverage,"skipped_sources":skipped,"omitted_graph_records":self.omitted,
              "complete_for_all_integrations":False,"production_approved":False}
@@ -477,7 +480,7 @@ def verify_snapshot(snapshot):
     if len(snapshot["http_calls"])>MAX_CONTRACTS or len(snapshot["http_contracts"])>MAX_CONTRACTS or len(snapshot["findings"])>MAX_FINDINGS:raise ValueError("Graph evidence budget exceeded.")
     for row in snapshot["findings"]:
         if row.get("runtime_verified") is not False or row.get("patch") is not None or row.get("finding_id")!=digest({k:v for k,v in row.items() if k!="finding_id"}):raise ValueError("Invalid static finding identity.")
-    for row in snapshot["http_calls"]+snapshot["http_contracts"]:
+    for row in snapshot["http_calls"]+snapshot["http_contracts"]+snapshot.get("service_contracts",[]):
         if row["node"] not in nodes or row["location"]["project"]!=snapshot["project"] or row["location"]["revision"]!=snapshot["revision"]:raise ValueError("Invalid integration identity.")
     return True
 
@@ -544,6 +547,11 @@ def analyze(snapshots):
         status="REVIEW_LEADS" if len(findings)>before else "UNRESOLVED" if unknown else "CHECKED_LITERAL_SUBSET"
         checks.append({"call":call["node"],"contract":c["node"],"status":status,"runtime_verified":False,"unsupported_constraints":bool(unknown)})
         if len(findings)>MAX_FINDINGS:raise ValueError("Finding budget exceeded.")
+    from .deep_passes import compare_declared
+    extra_links,extra_checks,extra_leads=compare_declared(snapshots)
+    links.extend(extra_links);checks.extend(extra_checks)
+    for args in extra_leads:lead(*args)
+    if len(findings)>MAX_FINDINGS:raise ValueError("Finding budget exceeded.")
     result={"version":VERSION,"snapshots":[{"project":s["project"],"revision":s["revision"],"snapshot_sha256":s["snapshot_sha256"]} for s in snapshots],
             "integration_links":links,"integration_checks":checks,
             "findings":sorted({r["finding_id"]:r for r in findings}.values(),key=lambda v:v["finding_id"]),
@@ -593,4 +601,5 @@ def impact(old,new,peers=()):
             n=nodes[key];where=n["location"]
             if where["project"]!=version["project"] or where["file"] not in changed:affected.add((where["project"],where["file"]))
             todo.extend((v,depth+1) for v in reverse[key] if v not in seen)
-    return {"project":new["project"],"base":old["revision"],"revision":new["revision"],"changed_files":changed,"affected_local_files":[f for p,f in sorted(affected) if p==new["project"]],"affected_peer_files":[{"project":p,"file":f} for p,f in sorted(affected) if p!=new["project"]],"full_regression_required":True,"complete":False}
+    from .deep_passes import compare_functions
+    return {"function_changes":compare_functions(old,new),"project":new["project"],"base":old["revision"],"revision":new["revision"],"changed_files":changed,"affected_local_files":[f for p,f in sorted(affected) if p==new["project"]],"affected_peer_files":[{"project":p,"file":f} for p,f in sorted(affected) if p!=new["project"]],"full_regression_required":True,"complete":False}

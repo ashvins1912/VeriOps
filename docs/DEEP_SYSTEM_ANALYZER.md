@@ -43,3 +43,7 @@ Create the registry outside analyzed repositories, owned by the operator with mo
 - Independent frozen corpus with labeled positive/negative cases per supported rule/language and reviewed representativeness; report TP/FP/FN/TN, abstentions, denominators, 95% Wilson intervals. Target >=95% lower-bound recall and <=5% upper-bound FPR (proposed strict acceptance). Missing labels or unsupported scope cannot pass.
 - Each patch family must use isolated reviewed fixtures, exact source and patch digest, original detector RED/GREEN, negative controls, behavioral RED/GREEN, full regression and explicit approval. No synthesized labels or signatures.
 - Track complete user specification against individual implemented/reviewed test IDs; 100% means explicitly approved supported scope, never arbitrary runtime behavior.
+
+## Extended bounded analysis passes
+
+`deep_passes.py` reuses the existing declared TS/FastAPI/SQL/event lineage analyzer, binding-aware discarded coroutine and loop DB inspection, and explicit service manifest format. Adds declared lineage nodes/edges, cross-project Kafka/RabbitMQ/gRPC/GraphQL/HTTP flat producer/consumer checks, literal environment references versus dotenv examples, swallowed exceptions, literal empty indexing, discarded file handles, and syntactic top-level signature/effect diffs. All remain review leads; runtime calls, actual broker schemas, complete CFG/taint, effective DB schema, deployment bindings and patch behavior are not certified. Missing declarations and ambiguous providers remain unresolved.

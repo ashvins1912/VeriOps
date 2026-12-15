@@ -149,3 +149,30 @@ def test_cli_private_registry_and_sarif(tmp_path):
     report=json.loads(out.read_text())
     assert report["runs"][0]["results"][0]["ruleId"]=="DSA_LITERAL_ZERO_DIVISOR"
     assert len(list((tmp_path/"graphs").glob("*.json")))==1
+
+
+def test_deep_declared_broker_contracts_and_ambiguity():
+    producer={"protocol":"kafka","name":"orders","role":"producer","fields":{"quantity":"string"},"required":[]}
+    consumer={"protocol":"kafka","name":"orders","role":"consumer","fields":{"quantity":"integer"},"required":["quantity"]}
+    p=snap("producer",[("veriops-contracts.json",json.dumps([producer]))])
+    c=snap("consumer",[("veriops-contracts.json",json.dumps([consumer]))])
+    result=analyze([p,c])
+    assert {f["rule_id"] for f in result["findings"]}=={"DSA_SERVICE_REQUIRED","DSA_SERVICE_TYPE"}
+    assert result["integration_links"][0]["kind"]=="DECLARED_SERVICE_CONTRACT_CANDIDATE"
+    duplicate=snap("other",[("veriops-contracts.json",json.dumps([producer]))])
+    assert analyze([p,c,duplicate])["integration_checks"][0]["status"]=="UNRESOLVED"
+
+def test_runtime_risks_env_and_effect_diff():
+    old=snap("app",[("a.py","def work(x):\n    return x\n")])
+    source="import os\n\ndef work(x):\n    x.save()\n    return x\n\ndef f():\n    try:\n        pass\n    except Exception:\n        pass\n    open('fixture')\n    x=[][0]\n    return os.getenv('SERVICE_URL')\n"
+    new=snap("app",[("a.py",source)])
+    assert {"DSA_SWALLOWED_EXCEPTION","DSA_DISCARDED_FILE_HANDLE","DSA_EMPTY_SEQUENCE_INDEX","DSA_ENV_SCHEMA_UNDECLARED"}<={f["rule_id"] for f in new["findings"]}
+    assert impact(old,new)["function_changes"][0]["introduced_effect_candidates"]==["mutation_like_call"]
+    declared=snap("app",[("a.py",source),(".env.example","SERVICE_URL=placeholder\n")])
+    assert not any(f["rule_id"]=="DSA_ENV_SCHEMA_UNDECLARED" for f in declared["findings"])
+
+def test_invalid_declared_manifest_never_creates_edges():
+    row={"protocol":"grpc","name":"order","role":"producer","fields":{"q":"integer"},"required":["q","q"]}
+    graph=snap("app",[("veriops-contracts.json",json.dumps([row]))])
+    assert not graph["service_contracts"]
+    assert any(x["reason"]=="invalid_service_contract_manifest" for x in graph["coverage"])
