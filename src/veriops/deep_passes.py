@@ -197,6 +197,7 @@ def repair_handoff(b,items):
     import hashlib
     # The downstream trusted execution pipeline enforces existing test-suite,
     # image, approval, guardrail and sandbox gates. This is only a handoff.
+    count=0
     for path,source in sorted(items.items()):
         if not path.startswith("src/") or not path.endswith(".py"):continue
         for row in analyze_sources([(path,source)]):
@@ -210,7 +211,8 @@ def repair_handoff(b,items):
                      "status":"UNVERIFIED_CANDIDATE_HANDOFF","execution_authorized":False,
                      "verification_required":"existing approved isolated RED/PATCH/GREEN pipeline"}
             b.finding("DSA_MUTABLE_LIST_DEFAULT",location,row["remediation_principle"],remediation=handoff)
-            return
+            count+=1
+            if count>=100:b.gap(path,"remediation","handoff_budget_reached");return
 
 
 def local_taint(b,path,tree,counts,wildcard):
